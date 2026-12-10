@@ -52,7 +52,9 @@ class RealmTest(unittest.TestCase):
         self.assertEqual((r["otpPolicyType"], r["otpPolicyDigits"], r["otpPolicyPeriod"]), ("totp", 6, 30))
 
     def test_no_client_takes_a_password_alone(self):
-        clients = {c["clientId"]: c for c in realm()["clients"]}
+        listed = realm()["clients"]
+        clients = {c["clientId"]: c for c in listed}
+        self.assertEqual(len(clients), len(listed), "a clientId is listed twice")
         # Keycloak's built-in admin-cli allows the password grant unless the realm says otherwise.
         self.assertIn("admin-cli", clients)
         for name, c in clients.items():
