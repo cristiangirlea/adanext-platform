@@ -3,5 +3,5 @@ kind: Namespace
 metadata:
   name: keycloak
   annotations:
-    # Deleting the namespace would delete the data volume and the keycloak-admin Secret in it.
+    # Deleting the namespace would delete the database and the keycloak-admin Secret in it.
     kustomize.toolkit.fluxcd.io/prune: disabled

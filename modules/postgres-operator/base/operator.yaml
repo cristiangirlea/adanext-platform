@@ -1,0 +1,49 @@
+# The PostgreSQL operator and its resource definitions, in namespace cnpg-system. Modules that need
+# a database declare a Cluster of their own; the operator runs, fails over and upgrades it.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: cloudnative-pg
+  namespace: flux-system
+  annotations:
+    # Kept with the release below.
+    kustomize.toolkit.fluxcd.io/prune: disabled
+spec:
+  interval: 1h
+  url: https://cloudnative-pg.github.io/charts
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: cloudnative-pg
+  namespace: flux-system
+  annotations:
+    # The chart installs the resource definitions: uninstalling it would delete every database.
+    kustomize.toolkit.fluxcd.io/prune: disabled
+spec:
+  interval: 30m
+  timeout: 10m
+  releaseName: cloudnative-pg
+  targetNamespace: cnpg-system
+  storageNamespace: cnpg-system
+  install:
+    createNamespace: true
+    remediation:
+      retries: 3
+  upgrade:
+    remediation:
+      retries: 3
+  chart:
+    spec:
+      chart: cloudnative-pg
+      version: 0.30.0
+      sourceRef:
+        kind: HelmRepository
+        name: cloudnative-pg
+  values:
+    # The chart has no digest field; a tag of the form 1.31.0@sha256:... renders as a pinned reference.
+    image:
+      tag: 1.31.0@sha256:6ed63fb1eabc68487e1abdc5ca70973ccb8caced885f887a8953f0260ca9293e
+    resources:
+      requests: {cpu: 50m, memory: 128Mi}
+      limits: {memory: 512Mi}

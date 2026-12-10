@@ -1,0 +1,6 @@
+name = "postgres-operator"
+description = "The PostgreSQL operator (CloudNativePG) and its resource definitions, which run the platform's databases."
+needs = []
+provides = ["postgres-clusters"]
+values = []
+profiles = ["local"]
