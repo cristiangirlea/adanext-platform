@@ -1,0 +1,10 @@
+# A user's own settings: never committed (config/platform.example.toml is the committed template).
+config/*.local.toml
+# Personal agent notes and settings.
+CLAUDE.local.md
+.claude/settings.local.json
+# Local state, including the rendered values (.data/platform-values.yaml holds your settings).
+.data/
+platform-values.yaml
+__pycache__/
+*.pyc
