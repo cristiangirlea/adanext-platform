@@ -1,0 +1,6 @@
+name = "gateway-controller"
+description = "The agentgateway controller and its custom resource definitions, which the gateway module's resources need first."
+needs = []
+provides = ["agentgateway-crds"]
+values = []
+profiles = ["local"]

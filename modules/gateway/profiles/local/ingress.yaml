@@ -1,0 +1,23 @@
+# k3d's bundled Traefik terminates TLS with its default certificate and hands plain HTTP to the
+# gateway.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: mcp
+  namespace: agentgateway-system
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts:
+        - mcp.${PLATFORM_DOMAIN}
+  rules:
+    - host: mcp.${PLATFORM_DOMAIN}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: agentgateway-proxy
+                port:
+                  number: 80

@@ -1,0 +1,57 @@
+# Who may call the gateway. Without this policy the gateway lets any client list and call every
+# tool. It applies to the whole Gateway, so a route added later is closed too.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: mcp-auth
+  namespace: agentgateway-system
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: agentgateway-proxy
+  traffic:
+    jwtAuthentication:
+      mode: Strict
+      providers:
+        - issuer: https://auth.${PLATFORM_DOMAIN}/realms/mcp
+          audiences:
+            - https://mcp.${PLATFORM_DOMAIN}/mcp
+          jwks:
+            remote:
+              # In the cluster, through the identity module's Service: the public name may not
+              # resolve to the cluster from inside a pod.
+              backendRef:
+                name: keycloak
+                kind: Service
+                namespace: keycloak
+                port: 8080
+              jwksPath: /realms/mcp/protocol/openid-connect/certs
+              # cacheDuration stays at its 5m default, also its minimum. The controller re-fetches
+              # only on that timer, never on an unknown key id: after new signing keys, tokens fail
+              # for up to 5 minutes.
+      # No provider or clientId: with either one the gateway presents itself as the authorization
+      # server, while Keycloak answers the sign-in with its own issuer, and clients that check the
+      # issuer (RFC 9207) abort it. Clients go to Keycloak directly, registered as the
+      # pre-registered client mcp-clients, so anonymous registration stays closed.
+      mcp:
+        resourceMetadata:
+          resource: https://mcp.${PLATFORM_DOMAIN}/mcp
+          scopesSupported: [openid, mcp]
+          bearerMethodsSupported: [header]
+---
+# Lets the policy above name the keycloak Service in another namespace (its JWKS backendRef).
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: agentgateway-jwks
+  namespace: keycloak
+spec:
+  from:
+    - group: agentgateway.dev
+      kind: AgentgatewayPolicy
+      namespace: agentgateway-system
+  to:
+    - group: ""
+      kind: Service
+      name: keycloak

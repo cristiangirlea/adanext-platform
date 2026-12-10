@@ -1,0 +1,81 @@
+# The gateway's controller and its four CRDs (agentgateway.dev). The Gateway API CRDs it builds on
+# are not installed here (README.md): a second owner of those CRDs would fight the first.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: agentgateway
+  namespace: flux-system
+  annotations:
+    # Kept with the CRD release below, which would otherwise fail every chart fetch.
+    kustomize.toolkit.fluxcd.io/prune: disabled
+spec:
+  type: oci
+  interval: 1h
+  url: oci://cr.agentgateway.dev/charts
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: agentgateway-crds
+  namespace: flux-system
+  annotations:
+    # The chart ships its CRDs as templates: uninstalling it deletes every policy and backend.
+    kustomize.toolkit.fluxcd.io/prune: disabled
+spec:
+  interval: 30m
+  releaseName: agentgateway-crds
+  targetNamespace: agentgateway-system
+  storageNamespace: agentgateway-system
+  install:
+    createNamespace: true
+  chart:
+    spec:
+      chart: agentgateway-crds
+      # v1.8.0's CRD chart could not be applied by Flux; v1.8.1 fixed it.
+      version: v1.8.1
+      sourceRef:
+        kind: HelmRepository
+        name: agentgateway
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: agentgateway
+  namespace: flux-system
+spec:
+  interval: 30m
+  timeout: 10m
+  dependsOn:
+    - name: agentgateway-crds
+  releaseName: agentgateway
+  targetNamespace: agentgateway-system
+  storageNamespace: agentgateway-system
+  install:
+    createNamespace: true
+    remediation:
+      retries: 3
+  upgrade:
+    remediation:
+      retries: 3
+  chart:
+    spec:
+      chart: agentgateway
+      version: v1.8.1
+      sourceRef:
+        kind: HelmRepository
+        name: agentgateway
+  values:
+    # Namespaced write access in the gateway's namespace only; the chart's default is cluster-wide.
+    rbac:
+      gatewayNamespaces: [agentgateway-system]
+    resources:
+      requests: {cpu: 100m, memory: 128Mi}
+      limits: {memory: 512Mi}
+    # The chart has no digest field; a tag of the form v1.8.1@sha256:... renders as a pinned
+    # reference for the controller, which passes the proxy's on to the proxy Deployment it creates.
+    controller:
+      image:
+        tag: v1.8.1@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813
+    proxy:
+      image:
+        tag: v1.8.1@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695
