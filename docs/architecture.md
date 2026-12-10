@@ -21,8 +21,10 @@ MCP servers · agents (A2A) · models ── each keeps its own companies' data 
 
 Tokens are short-lived JWTs that every gateway replica checks against cached signing keys, and
 exchanged backend tokens are cached for their lifetime. So the identity provider is reached only at
-sign-in, refresh, a signing-key rotation (a token with an unknown key id) and an exchange-cache miss
-([0004](decisions/0004-tokens-checked-locally-exchanged-for-backends.md)). The platform's identity
+sign-in, refresh, the gateway's timed fetch of the signing keys (a new key is published before it
+signs) and an exchange-cache miss
+([0004](decisions/0004-tokens-checked-locally-exchanged-for-backends.md),
+[0011](decisions/0011-signing-keys-refreshed-on-a-timer.md)). The platform's identity
 provider brokers every company's sign-in and sets the company claim
 ([0007](decisions/0007-identity-binds-the-company.md)).
 
@@ -62,7 +64,7 @@ These hold for every module, and each module's README says how it meets them:
   an autoscaler and a disruption budget in the `cloud` profile; nothing relies on one pod.
 - **Identity off the hot path.** Local token checks with cached keys and a cached directory for
   nested groups; the identity provider runs replicated on Postgres and is reached only at
-  sign-in, refresh, a signing-key rotation (a token with an unknown key id) and an exchange-cache miss (0004).
+  sign-in, refresh, the timed fetch of the signing keys and an exchange-cache miss (0004, 0011).
 - **Tenants.** Many companies share one platform; see "Companies, departments and teams" below.
 - **Bounded cost per request.** Rate, size and quota limits per user, team, department and
   company; no unbounded fan-out.
