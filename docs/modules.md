@@ -14,7 +14,7 @@ modules/<name>/
   base/                    # manifests shared by every profile (optional)
   profiles/
     local/kustomization.yaml   # required: k3d, free, nothing paid
-    cloud/kustomization.yaml   # required: a managed cluster
+    cloud/kustomization.yaml   # a managed cluster, once the module can be tested on one
   tests/                   # the module's acceptance checks (optional until the module has a live part)
 ```
 
@@ -30,7 +30,7 @@ description = "One sentence: what the module gives the platform."
 needs = ["identity"]            # other modules that must be enabled with it
 provides = ["mcp-endpoint"]     # capabilities other modules and users rely on
 values = ["PLATFORM_DOMAIN"]    # every ${PLATFORM_...} placeholder its manifests use
-profiles = ["local", "cloud"]   # both are required
+profiles = ["local", "cloud"]   # the profiles it has; local is required
 ```
 
 Every key is required. `needs` must name existing modules with no cycle. Each profile listed has

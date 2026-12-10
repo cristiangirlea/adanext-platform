@@ -294,11 +294,17 @@ class ContractEdgesTest(Workspace):
         self.write("sample/tests/check.sh", "echo ${ANYTHING}\n")
         self.assertEqual(self.problems(), "")
 
-    def test_both_profiles_are_required(self):
+    def test_a_cloud_profile_is_optional_but_checked_when_listed(self):
         self.module_toml(profiles='["local"]')
         shutil.rmtree(os.path.join(self.sample, "profiles", "cloud"))
-        out = self.problems()
-        self.assertIn("every module has a cloud profile", out)
+        self.assertEqual(self.problems(), "")
+        self.module_toml(profiles='["local", "cloud"]')
+        self.assertIn("profiles/cloud/kustomization.yaml is missing", self.problems())
+
+    def test_the_local_profile_is_required(self):
+        self.module_toml(profiles='["cloud"]')
+        shutil.rmtree(os.path.join(self.sample, "profiles", "local"))
+        self.assertIn("every module has a local profile", self.problems())
 
     def test_an_escape_does_not_hide_a_substitution_in_a_module_file(self):
         self.write("sample/base/script.yaml", "run: $${prefix-${HOME}}\n")

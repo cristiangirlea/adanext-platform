@@ -13,7 +13,8 @@ the `.claude/rules/` files that cover the changed paths.
 Check, for every changed module:
 
 1. **Contract:** `module.toml` has every key and the folder name; `README.md` exists and covers
-   what it does, needs, provides, values, Secrets, profiles and tests; `local` and `cloud` exist;
+   what it does, needs, provides, values, Secrets, profiles and tests; `local` exists, and the
+   README says whether `cloud` does;
    every listed profile has a `kustomization.yaml` and nothing else does. Run `make lint` and
    `make render`.
 2. **Settings:** every `${PLATFORM_...}` is listed in `values` and every listed value is used. A new

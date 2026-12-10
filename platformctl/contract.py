@@ -97,9 +97,9 @@ def _lint_one(modules_dir, name, names):
     for entry in sorted(set(os.listdir(where)) - ALLOWED_TOP):
         out.append(f"{where}: {entry} is not part of a module (allowed: "
                    f"{', '.join(sorted(ALLOWED_TOP))})")
-    for required in PROFILES:
-        if required not in spec["profiles"]:
-            out.append(f"{where}: every module has a {required} profile")
+    # Every module runs locally; a cloud profile comes once it can be tested on a managed cluster.
+    if "local" not in spec["profiles"]:
+        out.append(f"{where}: every module has a local profile")
     profiles_dir = os.path.join(where, "profiles")
     if os.path.exists(profiles_dir) and not os.path.isdir(profiles_dir):
         out.append(f"{where}: profiles must be a folder")
