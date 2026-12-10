@@ -65,7 +65,9 @@ class FakeKeycloak:
             self.scope_mappers.append(dict(body, id=f"c{len(self.scope_mappers)}"))
             return ""
         if path.startswith(models + "/") and verb == "update":
-            self.scope_mappers = [body if m["id"] == body["id"] else m for m in self.scope_mappers]
+            # Keycloak keeps a mapper's stored protocol on update.
+            self.scope_mappers = [dict(body, protocol=m.get("protocol")) if m["id"] == body["id"] else m
+                                  for m in self.scope_mappers]
             return ""
         if path == "authentication/required-actions/idp_link":
             if verb == "update":
@@ -173,11 +175,54 @@ class PrepareTest(unittest.TestCase):
         self.assertTrue(companies.same(claim[0], companies.COMPANY_CLAIM))
 
     def test_a_changed_claim_is_corrected(self):
+        for claim in (companies.COMPANY_CLAIM, companies.GROUPS_CLAIM):
+            kc = FakeKeycloak()
+            self.prepare(kc)
+            mapper = [m for m in kc.scope_mappers if m["name"] == claim["name"]][0]
+            mapper["config"]["claim.name"] = "tenant"
+            self.prepare(kc)
+            fixed = [m for m in kc.scope_mappers if m["name"] == claim["name"]]
+            self.assertEqual(len(fixed), 1, claim["name"])
+            self.assertTrue(companies.same(fixed[0], claim), claim["name"])
+
+    def test_the_groups_claim_is_added_with_full_paths_to_access_tokens_only(self):
         kc = FakeKeycloak()
         self.prepare(kc)
-        kc.scope_mappers[-1]["config"]["claim.name"] = "tenant"
+        groups = [m for m in kc.scope_mappers if m["name"] == "groups"]
+        self.assertEqual(len(groups), 1)
+        self.assertTrue(companies.same(groups[0], companies.GROUPS_CLAIM))
+        c = companies.GROUPS_CLAIM["config"]
+        self.assertEqual(companies.GROUPS_CLAIM["protocolMapper"], "oidc-group-membership-mapper")
+        self.assertEqual((c["claim.name"], c["full.path"]), ("groups", "true"))
+        self.assertEqual((c["access.token.claim"], c["id.token.claim"], c["userinfo.token.claim"]),
+                         ("true", "false", "false"))
+
+    def test_a_claim_of_another_mapper_type_is_corrected_in_place(self):
+        kc = FakeKeycloak()
         self.prepare(kc)
-        self.assertEqual(kc.scope_mappers[-1]["config"]["claim.name"], "company")
+        mapper = [m for m in kc.scope_mappers if m["name"] == "groups"][0]
+        mapper["protocolMapper"] = "oidc-hardcoded-claim-mapper"
+        self.prepare(kc)
+        fixed = [m for m in kc.scope_mappers if m["name"] == "groups"]
+        self.assertEqual([m["id"] for m in fixed], [mapper["id"]])
+        self.assertTrue(companies.same(fixed[0], companies.GROUPS_CLAIM))
+
+    def test_a_claim_under_another_protocol_is_refused_before_anything_is_written(self):
+        # Keycloak cannot change a stored mapper's protocol, so an update would never repair it.
+        for name in ("company", "groups"):
+            kc = FakeKeycloak()
+            kc.scope_mappers.append({"id": "s1", "name": name, "protocol": "saml"})
+            with self.assertRaisesRegex(companies.Failed, f"mapper {name} .*protocol saml.*remove it"):
+                self.prepare(kc)
+            self.assertEqual(kc.writes, [], name)
+
+    def test_two_mappers_of_one_claim_are_refused_before_anything_is_written(self):
+        for name in ("company", "groups"):
+            kc = FakeKeycloak()
+            kc.scope_mappers += [{"id": "x1", "name": name}, {"id": "x2", "name": name}]
+            with self.assertRaisesRegex(companies.Failed, f"2 mappers named {name}"):
+                self.prepare(kc)
+            self.assertEqual(kc.writes, [], name)
 
     def test_self_service_linking_is_switched_off(self):
         kc = FakeKeycloak()
@@ -640,6 +685,13 @@ class RealmTest(unittest.TestCase):
         scope = [s for s in realm["clientScopes"] if s["name"] == "mcp"][0]
         self.assertEqual([m for m in scope["protocolMappers"] if m["name"] == "company"],
                          [companies.COMPANY_CLAIM])
+
+    def test_the_mcp_scope_holds_the_tools_groups_claim(self):
+        with open(os.path.join(ROOT, "modules", "identity", "base", "realm.json"), encoding="utf-8") as f:
+            realm = json.load(f)
+        scope = [s for s in realm["clientScopes"] if s["name"] == "mcp"][0]
+        self.assertEqual([m for m in scope["protocolMappers"] if m["name"] == "groups"],
+                         [companies.GROUPS_CLAIM])
 
     def test_no_client_takes_a_password_alone(self):
         # Keycloak's built-in admin-cli allows the password grant unless the realm declares it.

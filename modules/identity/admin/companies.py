@@ -3,10 +3,10 @@ administrator runs it, one administrator at a time; it changes the realm through
 kcadm.sh in a Keycloak pod (kubectl exec), signed in as the README shows.
 
   prepare   the realm's groundwork, safe to run again: the user attribute `company` (only
-            administrators set it), the `company` claim in the `mcp` scope, the first sign-in flow
-            `broker-first-login` (creates an account only when none with that username or email
-            exists, never links one), and self-service account linking switched off, so no user
-            can attach another company's provider to an account.
+            administrators set it), the `company` and `groups` claims in the `mcp` scope, the first
+            sign-in flow `broker-first-login` (creates an account only when none with that username
+            or email exists, never links one), and self-service account linking switched off, so no
+            user can attach another company's provider to an account.
   link      check the provider, prepare, then create or update the link for one company: an OpenID
             Connect provider whose alias is the company. Every sign-in through it sets `company` to
             that company, whatever the provider sends; the client secret comes from Keycloak's vault
@@ -74,6 +74,22 @@ COMPANY_CLAIM = {
         "introspection.token.claim": "true",
     },
 }
+# The user's groups as full paths (/acme/sales/emea): a rule for a group also matches the groups
+# below it. In access tokens and introspection, as company is; never in ID tokens or userinfo.
+GROUPS_CLAIM = {
+    "name": "groups",
+    "protocol": "openid-connect",
+    "protocolMapper": "oidc-group-membership-mapper",
+    "config": {
+        "claim.name": "groups",
+        "full.path": "true",
+        "access.token.claim": "true",
+        "id.token.claim": "false",
+        "userinfo.token.claim": "false",
+        "introspection.token.claim": "true",
+    },
+}
+CLAIMS = (COMPANY_CLAIM, GROUPS_CLAIM)
 
 
 class Failed(Exception):
@@ -209,9 +225,19 @@ def prepare(run, say):
     if len(scopes) != 1:
         raise Failed(f"client scope mcp: found {len(scopes)}, expected 1")
     models = f"client-scopes/{scopes[0]['id']}/protocol-mappers/models"
-    claim = [m for m in get(run, models) if m.get("name") == "company"]
-    if len(claim) > 1:
-        raise Failed(f"client scope mcp has {len(claim)} mappers named company; remove all but one")
+    present = get(run, models)
+    found = {}
+    for wanted in CLAIMS:
+        found[wanted["name"]] = [m for m in present if m.get("name") == wanted["name"]]
+        if len(found[wanted["name"]]) > 1:
+            raise Failed(f"client scope mcp has {len(found[wanted['name']])} mappers named "
+                         f"{wanted['name']}; remove all but one")
+        # Keycloak keeps a stored mapper's protocol on update, so only removing it repairs that.
+        for m in found[wanted["name"]]:
+            if m.get("protocol") != wanted["protocol"]:
+                raise Failed(f"client scope mcp: mapper {wanted['name']} has protocol "
+                             f"{m.get('protocol')}, not {wanted['protocol']}; remove it by hand, "
+                             "then run prepare again")
 
     action = get(run, f"authentication/required-actions/{LINK_ACTION}")
 
@@ -241,14 +267,16 @@ def prepare(run, say):
     else:
         say("user attribute company: as required")
 
-    if not claim:
-        run(["create", models, "-f", "-"], COMPANY_CLAIM)
-        say("claim company: added to the mcp scope")
-    elif {k: claim[0].get(k) for k in COMPANY_CLAIM} != COMPANY_CLAIM:
-        run(["update", f"{models}/{claim[0]['id']}", "-f", "-"], dict(COMPANY_CLAIM, id=claim[0]["id"]))
-        say("claim company: corrected in the mcp scope")
-    else:
-        say("claim company: as required")
+    for wanted in CLAIMS:
+        claim, name = found[wanted["name"]], wanted["name"]
+        if not claim:
+            run(["create", models, "-f", "-"], wanted)
+            say(f"claim {name}: added to the mcp scope")
+        elif {k: claim[0].get(k) for k in wanted} != wanted:
+            run(["update", f"{models}/{claim[0]['id']}", "-f", "-"], dict(wanted, id=claim[0]["id"]))
+            say(f"claim {name}: corrected in the mcp scope")
+        else:
+            say(f"claim {name}: as required")
 
     if action.get("enabled"):
         run(["update", f"authentication/required-actions/{LINK_ACTION}", "-f", "-"],
