@@ -46,6 +46,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   explains how to trust it on a workstation and what that trust means.
 - `modules/certificates/tests/acceptance.py`, which checks that every platform host is served
   with a certificate from that CA.
+- On the identity module's `local` profile, a stand-in company, the realm `demo-company`, for
+  trying company sign-in without an outside service. Each fresh sign-in there asks for a password
+  and a one-time password, and no client of the realm accepts a password alone. The module README
+  shows how to link it and sign in through it.
+- `companies.py link --same-keycloak`, for a company whose provider is a realm of the same
+  Keycloak. Keycloak then calls that realm on its own Service, so it needs no extra DNS entry and
+  no extra trusted CA.
+- `modules/identity/tests/broker.py`, which checks from outside, without signing anyone in, that a
+  company sign-in goes through the broker to the company's provider with a correct authorization
+  request, and that the company answers it.
 
 ### Changed
 
