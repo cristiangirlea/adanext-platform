@@ -1,6 +1,6 @@
 ---
 name: new-module
-description: Scaffold a new adanext-platform module that holds the contract (module.toml, README, base, local and cloud profiles, tests) and wire in any new setting it needs. Use when asked to add, create or start a module.
+description: Scaffold a new adanext-platform module that holds the contract (module.toml, README, base, a local profile and a cloud one once it can be tested, tests) and wire in any new setting it needs. Use when asked to add, create or start a module.
 ---
 
 # New module

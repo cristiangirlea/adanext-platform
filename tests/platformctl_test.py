@@ -108,9 +108,11 @@ class ConfigTest(Workspace):
         settings.check(config(enabled=["base-mod", "top"]), self.modules)
 
     def test_a_module_without_the_chosen_profile_is_refused(self):
-        # The contract requires both profiles; the settings check still refuses on its own.
+        # A local-only module holds the contract; the settings refuse it under the cloud profile.
         self.add_module("local-only")
         self.module_toml("local-only", values="[]", profiles='["local"]')
+        shutil.rmtree(os.path.join(self.modules, "local-only", "profiles", "cloud"))
+        settings.check(config(profile="local", enabled=["local-only"]), self.modules)
         self.assertInvalid(config(profile="cloud", enabled=["local-only"]), "has no cloud profile")
 
     def test_a_missing_or_broken_file_is_reported(self):

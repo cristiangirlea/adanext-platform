@@ -10,7 +10,8 @@ follows" are checked by review (the `module-reviewer` agent and the pull request
 ```
 modules/<name>/
   module.toml              # what the module is, needs, provides and reads
-  README.md                # what it does, its values, how to test it, what each profile changes
+  README.md                # what it does, its values, how to test it, what each profile changes,
+                           # and whether it has a cloud profile yet
   base/                    # manifests shared by every profile (optional)
   profiles/
     local/kustomization.yaml   # required: k3d, free, nothing paid
@@ -76,5 +77,5 @@ Secrets never go in the configuration. A module that needs one reads a Secret th
   `example.invalid` and the RFC 5737 documentation addresses.
 - **Least privilege:** no cluster-admin, no host paths, non-root containers unless the README says
   why.
-- **Tested:** both profiles render (`make render`); a module with a live part has acceptance
+- **Tested:** every listed profile renders (`make render`); a module with a live part has acceptance
   checks in `tests/` that its README shows how to run.
