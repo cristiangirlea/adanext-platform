@@ -52,6 +52,76 @@ and is gone when the pod restarts; with two replicas, `deploy/keycloak` may pick
 run `config credentials` again in the same pod (`kubectl -n keycloak exec -it <pod> ...`) when a
 command says it is not signed in.
 
+### Adding a company
+
+Each company signs in through its own OpenID Connect provider, brokered by this realm (decision
+0007). A platform administrator links the provider to exactly one company; every sign-in through
+it sets the user's `company` attribute, and so the `company` claim in the gateway's tokens, from
+that link, whatever the provider sends. A brokered user is `<company>.<subject>`: accounts are
+never linked by email or by the user, and a first sign-in whose username or email already exists
+is refused. One issuer serves one company, and a company keeps its issuer.
+
+Email addresses are unique in the realm, so a first sign-in is also refused when the provider
+sends an address another account already has. A provider that sends addresses that are not its
+own people's can therefore keep those people (of any company) from signing in for the first time:
+link only providers that send their own users' addresses, and `disable` one that does not.
+
+1. At the company's provider, register a confidential client for the platform that authenticates
+   with `client_secret_post`, with the redirect URI
+   `https://auth.<domain>/realms/mcp/broker/<company>/endpoint`, and require MFA there. Its
+   issuer must sign in only that company's people: a per-company issuer, never one many
+   organisations share, since everyone it signs in becomes a member of the company. Its
+   subjects (`sub`) must be plain text without `$` or `\`; Keycloak lowercases usernames, so two
+   subjects that differ only in case cannot both sign in (the second is refused).
+2. Put its client secret in Secret `keycloak-vault` under the key `mcp_<company>`. Keycloak reads
+   it as a file and never stores it. Keep the Secret SOPS-encrypted in your own repository, or
+   create it from a file so the secret never appears on a command line:
+
+   ```bash
+   f="$(mktemp)"                       # a new file only you can read
+   IFS= read -rs secret && [ -n "$secret" ] && printf '%s' "$secret" > "$f" \
+     && kubectl -n keycloak create secret generic keycloak-vault --from-file=mcp_acme="$f"
+   unset secret; rm -f "$f"            # paste the secret, then Enter; nothing is created if empty
+   ```
+
+   When the Secret exists, add the key with `kubectl -n keycloak edit secret keycloak-vault` (values there are base64). The
+   pods see a new key eventually (the kubelet's sync, usually within a minute or two).
+3. Sign in with `kcadm.sh` in one pod (above), then link the provider with
+   [admin/companies.py](admin/companies.py) against that pod, and switch it on:
+
+   ```sh
+   python modules/identity/admin/companies.py --pod <pod> link --company acme \
+     --issuer https://login.example.invalid/acme --client-id platform --display-name "Acme"
+   python modules/identity/admin/companies.py --pod <pod> enable --company acme
+   python modules/identity/admin/companies.py --pod <pod> list
+   ```
+
+   `link` checks everything before it writes: the company's name, the issuer (https, no query or
+   comma), that no other company has that issuer and this company no other one, that the
+   provider's discovery document names the same issuer, and that the link holds no mappers but
+   its own. Then it prepares the realm (below), and creates the link disabled or brings an
+   existing one back to what it must be, keeping it enabled or disabled as it was; an enabled link
+   whose mappers were changed must be disabled before `link` repairs it. `enable` switches a link
+   on only when it is complete: its two mappers, its vault key, the first sign-in flow, and the
+   secret file readable and not empty in every Keycloak pod (checked with `test`; the secret
+   is never read).
+   Both are safe to run again: they change only what differs. Run one administrator's change at a
+   time.
+
+`prepare` (run by `link`, or alone before giving a local account a `company`) sets up the realm:
+the `company` attribute, which only administrators can set; the `company` claim in the `mcp`
+scope (also on a realm imported before this version); the first sign-in flow
+`broker-first-login`, which only creates accounts; and self-service account linking switched off
+(the `idp_link` action), so no user can attach another company's provider to an account.
+
+Only platform administrators change a link. A company that rotates its signing keys needs nothing
+here (the link reads them from the provider's key URL); one that moves its endpoints needs `link`
+run again. Moving a company to another issuer is a migration, not a link: the accounts belong to
+the old issuer's subjects, so remove the company's users and the old link first, or ask how to
+carry the accounts over. `disable --company acme` stops new sign-ins through a link; sessions
+already open go on refreshing until they end or are signed out, so sign the company's users out
+too when they must lose access now (decision 0009).
+
 ### Rotating the signing key
 
 The gateway fetches the realm's public keys every 5 minutes and never on an unknown key id, so a
@@ -107,6 +177,10 @@ user and client secret.
 `PLATFORM_DOMAIN`: the issuer is `https://auth.${PLATFORM_DOMAIN}/realms/mcp`.
 
 ## Secrets (yours)
+
+Secret `keycloak-vault` in namespace `keycloak` (optional): one key per secret the realm refers to
+as `${vault.<name>}`, named `mcp_<name>`, such as each company's client secret
+(`mcp_<company>`). Keycloak reads them as files.
 
 Secret `keycloak-admin` in namespace `keycloak`, created before the module, with three keys:
 `username` and `password` (the first admin account) and `smoke-client-secret` (the secret of both
