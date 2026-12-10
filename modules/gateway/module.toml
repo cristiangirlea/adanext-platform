@@ -1,6 +1,6 @@
 name = "gateway"
 description = "The one MCP endpoint every client uses: it refuses any call without a valid token from the identity module."
-needs = ["gateway-controller", "identity"]
+needs = ["gateway-controller", "identity", "certificates"]
 provides = ["mcp-endpoint"]
 values = ["PLATFORM_DOMAIN"]
 profiles = ["local"]

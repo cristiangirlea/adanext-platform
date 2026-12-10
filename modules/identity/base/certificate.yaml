@@ -1,0 +1,19 @@
+# The TLS certificate for auth.${PLATFORM_DOMAIN}, from the platform issuer (the certificates module); cert-manager
+# renews it before it expires.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: auth-tls
+  namespace: keycloak
+spec:
+  secretName: auth-tls
+  dnsNames:
+    - auth.${PLATFORM_DOMAIN}
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    name: platform
+    kind: ClusterIssuer
+    group: cert-manager.io

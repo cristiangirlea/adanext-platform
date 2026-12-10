@@ -6,6 +6,8 @@ in (RFC 9728 protected resource metadata).
 
 ## What it installs
 
+- Certificate `mcp-tls` for `mcp.<domain>`, from the issuer `platform` (the certificates module),
+  which cert-manager renews.
 - Gateway `agentgateway-proxy` in `agentgateway-system` (class `agentgateway`), with one plain-HTTP
   listener; TLS ends in front of it. Its Service is ClusterIP: the ingress is the only way in.
 - AgentgatewayPolicy `mcp-auth` on the whole Gateway, so every route is closed unless the call
@@ -30,8 +32,9 @@ None.
 
 ## Profiles
 
-- `local`: an Ingress on k3d's bundled Traefik for `mcp.<domain>`; Traefik's default certificate
-  must cover it.
+- `local`: an Ingress on k3d's bundled Traefik for `mcp.<domain>`, serving the certificate
+  `mcp-tls`. Workstations trust it once they trust the local CA (the certificates module's
+  README).
 - `cloud`: not yet; it comes with the cloud layer.
 
 ## Tests

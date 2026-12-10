@@ -1,0 +1,87 @@
+# cert-manager and its resource definitions, in namespace cert-manager. The certificates module adds
+# the issuer every module asks for (platform); a module requests its own Certificate from it.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: jetstack
+  namespace: flux-system
+  annotations:
+    # Kept with the release below.
+    kustomize.toolkit.fluxcd.io/prune: disabled
+spec:
+  interval: 1h
+  url: https://charts.jetstack.io
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: cert-manager
+  namespace: flux-system
+  annotations:
+    # The chart installs the resource definitions: uninstalling it would delete every Certificate
+    # and issuer, the local CA's included.
+    kustomize.toolkit.fluxcd.io/prune: disabled
+spec:
+  interval: 30m
+  timeout: 10m
+  releaseName: cert-manager
+  targetNamespace: cert-manager
+  storageNamespace: cert-manager
+  install:
+    createNamespace: true
+    remediation:
+      retries: 3
+  upgrade:
+    remediation:
+      retries: 3
+  chart:
+    spec:
+      chart: cert-manager
+      version: v1.21.3
+      sourceRef:
+        kind: HelmRepository
+        name: jetstack
+  values:
+    crds:
+      enabled: true
+      # Helm leaves them in place even if the release is removed.
+      keep: true
+    # Certificates come only from Certificate objects a module declares: no certificate for anyone
+    # who can annotate an Ingress or a Gateway.
+    extraArgs:
+      - --controllers=*,-ingress-shim,-gateway-shim
+    global:
+      leaderElection:
+        # Its own namespace, so it needs no role in kube-system.
+        namespace: cert-manager
+    image:
+      tag: v1.21.3
+      digest: sha256:9f4f96a33c7774cef24466fcd85031997531a03a8d117f151126baa8d1290dcc
+    resources:
+      requests: {cpu: 20m, memory: 64Mi}
+      limits: {memory: 256Mi}
+    webhook:
+      image:
+        tag: v1.21.3
+        digest: sha256:055ac8e9de6a0ba6763794838fe38944acc650f68ebe1b01dd8be079e580f458
+      resources:
+        requests: {cpu: 10m, memory: 32Mi}
+        limits: {memory: 128Mi}
+    cainjector:
+      image:
+        tag: v1.21.3
+        digest: sha256:083d0e906f8eb44e255fe4ff817ae54e49f9ed82e22f1011bb4e9e4f4b8a641f
+      resources:
+        requests: {cpu: 10m, memory: 64Mi}
+        limits: {memory: 256Mi}
+    startupapicheck:
+      image:
+        tag: v1.21.3
+        digest: sha256:1c519d4afca1413d1e4ccd78bdc756184418ab55a34569a3b3de39d32f9974e1
+      resources:
+        requests: {cpu: 10m, memory: 32Mi}
+        limits: {memory: 128Mi}
+    acmesolver:
+      image:
+        tag: v1.21.3
+        digest: sha256:c8c1225bb2fe8ab37a330b77f0d8c2ee6a41210fcb54fc07ca606ab9a022b8b7

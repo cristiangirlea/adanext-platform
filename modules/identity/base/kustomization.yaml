@@ -4,6 +4,7 @@ resources:
   - namespace.yaml
   - database.yaml
   - keycloak.yaml
+  - certificate.yaml
 configMapGenerator:
   - name: keycloak-realm
     namespace: keycloak

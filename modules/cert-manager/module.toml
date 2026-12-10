@@ -1,0 +1,6 @@
+name = "cert-manager"
+description = "cert-manager and its resource definitions, which issue and renew the platform's TLS certificates."
+needs = []
+provides = ["certificate-controller"]
+values = []
+profiles = ["local"]

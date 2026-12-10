@@ -70,7 +70,11 @@ Gateway API resource definitions for `gateway-controller`.
    - one `Kustomization`, `platform-<module>`, per enabled module, applying
      `./modules/<module>/profiles/<profile>`. Its `dependsOn` lists the modules in its `needs`, and
      it has `wait: true`: it is ready only when everything it applied is ready, so a module starts
-     after what it needs is running, not just submitted. It prunes what it no longer applies,
+     after what it needs is running, not just submitted. cert-manager resources and Helm releases
+     count as ready only once their controller reports `Ready` for their current spec, and a Helm
+     release that is still reconciling or has stalled does not (`healthCheckExprs`, which needs
+     Flux 2.5 or later); without that, Flux would call one ready before its status is written.
+     It prunes what it no longer applies,
      except the objects a module marks `kustomize.toolkit.fluxcd.io/prune: disabled`.
    - Every Kustomization substitutes the placeholders from `platform-values`
      (`postBuild.substituteFrom`).

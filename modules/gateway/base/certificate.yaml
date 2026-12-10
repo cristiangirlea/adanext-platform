@@ -1,0 +1,19 @@
+# The TLS certificate for mcp.${PLATFORM_DOMAIN}, from the platform issuer (the certificates module); cert-manager
+# renews it before it expires.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: mcp-tls
+  namespace: agentgateway-system
+spec:
+  secretName: mcp-tls
+  dnsNames:
+    - mcp.${PLATFORM_DOMAIN}
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    name: platform
+    kind: ClusterIssuer
+    group: cert-manager.io

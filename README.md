@@ -26,6 +26,8 @@ behind it are in [docs/decisions/](docs/decisions/).
 
 | Module | What it does |
 |---|---|
+| [cert-manager](modules/cert-manager/) | Issues and renews the platform's TLS certificates. |
+| [certificates](modules/certificates/) | The issuer every module's certificate comes from; a CA of the cluster's own locally. |
 | [postgres-operator](modules/postgres-operator/) | The PostgreSQL operator that runs the platform's databases. |
 | [identity](modules/identity/) | The OAuth 2.1 and OpenID Connect server every token comes from. |
 | [gateway-controller](modules/gateway-controller/) | The gateway's controller and its resource definitions. |

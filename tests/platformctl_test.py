@@ -269,6 +269,8 @@ class InstallTest(Workspace):
 
     def test_the_exact_objects_for_a_small_platform(self):
         out = install.render(config(enabled=["top-c", "base-a", "mid-b"]), self.modules)
+        ready = ("status.conditions.exists(e, e.type == 'Ready' && e.status == 'True' && "
+                 "(!has(e.observedGeneration) || e.observedGeneration == metadata.generation))")
         kustomization = """apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
@@ -281,6 +283,21 @@ spec:
   path: "./modules/{name}/profiles/local"
   prune: true
   wait: true
+  healthCheckExprs:
+    - apiVersion: cert-manager.io/v1
+      kind: Certificate
+      current: "{ready}"
+    - apiVersion: cert-manager.io/v1
+      kind: ClusterIssuer
+      current: "{ready}"
+    - apiVersion: cert-manager.io/v1
+      kind: Issuer
+      current: "{ready}"
+    - apiVersion: helm.toolkit.fluxcd.io/v2
+      kind: HelmRelease
+      inProgress: "status.observedGeneration != metadata.generation || status.conditions.exists(e, e.type == 'Reconciling' && e.status == 'True')"
+      failed: "status.conditions.exists(e, e.type == 'Stalled' && e.status == 'True')"
+      current: "status.conditions.exists(e, e.type == 'Ready' && e.status == 'True')"
   sourceRef:
     kind: GitRepository
     name: platform
@@ -300,9 +317,9 @@ spec:
   ref:
     tag: "v0.1.0"
 ---
-""" + kustomization.format(name="base-a", depends="") + "---\n" + kustomization.format(
-            name="mid-b", depends="  dependsOn:\n    - name: platform-base-a\n") + "---\n" + kustomization.format(
-            name="top-c", depends="  dependsOn:\n    - name: platform-base-a\n    - name: platform-mid-b\n")
+""" + kustomization.format(name="base-a", depends="", ready=ready) + "---\n" + kustomization.format(
+            name="mid-b", depends="  dependsOn:\n    - name: platform-base-a\n", ready=ready) + "---\n" + kustomization.format(
+            name="top-c", depends="  dependsOn:\n    - name: platform-base-a\n    - name: platform-mid-b\n", ready=ready)
         self.assertEqual(out, expected)
 
     def test_a_commit_is_pinned_as_a_commit_and_the_profile_picks_the_path(self):
