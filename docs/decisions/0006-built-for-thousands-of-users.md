@@ -1,6 +1,6 @@
 # 0006: Built for thousands of users
 
-**Status:** Accepted
+**Status:** Accepted; superseded in part by [0011](0011-signing-keys-refreshed-on-a-timer.md)
 
 ## Context
 

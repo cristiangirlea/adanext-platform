@@ -1,6 +1,6 @@
 # 0004: Tokens are checked locally and exchanged for backends
 
-**Status:** Accepted
+**Status:** Accepted; superseded in part by [0011](0011-signing-keys-refreshed-on-a-timer.md)
 
 ## Context
 
