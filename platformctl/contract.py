@@ -5,7 +5,8 @@ import re
 from .common import PROFILES, Invalid, exact_keys, load_toml
 from .values import VALUES
 
-NAME = re.compile(r"[a-z][a-z0-9-]{0,40}")
+# Also a valid Kubernetes name once prefixed (platform-<name>): no dash at the end.
+NAME = re.compile(r"[a-z]([a-z0-9-]{0,39}[a-z0-9])?")
 PLATFORM_VALUE = re.compile(r"PLATFORM_[A-Z0-9_]+")
 SPEC_KEYS = ("name", "description", "needs", "provides", "values", "profiles")
 # The folders Flux applies; README.md, module.toml and tests/ are never substituted. Nothing else
@@ -89,7 +90,7 @@ def _lint_one(modules_dir, name, names):
     out = []
     where = os.path.join(modules_dir, name)
     if not NAME.fullmatch(name):
-        out.append(f"{where}: a module name is lowercase letters, digits and dashes")
+        out.append(f"{where}: a module name is lowercase letters, digits and dashes, starts with a letter and does not end with a dash")
     try:
         spec = load(modules_dir, name)
     except Invalid as e:

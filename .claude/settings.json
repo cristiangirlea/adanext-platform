@@ -44,6 +44,7 @@
     ],
     "ask": [
       "Bash(make values)",
+      "Bash(make flux)",
       "Bash(make scrub *)",
       "Bash(python -m platformctl *--out*)",
       "Bash(python3 -m platformctl *--out*)",
@@ -62,6 +63,7 @@
       "Bash(flux suspend *)",
       "Bash(flux resume *)",
       "PowerShell(make values)",
+      "PowerShell(make flux)",
       "PowerShell(make scrub *)",
       "PowerShell(python -m platformctl *--out*)",
       "PowerShell(python3 -m platformctl *--out*)",

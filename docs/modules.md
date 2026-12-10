@@ -52,14 +52,40 @@ every value it lists. Each value comes from the configuration:
 A module that needs a new setting adds it to the configuration schema, to
 `config/platform.example.toml` and to this table in the same change.
 
-## How the values reach the cluster
+## How the modules and values reach the cluster
+
+The cluster needs Flux (its source and kustomize controllers, and the helm controller for modules
+that install charts) and whatever each enabled module's README lists under its profile, such as the
+Gateway API resource definitions for `gateway-controller`.
 
 1. A user copies `config/platform.example.toml` to `config/platform.local.toml`, which git ignores,
-   and fills it in.
+   and fills it in: the profile, the domain, the source (`source.url` and `source.ref`: a tag in
+   printable ASCII or a full commit hash, never a branch) and the enabled modules.
 2. `make values` validates it and writes a ConfigMap, `platform-values` in `flux-system`, to
-   `.data/platform-values.yaml` (git-ignored, since it holds the user's settings).
-3. The user applies that ConfigMap once, and again after each change to their settings.
-4. Flux's Kustomizations substitute the placeholders from it (`postBuild.substituteFrom`).
+   `.data/platform-values.yaml`.
+3. `make flux` validates it and writes the Flux objects that install the enabled modules to
+   `.data/platform-flux.yaml`:
+   - a `GitRepository`, `platform`, at `source.ref`;
+   - one `Kustomization`, `platform-<module>`, per enabled module, applying
+     `./modules/<module>/profiles/<profile>`. Its `dependsOn` lists the modules in its `needs`, and
+     it has `wait: true`: it is ready only when everything it applied is ready, so a module starts
+     after what it needs is running, not just submitted. It prunes what it no longer applies,
+     except the objects a module marks `kustomize.toolkit.fluxcd.io/prune: disabled`.
+   - Every Kustomization substitutes the placeholders from `platform-values`
+     (`postBuild.substituteFrom`).
+4. The user applies both files to a cluster that runs Flux, the values first, and again after each
+   change to their settings:
+
+   ```sh
+   kubectl apply -f .data/platform-values.yaml
+   kubectl apply -f .data/platform-flux.yaml
+   ```
+
+   Both files are git-ignored, since they hold the user's settings. A settings file written before
+   `[source]` existed is refused until the table is added (copy it from the example). A module
+   removed from `modules.enabled` leaves its Kustomization behind on the cluster until the user
+   deletes it (`kubectl -n flux-system delete kustomization platform-<module>`), which removes what
+   it applied.
 
 Flux replaces **every** `${...}` in what a module applies (everything under `base/` and
 `profiles/`, generator inputs included), and an unknown one becomes empty. So the lint refuses any

@@ -11,7 +11,7 @@ contract is [docs/modules.md](docs/modules.md).
 |---|---|
 | `modules/<name>/` | One module: `module.toml`, `README.md`, `base/`, `profiles/local/` (and `cloud/` once tested), `tests/`. |
 | `config/platform.example.toml` | The committed settings template. A user's `config/platform.local.toml` is git-ignored. |
-| `platformctl/` | `python -m platformctl`: validates settings and modules, renders the values ConfigMap. |
+| `platformctl/` | `python -m platformctl`: validates settings and modules, renders the values ConfigMap and the Flux objects that install the modules. |
 | `scripts/scrub-check.sh` | Fails on any word from a private list (run before every push). |
 | `tests/` | Unit tests (`*_test.py`) and fixture modules. |
 | `docs/` | [architecture.md](docs/architecture.md), the module contract, and [decisions/](docs/decisions/) (one record per decision; a new record supersedes, never an edit). |

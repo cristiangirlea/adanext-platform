@@ -1,16 +1,21 @@
 """The settings schema: a user's config/platform.local.toml, validated against the modules present."""
 import re
+import urllib.parse
 
 from . import contract
 from .common import PROFILES, Invalid, exact_keys
 
 # A DNS name of at least two labels, lowercase, no trailing dot.
 DOMAIN = re.compile(r"(?=.{4,200}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?")
+# A full commit hash.
+COMMIT = re.compile(r"[0-9a-f]{40}")
+# Names that mean a branch or a moving pointer, never a release.
+FLOATING = {"HEAD", "latest", "main", "master"}
 
 
 def check(settings, modules_dir, where="settings"):
     """Raise Invalid unless the settings match the schema and name modules that can be enabled."""
-    exact_keys(settings, ("profile", "cluster", "modules"), where)
+    exact_keys(settings, ("profile", "cluster", "source", "modules"), where)
     if settings["profile"] not in PROFILES:
         raise Invalid(f"{where}: profile must be one of {', '.join(PROFILES)}")
 
@@ -20,6 +25,8 @@ def check(settings, modules_dir, where="settings"):
     exact_keys(cluster, ("domain",), f"{where} [cluster]")
     if not isinstance(cluster["domain"], str) or not DOMAIN.fullmatch(cluster["domain"]):
         raise Invalid(f"{where}: cluster.domain must be a lowercase DNS name such as lab.example.invalid")
+
+    check_source(settings["source"], where)
 
     modules = settings["modules"]
     if not isinstance(modules, dict):
@@ -41,3 +48,57 @@ def check(settings, modules_dir, where="settings"):
             raise Invalid(f"{where}: module {m} needs {', '.join(lacking)}, which is not enabled")
         if settings["profile"] not in spec["profiles"]:
             raise Invalid(f"{where}: module {m} has no {settings['profile']} profile")
+
+
+def check_source(source, where):
+    """The repository Flux installs the modules from, pinned: never a branch."""
+    if not isinstance(source, dict):
+        raise Invalid(f"{where}: [source] must be a table")
+    exact_keys(source, ("url", "ref"), f"{where} [source]")
+    url, ref = source["url"], source["ref"]
+    if not isinstance(url, str) or not good_url(url):
+        raise Invalid(f"{where}: source.url must be an https URL of the repository, without credentials, "
+                      "such as https://git.example.invalid/adanext-platform.git")
+    if not isinstance(ref, str):
+        raise Invalid(f"{where}: source.ref must be a tag or a full commit hash")
+    if COMMIT.fullmatch(ref):
+        return
+    if re.fullmatch(r"[0-9a-f]{7,39}", ref):
+        raise Invalid(f"{where}: source.ref {ref} looks like a short commit hash; give all 40 characters")
+    if ref in FLOATING or ref.startswith("refs/"):
+        raise Invalid(f"{where}: source.ref {ref} names a branch or a moving pointer; a branch is never "
+                      "followed: name a release tag (such as v0.1.0) or a full commit hash")
+    if not good_tag(ref):
+        raise Invalid(f"{where}: source.ref must be a tag name git accepts, in printable ASCII (such as v0.1.0), "
+                      "or a full commit hash")
+
+
+def good_url(url):
+    """https, a host, an optional valid port, a path, and no credentials, query or fragment."""
+    if not printable_ascii(url) or "?" in url or "#" in url:
+        return False
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port  # raises for a port outside 0-65535
+    except ValueError:
+        return False
+    return (parts.scheme == "https" and parts.username is None and port != 0
+            and re.fullmatch(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?", parts.hostname or "") is not None
+            and re.fullmatch(r"/[A-Za-z0-9._~/-]+", parts.path) is not None and parts.path.strip("/") != "")
+
+
+def good_tag(ref):
+    """Git's rules for a tag name (git check-ref-format), in printable ASCII, at most 128 characters."""
+    if not 0 < len(ref) <= 128 or ref.endswith((".", "/")) or ref.startswith("/") or ref == "@":
+        return False
+    if ".." in ref or "@{" in ref or "//" in ref:
+        return False
+    if not printable_ascii(ref) or any(c in "~^:?*[\\" for c in ref):
+        return False
+    return all(not p.startswith(".") and not p.endswith(".lock") for p in ref.split("/"))
+
+
+def printable_ascii(text):
+    """No spaces, control or non-ASCII characters: what the rendered YAML and Flux's own parsers
+    both read the same way."""
+    return all(0x21 <= ord(c) <= 0x7e for c in text)

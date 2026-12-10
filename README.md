@@ -19,7 +19,8 @@ behind it are in [docs/decisions/](docs/decisions/).
 - **Your settings are never committed.** Copy `config/platform.example.toml` to
   `config/platform.local.toml` (git ignores it) and fill it in. Flux fills the manifests'
   `${PLATFORM_...}` placeholders from those settings.
-- **Flux** installs the enabled modules from a pinned tag of this repository.
+- **Flux** installs the enabled modules from a pinned tag or commit of this repository, each after
+  the modules it needs.
 
 ## Modules
 
@@ -35,8 +36,13 @@ behind it are in [docs/decisions/](docs/decisions/).
 ```bash
 cp config/platform.example.toml config/platform.local.toml   # then edit it
 make values                                                  # validates, writes .data/platform-values.yaml (git-ignored)
-make check                                                    # what CI runs
+make flux                                                    # validates, writes .data/platform-flux.yaml (git-ignored)
+make check                                                   # what CI runs
 ```
+
+On a cluster that runs Flux, `kubectl apply -f` the two files, values first
+([docs/modules.md](docs/modules.md#how-the-modules-and-values-reach-the-cluster) says what they
+hold). Each module's README names the Secrets to create before it.
 
 Requirements: Python 3.11+, kubectl, GNU make and bash.
 

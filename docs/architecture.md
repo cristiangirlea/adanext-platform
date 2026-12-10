@@ -45,8 +45,8 @@ provider brokers every company's sign-in and sets the company claim
   profile; a profile only changes manifests.
 - **Settings** are a user's own file, never committed. `platformctl` validates them against the
   schema and the modules present, and renders the values Flux substitutes into the manifests.
-- **Flux** installs the enabled modules from a pinned tag of this repository, one Flux
-  Kustomization per module, ordered by `needs`.
+- **Flux** installs the enabled modules from a pinned tag or commit of this repository, one Flux
+  Kustomization per module, ordered by `needs`; `platformctl flux` writes them.
 - **platformctl** is the one tool: a Python package with one file per concern, standard library
   only, so every check runs without installing anything.
 
