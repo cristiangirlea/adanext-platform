@@ -1,0 +1,6 @@
+name = "sample"
+description = "A module used by the tests to show the contract."
+needs = []
+provides = ["sample-endpoint"]
+values = ["PLATFORM_DOMAIN"]
+profiles = ["local", "cloud"]

@@ -1,0 +1,2 @@
+# Everything is text with LF endings, so scripts and hooks run the same on Windows and Linux.
+* text=auto eol=lf

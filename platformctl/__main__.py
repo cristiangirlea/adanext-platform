@@ -1,0 +1,128 @@
+"""The command line.
+
+  python -m platformctl values [--settings FILE] [--modules DIR] [--out FILE]
+                                                                   # validate; print or write the ConfigMap
+  python -m platformctl check-settings FILE [--modules DIR]        # validate one settings file
+  python -m platformctl lint [--modules DIR]                       # check every module
+  kubectl kustomize DIR | python -m platformctl check-rendered MODULE_DIR
+                                                   # check what Flux will substitute in a build
+
+Problems go to stderr with exit code 1; nothing goes to stdout when the input is invalid.
+Options must be spelled in full: an abbreviation such as --o is refused, so permission rules that
+match an option's name cannot be sidestepped.
+"""
+import argparse
+import os
+import sys
+import tempfile
+
+from . import contract, settings, values
+from .common import DEFAULT_MODULES, DEFAULT_SETTINGS, Invalid, load_toml
+
+
+def is_link(path):
+    """A symbolic link, or on Windows a junction (which os.path.islink does not report before 3.12)."""
+    if os.path.islink(path):
+        return True
+    if os.name == "nt" and os.path.exists(path):
+        parent = os.path.realpath(os.path.dirname(os.path.abspath(path)))
+        expected = os.path.join(parent, os.path.basename(os.path.abspath(path)))
+        return os.path.normcase(os.path.realpath(path)) != os.path.normcase(expected)
+    return False
+
+
+def no_links(path):
+    """Refuse a target reached through a link, so writing to it can never replace a file somewhere
+    else (a .data folder that links out of the checkout). A relative path is checked folder by
+    folder; an absolute one at its own folder and file, since system folders above may be links."""
+    path = os.path.normpath(path)
+    parts = path.split(os.sep)
+    if os.path.isabs(path):
+        to_check = [os.path.dirname(path), path]
+    else:
+        to_check = [os.path.join(*parts[:i]) for i in range(1, len(parts) + 1)]
+    for p in to_check:
+        if is_link(p):
+            raise Invalid(f"{path}: {p} is reached through a link; write to a plain folder and file")
+
+
+def write_atomically(path, text):
+    """Write the whole file or nothing: a temporary file in the same folder, then a rename."""
+    no_links(path)
+    folder = os.path.dirname(os.path.abspath(path))
+    os.makedirs(folder, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".platform-values-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
+def check_rendered(module_dir, text):
+    try:
+        spec = contract.load(os.path.dirname(os.path.abspath(module_dir)), os.path.basename(os.path.abspath(module_dir)))
+    except Invalid as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    problems = contract.rendered_problems(text, spec["values"], module_dir)
+    for p in problems:
+        print(p, file=sys.stderr)
+    return 1 if problems else 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="platformctl", description="Validate settings and modules.",
+                                 allow_abbrev=False)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    v = sub.add_parser("values", help="validate the settings and print the ConfigMap", allow_abbrev=False)
+    v.add_argument("--settings", default=DEFAULT_SETTINGS)
+    v.add_argument("--modules")
+    v.add_argument("--out", help="write the ConfigMap to this file, whole or not at all")
+    c = sub.add_parser("check-settings", help="validate one settings file", allow_abbrev=False)
+    c.add_argument("settings")
+    c.add_argument("--modules")
+    l = sub.add_parser("lint", help="check every module against the contract", allow_abbrev=False)
+    l.add_argument("--modules")
+    r = sub.add_parser("check-rendered", allow_abbrev=False,
+                       help="check a kustomize build (stdin) of a module's profile")
+    r.add_argument("module", help="the module's folder, whose module.toml lists its values")
+    args = ap.parse_args(argv)
+    if args.cmd == "check-rendered":
+        return check_rendered(args.module, sys.stdin.read())
+    # The default modules/ may be absent (no modules yet); a folder named on purpose must exist.
+    required = args.modules is not None
+    modules = args.modules if required else DEFAULT_MODULES
+
+    try:
+        if args.cmd == "lint":
+            problems = contract.lint(modules, required)
+            for p in problems:
+                print(p, file=sys.stderr)
+            if problems:
+                return 1
+            print(f"lint: {len(contract.module_names(modules))} modules hold the contract")
+            return 0
+        loaded = load_toml(args.settings)
+        if contract.lint(modules, required):
+            raise Invalid("the modules break the contract; run: python -m platformctl lint")
+        settings.check(loaded, modules, args.settings)
+        if args.cmd == "check-settings":
+            print(f"check-settings: {args.settings} is valid")
+        else:
+            rendered = values.render(loaded)
+            if args.out:
+                write_atomically(args.out, rendered)
+                print(f"values: wrote {args.out}")
+            else:
+                sys.stdout.write(rendered)
+        return 0
+    except Invalid as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

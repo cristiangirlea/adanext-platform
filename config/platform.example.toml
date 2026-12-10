@@ -1,0 +1,17 @@
+# The platform's settings. Copy this file to config/platform.local.toml (git ignores it) and fill in
+# your own values; the repository keeps placeholders only. Check it and render the values with:
+#
+#   python -m platformctl values
+#
+# Every setting is required: a missing or unknown one is an error, so a typo never passes quietly.
+
+# Which profile every module uses: "local" (k3d, free) or "cloud" (a managed cluster).
+profile = "local"
+
+[cluster]
+# Services are reached at <service>.<domain>. Use a domain you control; example.invalid never resolves.
+domain = "lab.example.invalid"
+
+[modules]
+# The modules to install, by folder name under modules/. A module's needs must be listed too.
+enabled = []

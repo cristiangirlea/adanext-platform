@@ -1,0 +1,16 @@
+# Decision records
+
+One file per decision that shapes the platform: the context, the decision, and what follows from
+it. A decision is changed by a new record that supersedes the old one, never by editing it.
+
+| # | Decision | Status |
+|---|---|---|
+| [0001](0001-modules-and-profiles.md) | Everything is a module with a local and a cloud profile | Accepted |
+| [0002](0002-settings-outside-git.md) | A user's settings never enter git | Accepted |
+| [0003](0003-one-gateway-streamable-http.md) | One gateway, Streamable HTTP, OAuth 2.1 | Accepted |
+| [0004](0004-tokens-checked-locally-exchanged-for-backends.md) | Tokens are checked locally and exchanged for backends | Accepted |
+| [0005](0005-tenancy.md) | Companies, departments and teams | Accepted |
+| [0006](0006-built-for-thousands-of-users.md) | Built for thousands of users | Accepted |
+| [0007](0007-identity-binds-the-company.md) | The platform's identity provider binds every user to one company | Accepted |
+| [0008](0008-state-lives-outside-the-gateway.md) | State lives outside the gateway | Accepted |
+| [0009](0009-suspension-offboarding-emergency-access.md) | Suspension, offboarding and emergency access | Accepted |
