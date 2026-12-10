@@ -1,0 +1,39 @@
+# k3d's bundled Traefik terminates TLS with its default certificate (the user's local wildcard
+# certificate for *.${PLATFORM_DOMAIN}) and hands plain HTTP to Keycloak. Only the platform realm
+# (with its RFC 8414 metadata) and the sign-in page's assets are public; the admin console and the
+# master realm are not.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: keycloak
+  namespace: keycloak
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts:
+        - auth.${PLATFORM_DOMAIN}
+  rules:
+    - host: auth.${PLATFORM_DOMAIN}
+      http:
+        paths:
+          - path: /realms/mcp
+            pathType: Prefix
+            backend:
+              service:
+                name: keycloak
+                port:
+                  number: 8080
+          - path: /.well-known/oauth-authorization-server/realms/mcp
+            pathType: Exact
+            backend:
+              service:
+                name: keycloak
+                port:
+                  number: 8080
+          - path: /resources
+            pathType: Prefix
+            backend:
+              service:
+                name: keycloak
+                port:
+                  number: 8080

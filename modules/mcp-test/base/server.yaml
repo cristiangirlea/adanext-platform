@@ -1,0 +1,111 @@
+# The MCP reference "everything" server over Streamable HTTP. Its whole npm tree is pinned by
+# packages/package-lock.json (integrity hashes); the init container installs exactly that.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mcp-test
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp-everything
+  namespace: mcp-test
+  labels:
+    app: mcp-everything
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mcp-everything
+  template:
+    metadata:
+      labels:
+        app: mcp-everything
+    spec:
+      # Its get-env tool returns the pod's environment: keep the cluster's service addresses out.
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: install
+          image: node:24-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4
+          command: [sh, -c, "cp /src/package.json /src/package-lock.json /app/ && cd /app && npm ci --omit=dev --ignore-scripts --no-audit --no-fund"]
+          env:
+            # npm's cache needs a writable home.
+            - {name: HOME, value: /tmp}
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: src, mountPath: /src, readOnly: true}
+            - {name: app, mountPath: /app}
+      containers:
+        - name: server
+          image: node:24-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4
+          command: [node, /app/node_modules/@modelcontextprotocol/server-everything/dist/index.js, streamableHttp]
+          env:
+            - {name: PORT, value: "3001"}
+            # It binds loopback by default; the gateway reaches it through the Service.
+            - {name: HOST, value: 0.0.0.0}
+            # gzip-file-as-resource fetches any public URL unless names are listed: list none that resolve.
+            - {name: GZIP_ALLOWED_DOMAINS, value: example.invalid}
+          ports:
+            - {name: mcp, containerPort: 3001}
+          readinessProbe:
+            tcpSocket: {port: mcp}
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 20m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: app, mountPath: /app, readOnly: true}
+      volumes:
+        - name: src
+          configMap:
+            name: mcp-test-packages
+        - name: app
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp-everything
+  namespace: mcp-test
+spec:
+  selector:
+    app: mcp-everything
+  ports:
+    - {name: mcp, port: 3001, targetPort: mcp}
+---
+# Only the gateway's proxy may call the test server: any other pod, even in the gateway's
+# namespace, would skip the token check.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: from-gateway-only
+  namespace: mcp-test
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: agentgateway-system
+          podSelector:
+            matchLabels:
+              gateway.networking.k8s.io/gateway-name: agentgateway-proxy
+      ports:
+        - {port: 3001}

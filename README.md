@@ -5,8 +5,8 @@ server, sign-in through an identity provider, permissions per group and tool, an
 across all of it. Every part is a module with a **local** profile (k3d on one machine, free) and, once
 it can be tested on one, a **cloud** profile (a managed cluster), chosen by configuration.
 
-The project is at its start: the repository has the module contract, the configuration and the
-checks; the modules land one at a time.
+The project is at its start: the first layer (one MCP endpoint behind sign-in) has its local
+profile, and the other layers land one at a time.
 
 ## How it fits together
 
@@ -20,6 +20,15 @@ behind it are in [docs/decisions/](docs/decisions/).
   `config/platform.local.toml` (git ignores it) and fill it in. Flux fills the manifests'
   `${PLATFORM_...}` placeholders from those settings.
 - **Flux** installs the enabled modules from a pinned tag of this repository.
+
+## Modules
+
+| Module | What it does |
+|---|---|
+| [identity](modules/identity/) | The OAuth 2.1 and OpenID Connect server every token comes from. |
+| [gateway-controller](modules/gateway-controller/) | The gateway's controller and its resource definitions. |
+| [gateway](modules/gateway/) | The one MCP endpoint; refuses any call without a valid token. |
+| [mcp-test](modules/mcp-test/) | A test MCP server behind the gateway, for the acceptance check. |
 
 ## Try it
 

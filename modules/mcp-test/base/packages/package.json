@@ -1,0 +1,7 @@
+{
+  "name": "mcp-test-server",
+  "private": true,
+  "dependencies": {
+    "@modelcontextprotocol/server-everything": "2.4.1"
+  }
+}

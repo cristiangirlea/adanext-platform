@@ -1,0 +1,32 @@
+# The gateway's one listener. TLS ends in front of it (each profile says where), so the proxy holds
+# no certificate. Routes come from the modules that serve something (mcp-test, later the catalog).
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: agentgateway-proxy
+  namespace: agentgateway-system
+spec:
+  gatewayClassName: agentgateway
+  infrastructure:
+    parametersRef:
+      group: agentgateway.dev
+      kind: AgentgatewayParameters
+      name: agentgateway-proxy
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+      allowedRoutes:
+        namespaces:
+          from: Same
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayParameters
+metadata:
+  name: agentgateway-proxy
+  namespace: agentgateway-system
+spec:
+  # The default is LoadBalancer; the ingress in front is the only way in.
+  service:
+    spec:
+      type: ClusterIP
