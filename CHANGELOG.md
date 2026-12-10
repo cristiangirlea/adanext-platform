@@ -32,6 +32,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `modules/identity/tests/acceptance.py`, which checks a running identity module (database
   instances, ready replicas, one shared cache), and `signing_key.py`, the check for each step of a
   signing-key rotation.
+- `modules/identity/admin/companies.py`, which links each company's OpenID Connect provider to
+  exactly one company. Every sign-in through that provider sets the user's `company` from the
+  link, and access tokens carry it as the `company` claim. Links are created disabled; `enable`
+  switches one on only when it is complete. The module README's "Adding a company" explains the
+  steps.
+- Keycloak reads the client secrets of company providers from the Secret `keycloak-vault`
+  (optional), never from its database.
+- Modules may hold an `admin/` folder for tools an administrator runs.
 
 ### Changed
 
