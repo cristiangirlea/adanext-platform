@@ -70,4 +70,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The install objects wait until cert-manager resources and Helm releases report ready for their
   current spec before starting the modules that need them. This needs Flux 2.5 or later.
 
+### Security
+
+- The `mcp` realm's built-in `admin-cli` client no longer accepts the password grant, so no client
+  of the realm issues a token for a password alone. A realm installed earlier keeps the old setting
+  until the command in the identity module's README ("Changes to an existing realm") is run.
+
 [Unreleased]: https://github.com/cristiangirlea/adanext-platform/commits/main
