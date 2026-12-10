@@ -1,5 +1,5 @@
-# k3d's bundled Traefik terminates TLS with its default certificate and hands plain HTTP to the
-# gateway.
+# k3d's bundled Traefik terminates TLS with the certificate mcp-tls (base/certificate.yaml) and
+# hands plain HTTP to the gateway.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -10,6 +10,7 @@ spec:
   tls:
     - hosts:
         - mcp.${PLATFORM_DOMAIN}
+      secretName: mcp-tls
   rules:
     - host: mcp.${PLATFORM_DOMAIN}
       http:

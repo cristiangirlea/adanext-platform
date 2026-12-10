@@ -1,5 +1,5 @@
-# k3d's bundled Traefik terminates TLS with its default certificate (the user's local wildcard
-# certificate for *.${PLATFORM_DOMAIN}) and hands plain HTTP to Keycloak. Only the platform realm
+# k3d's bundled Traefik terminates TLS with the certificate auth-tls (base/certificate.yaml) and
+# hands plain HTTP to Keycloak. Only the platform realm
 # (with its RFC 8414 metadata) and the sign-in page's assets are public; the admin console and the
 # master realm are not.
 apiVersion: networking.k8s.io/v1
@@ -12,6 +12,7 @@ spec:
   tls:
     - hosts:
         - auth.${PLATFORM_DOMAIN}
+      secretName: auth-tls
   rules:
     - host: auth.${PLATFORM_DOMAIN}
       http:

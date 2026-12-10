@@ -28,6 +28,8 @@ The OAuth 2.1 and OpenID Connect server every token comes from: Keycloak with th
   - Scope `mcp` adds the gateway's audience (`https://mcp.<domain>/mcp`) to access tokens; access
     tokens live 5 minutes, offline sessions at most 30 days.
   - Anonymous client registration and self sign-up are off.
+- Certificate `auth-tls` for `auth.<domain>`, from the issuer `platform` (the certificates
+  module), which cert-manager renews.
 - NetworkPolicies: only Traefik (`kube-system`) and the gateway controller, which fetches the
   signing keys (`agentgateway-system`), reach Keycloak's HTTP port; only the other Keycloak pods
   reach its cache ports (7800, 57800); only Keycloak, the other database instance and the operator
@@ -197,8 +199,8 @@ kubectl -n keycloak create secret generic keycloak-admin \
 ## Profiles
 
 - `local`: an Ingress on k3d's bundled Traefik for `auth.<domain>` (the realm and its assets
-  only); Traefik's default certificate must cover it (a local wildcard certificate for
-  `*.<domain>`).
+  only), serving the certificate `auth-tls`. Workstations trust it once they trust the local CA
+  (the certificates module's README).
 - `cloud`: not yet. Federation with each company's identity provider (decision 0007) comes with
   a later layer.
 

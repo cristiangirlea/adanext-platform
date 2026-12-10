@@ -1,0 +1,53 @@
+# The local profile's issuer: a CA made in the cluster, which workstations trust (README). Its name
+# constraints allow names under the platform's domain and no IP address. Its Secret is never pruned:
+# a new CA would have to be trusted again everywhere.
+# Signs only the CA below; namespaced, so no other namespace can use it.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: platform-root
+  namespace: cert-manager
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: platform-ca
+  # cert-manager's own namespace, where a ClusterIssuer reads its CA Secret.
+  namespace: cert-manager
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
+spec:
+  isCA: true
+  commonName: Platform local CA
+  secretName: platform-ca
+  duration: 87600h
+  renewBefore: 720h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    # Renewal keeps the key, so a renewed CA still verifies what the old one signed.
+    rotationPolicy: Never
+  nameConstraints:
+    critical: true
+    permitted:
+      dnsDomains:
+        - ${PLATFORM_DOMAIN}
+    # DNS constraints say nothing about IP addresses; exclude them all.
+    excluded:
+      ipRanges:
+        - 0.0.0.0/0
+        - ::/0
+  issuerRef:
+    name: platform-root
+    kind: Issuer
+    group: cert-manager.io
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: platform
+spec:
+  ca:
+    secretName: platform-ca

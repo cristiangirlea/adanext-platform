@@ -8,6 +8,23 @@ from .values import CONFIGMAP_NAME, CONFIGMAP_NAMESPACE
 
 SOURCE_NAME = "platform"
 PREFIX = "platform-"
+# Health checks for custom resources whose readiness Flux's generic check misreads: it calls one
+# without a status ready at once. A resource whose status is not written yet fails to evaluate, and
+# Flux keeps waiting. Flux evaluates inProgress, then failed, then current.
+READY = ("status.conditions.exists(e, e.type == 'Ready' && e.status == 'True' && "
+         "(!has(e.observedGeneration) || e.observedGeneration == metadata.generation))")
+HEALTH = (
+    # (apiVersion, kind, inProgress, failed, current)
+    ("cert-manager.io/v1", "Certificate", None, None, READY),
+    ("cert-manager.io/v1", "ClusterIssuer", None, None, READY),
+    ("cert-manager.io/v1", "Issuer", None, None, READY),
+    # As Flux reads its own kinds: a release still working on its spec keeps its last Ready.
+    ("helm.toolkit.fluxcd.io/v2", "HelmRelease",
+     "status.observedGeneration != metadata.generation || "
+     "status.conditions.exists(e, e.type == 'Reconciling' && e.status == 'True')",
+     "status.conditions.exists(e, e.type == 'Stalled' && e.status == 'True')",
+     "status.conditions.exists(e, e.type == 'Ready' && e.status == 'True')"),
+)
 
 
 def order(modules_dir, enabled):
@@ -64,6 +81,16 @@ def render(settings, modules_dir):
             # Ready only when everything it applied is ready (a HelmRelease that installs CRDs
             # included), so the modules that need it start after that.
             "  wait: true",
+            "  healthCheckExprs:",
+        ]
+        for api, kind, in_progress, failed, current in HEALTH:
+            doc += [f"    - apiVersion: {api}", f"      kind: {kind}"]
+            if in_progress:
+                doc.append(f"      inProgress: {q(in_progress)}")
+            if failed:
+                doc.append(f"      failed: {q(failed)}")
+            doc.append(f"      current: {q(current)}")
+        doc += [
             "  sourceRef:",
             "    kind: GitRepository",
             f"    name: {SOURCE_NAME}",

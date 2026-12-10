@@ -1,6 +1,6 @@
 name = "identity"
 description = "The OAuth 2.1 and OpenID Connect server every token comes from: Keycloak with the platform realm."
-needs = ["postgres-operator"]
+needs = ["postgres-operator", "certificates"]
 provides = ["oidc-issuer"]
 values = ["PLATFORM_DOMAIN"]
 profiles = ["local"]
