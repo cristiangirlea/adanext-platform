@@ -3,3 +3,10 @@ kind: Kustomization
 resources:
   - ../../base
   - ingress.yaml
+# The stand-in company's realm, imported next to the platform's (README.md, "The stand-in company").
+configMapGenerator:
+  - name: keycloak-realm
+    namespace: keycloak
+    behavior: merge
+    files:
+      - demo-company.json

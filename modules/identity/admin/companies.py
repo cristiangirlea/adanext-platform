@@ -12,7 +12,10 @@ kcadm.sh in a Keycloak pod (kubectl exec), signed in as the README shows.
             that company, whatever the provider sends; the client secret comes from Keycloak's vault
             (Secret keycloak-vault, key mcp_<company>). A new link is created disabled; an existing
             one keeps its state. An issuer already linked to another company, or a company already
-            linked to another issuer, is refused.
+            linked to another issuer, is refused. With --same-keycloak the provider is a realm of
+            this Keycloak: Keycloak reads its discovery document and calls its token, key and
+            userinfo endpoints on its own Service inside the cluster, never through the public
+            host; browsers still use the public sign-in URL.
   enable    check the link is complete (its two mappers and nothing else), then switch it on.
   disable   switch a link off: no new sign-ins through it.
   list      the linked companies, read-only.
@@ -21,6 +24,7 @@ Usage:
   python modules/identity/admin/companies.py --pod POD [--context NAME] prepare
   python modules/identity/admin/companies.py --pod POD link --company acme \\
       --issuer https://login.example.invalid/acme --client-id platform [--display-name "Acme"]
+      [--same-keycloak]
   python modules/identity/admin/companies.py --pod POD enable --company acme
   python modules/identity/admin/companies.py --pod POD list
 """
@@ -39,6 +43,11 @@ KCADM = "/opt/keycloak/bin/kcadm.sh"
 PAGE = 100
 # Discovery URLs a link carries only when the provider publishes them.
 OPTIONAL_URLS = ("userInfoUrl", "logoutUrl")
+# This module's Keycloak inside the cluster (base/keycloak.yaml), for a provider that is one of its
+# own realms; the cluster network already carries the replicas' session traffic.
+SERVICE = "http://keycloak.keycloak.svc:8080"
+# The endpoints Keycloak itself calls; the others are for browsers.
+BACK_CHANNEL = ("tokenUrl", "jwksUrl", "userInfoUrl")
 # A company is a lowercase name: also the provider's alias and part of the vault key.
 COMPANY = re.compile(r"[a-z]([a-z0-9-]{0,38}[a-z0-9])?")
 COMPANY_ATTRIBUTE = {
@@ -281,11 +290,26 @@ def check_flow(run):
         raise Failed(f"flow {FLOW}: its step is not required; run prepare")
 
 
-def discovery(run, issuer):
-    """The provider's endpoints, read by Keycloak from its discovery document. Writes nothing."""
-    url = issuer.rstrip("/") + "/.well-known/openid-configuration"
-    text = run(["create", "identity-provider/import-config", "-f", "-", "-o"],
-               {"providerId": "oidc", "fromUrl": url})
+def discovery(run, issuer, same_keycloak=False):
+    """The provider's endpoints, read by Keycloak from its discovery document. Writes nothing.
+    same_keycloak: the provider is a realm of this Keycloak, read on its Service (SERVICE), and the
+    endpoints Keycloak calls itself are moved there."""
+    path = urllib.parse.urlsplit(issuer).path
+    if same_keycloak:
+        realm = re.fullmatch(r"/realms/([^/]+)", path)
+        # Never the platform's own realm, nor master (whose users administer Keycloak).
+        if not realm or realm.group(1) in (REALM, "master"):
+            raise Failed(f"--issuer {issuer!r}: with --same-keycloak, https://<host>/realms/<realm> "
+                         f"for a realm other than {REALM} and master")
+        url = SERVICE + path + "/.well-known/openid-configuration"
+    else:
+        url = issuer.rstrip("/") + "/.well-known/openid-configuration"
+    try:
+        text = run(["create", "identity-provider/import-config", "-f", "-", "-o"],
+                   {"providerId": "oidc", "fromUrl": url})
+    except Failed as e:
+        hint = "" if same_keycloak else " (for a realm of this Keycloak, add --same-keycloak)"
+        raise Failed(f"Keycloak could not read {url}{hint}; its log says why: {e}")
     try:
         config = json.loads(text)
     except ValueError:
@@ -300,6 +324,13 @@ def discovery(run, issuer):
         # Keycloak sends the user's access token to the userinfo URL on each sign-in.
         if config.get(key) and not str(config[key]).startswith("https://"):
             raise Failed(f"{url}: its {key} is not https")
+    if same_keycloak:
+        # Only endpoints under the issuer move, so they stay this realm's.
+        for key in BACK_CHANNEL:
+            if config.get(key):
+                if not str(config[key]).startswith(issuer + "/"):
+                    raise Failed(f"{url}: its {key} is not under {issuer}")
+                config[key] = SERVICE + path + config[key][len(issuer):]
     return config
 
 
@@ -366,7 +397,7 @@ def check_mappers(run, company):
     return {m["name"]: m for m in present}
 
 
-def link(run, say, company, issuer, client_id, display_name):
+def link(run, say, company, issuer, client_id, display_name, same_keycloak=False):
     check_company(company)
     check_issuer(issuer)
     if not printable(client_id):
@@ -387,7 +418,7 @@ def link(run, say, company, issuer, client_id, display_name):
         if other.get("alias") != company and issuer in issuers(other):
             raise Failed(f"issuer {issuer} is already linked to {other.get('alias')}; one issuer "
                          "serves one company")
-    config = discovery(run, issuer)
+    config = discovery(run, issuer, same_keycloak)
     prepare(run, say)
     enabled = bool(current.get("enabled")) if current is not None else False
     rep = provider(company, display_name, client_id, config, enabled)
@@ -465,6 +496,8 @@ def main(argv=None):
     ln.add_argument("--issuer", required=True)
     ln.add_argument("--client-id", required=True)
     ln.add_argument("--display-name")
+    ln.add_argument("--same-keycloak", action="store_true",
+                    help="the provider is a realm of this Keycloak (its server-to-server calls stay in the cluster)")
     for name in ("enable", "disable"):
         sub.add_parser(name, allow_abbrev=False).add_argument("--company", required=True)
     sub.add_parser("list", allow_abbrev=False)
@@ -475,7 +508,7 @@ def main(argv=None):
             prepare(run, print)
         elif args.cmd == "link":
             link(run, print, args.company, args.issuer, args.client_id,
-                 args.display_name or args.company)
+                 args.display_name or args.company, args.same_keycloak)
         elif args.cmd in ("enable", "disable"):
             switch(run, print, args.company, args.cmd == "enable", vault_check(args.context))
         else:
