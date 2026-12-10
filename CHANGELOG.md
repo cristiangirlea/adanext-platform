@@ -40,6 +40,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keycloak reads the client secrets of company providers from the Secret `keycloak-vault`
   (optional), never from its database.
 - Modules may hold an `admin/` folder for tools an administrator runs.
+- A `cert-manager` module, which issues and renews the platform's TLS certificates, and a
+  `certificates` module with the issuer every module asks for, `platform`. On the `local` profile
+  it is a CA made in the cluster, which signs only names under the platform's domain. Its README
+  explains how to trust it on a workstation and what that trust means.
+- `modules/certificates/tests/acceptance.py`, which checks that every platform host is served
+  with a certificate from that CA.
 
 ### Changed
 
@@ -47,5 +53,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   PostgreSQL database, with a disruption budget and network policies per workload. It now needs
   the `postgres-operator` module. Data from the earlier development-mode version is not carried
   over; its README gives the upgrade steps.
+- `auth.<domain>` and `mcp.<domain>` are served with certificates from the `platform` issuer
+  instead of a hand-made default certificate. The `identity` and `gateway` modules now need the
+  `cert-manager` and `certificates` modules, and workstations must trust the new CA (the
+  certificates module's README, "Upgrading from a hand-made certificate").
+- The install objects wait until cert-manager resources and Helm releases report ready for their
+  current spec before starting the modules that need them. This needs Flux 2.5 or later.
 
 [Unreleased]: https://github.com/cristiangirlea/adanext-platform/commits/main
