@@ -4,7 +4,7 @@ SHELL := bash
 # python3 where it exists (Linux, macOS); python on Windows, where python3 may be a store stub.
 PY ?= $(shell command -v python3 >/dev/null 2>&1 && python3 -c 'import sys' 2>/dev/null && echo python3 || echo python)
 
-.PHONY: check lint test render scripts values scrub
+.PHONY: check lint test render scripts values flux scrub
 
 ## check: everything CI runs, in order.
 check: lint test render scripts
@@ -37,6 +37,11 @@ scripts:
 ## .data/platform-values.yaml (git-ignored: it holds your settings).
 values:
 	@$(PY) -m platformctl values --out .data/platform-values.yaml
+
+## flux: validate config/platform.local.toml and write the Flux objects that install the enabled
+## modules to .data/platform-flux.yaml (git-ignored: it holds your source and module choice).
+flux:
+	@$(PY) -m platformctl flux --out .data/platform-flux.yaml
 
 ## scrub: no word from a private list in any tracked file or commit message. Run before every push:
 ## make scrub WORDS=<file with one word per line, kept outside this repository>

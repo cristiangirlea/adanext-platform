@@ -12,6 +12,14 @@ profile = "local"
 # Services are reached at <service>.<domain>. Use a domain you control; example.invalid never resolves.
 domain = "lab.example.invalid"
 
+[source]
+# The repository Flux installs the modules from, over https (readable without credentials), and the
+# revision it installs: a tag in printable ASCII (such as v0.1.0) or a full 40-character commit
+# hash. A branch is never followed. A tag that is moved on the server moves the install with it; a
+# commit hash never moves. The revision must hold every enabled module and its profile.
+url = "https://git.example.invalid/adanext-platform.git"
+ref = "v0.1.0"
+
 [modules]
 # The modules to install, by folder name under modules/. A module's needs must be listed too.
 enabled = []

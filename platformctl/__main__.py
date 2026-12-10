@@ -2,6 +2,8 @@
 
   python -m platformctl values [--settings FILE] [--modules DIR] [--out FILE]
                                                                    # validate; print or write the ConfigMap
+  python -m platformctl flux [--settings FILE] [--modules DIR] [--out FILE]
+                                                   # validate; print or write the Flux install objects
   python -m platformctl check-settings FILE [--modules DIR]        # validate one settings file
   python -m platformctl lint [--modules DIR]                       # check every module
   kubectl kustomize DIR | python -m platformctl check-rendered MODULE_DIR
@@ -16,7 +18,7 @@ import os
 import sys
 import tempfile
 
-from . import contract, settings, values
+from . import contract, install, settings, values
 from .common import DEFAULT_MODULES, DEFAULT_SETTINGS, Invalid, load_toml
 
 
@@ -47,11 +49,13 @@ def no_links(path):
 
 
 def write_atomically(path, text):
-    """Write the whole file or nothing: a temporary file in the same folder, then a rename."""
+    """Write the whole file or nothing: a temporary file in the same folder, then a rename. The
+    path checked for links is the path written."""
+    path = os.path.normpath(path)
     no_links(path)
     folder = os.path.dirname(os.path.abspath(path))
     os.makedirs(folder, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".platform-values-")
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".platformctl-")
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
@@ -81,6 +85,11 @@ def main(argv=None):
     v.add_argument("--settings", default=DEFAULT_SETTINGS)
     v.add_argument("--modules")
     v.add_argument("--out", help="write the ConfigMap to this file, whole or not at all")
+    f = sub.add_parser("flux", help="validate the settings and print the Flux objects that install the modules",
+                       allow_abbrev=False)
+    f.add_argument("--settings", default=DEFAULT_SETTINGS)
+    f.add_argument("--modules")
+    f.add_argument("--out", help="write the objects to this file, whole or not at all")
     c = sub.add_parser("check-settings", help="validate one settings file", allow_abbrev=False)
     c.add_argument("settings")
     c.add_argument("--modules")
@@ -112,10 +121,14 @@ def main(argv=None):
         if args.cmd == "check-settings":
             print(f"check-settings: {args.settings} is valid")
         else:
-            rendered = values.render(loaded)
+            rendered = values.render(loaded) if args.cmd == "values" else install.render(loaded, modules)
             if args.out:
-                write_atomically(args.out, rendered)
-                print(f"values: wrote {args.out}")
+                # One destination for the check and the write.
+                out = os.path.normpath(args.out)
+                if os.path.exists(out) and os.path.samefile(out, args.settings):
+                    raise Invalid(f"--out {out} is the settings file; write the output elsewhere")
+                write_atomically(out, rendered)
+                print(f"{args.cmd}: wrote {out}")
             else:
                 sys.stdout.write(rendered)
         return 0

@@ -10,14 +10,19 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
-from platformctl import __main__ as cli, common, contract, settings, values  # noqa: E402
+from platformctl import __main__ as cli, common, contract, install, settings, values  # noqa: E402
 
 FIXTURES = os.path.join(HERE, "fixtures", "modules")
 EXAMPLE = os.path.join(ROOT, "config", "platform.example.toml")
 
 
-def config(profile="local", domain="lab.example.invalid", enabled=None):
-    return {"profile": profile, "cluster": {"domain": domain}, "modules": {"enabled": enabled or []}}
+SOURCE = '[source]\nurl = "https://git.example.invalid/platform.git"\nref = "v0.1.0"\n'
+
+
+def config(profile="local", domain="lab.example.invalid", enabled=None, ref="v0.1.0",
+           url="https://git.example.invalid/platform.git"):
+    return {"profile": profile, "cluster": {"domain": domain}, "source": {"url": url, "ref": ref},
+            "modules": {"enabled": enabled or []}}
 
 
 class Workspace(unittest.TestCase):
@@ -208,6 +213,135 @@ class LintTest(Workspace):
         self.assertIn("needs must be a list of strings", self.problems())
 
 
+class SourceTest(Workspace):
+    def assertInvalid(self, cfg, words):
+        with self.assertRaises(common.Invalid) as e:
+            settings.check(cfg, self.modules)
+        self.assertIn(words, str(e.exception))
+
+    def test_a_tag_or_a_full_commit_is_accepted(self):
+        for ref in ("v0.1.0", "release/v1.2.3", "0123456789abcdef0123456789abcdef01234567"):
+            settings.check(config(ref=ref), self.modules)
+
+    def test_a_branch_a_moving_name_or_a_short_hash_is_refused(self):
+        for ref in ("refs/heads/main", "refs/tags/v1", "main", "master", "HEAD", "latest"):
+            self.assertInvalid(config(ref=ref), "a branch is never followed")
+        self.assertInvalid(config(ref="0123abc"), "give all 40 characters")
+        self.assertInvalid(config(ref=7), "must be a tag or a full commit hash")
+
+    def test_a_tag_git_would_refuse_is_refused(self):
+        for ref in ("", "v1..2", "v1.lock", "a b", ".v1", "rel/.v1", "v1/", "/v1", "v1@{u}", "v1~1",
+                    "v1^", "v1:x", "v1?", "v1*", "v1[", "v1\\x", "v1.", "x" * 129, "@", "release/\U0001F680",
+                    "v1\x01", "v1\u00e9"):
+            self.assertInvalid(config(ref=ref), "must be a tag name git accepts, in printable ASCII")
+
+    def test_the_url_is_https_without_credentials(self):
+        settings.check(config(url="https://git.example.invalid:8443/group/platform.git"), self.modules)
+        settings.check(config(url="https://git.example.invalid/group/platform.git/"), self.modules)
+        for url in ("http://git.example.invalid/p.git", "git@git.example.invalid:p.git",
+                    "https://user:token@git.example.invalid/p.git", "https://user@git.example.invalid/p.git",
+                    "https://git.example.invalid", "https://git.example.invalid/",
+                    "https://git.example.invalid:99999/p.git", "https://git.example.invalid:0/p.git",
+                    "https://git.example.invalid/p.git?x=1", "https://git.example.invalid/p.git#main",
+                    "https://git.example.invalid/p.git?",
+                    "https://git.example.invalid/p .git", "https:///p.git", "\x01https://git.example.invalid/p.git",
+                    "https://git.example.invalid/p\x7f.git", "https://git.example.invalid//"):
+            self.assertInvalid(config(url=url), "source.url must be an https URL")
+
+    def test_the_source_table_is_exact(self):
+        cfg = config()
+        cfg["source"]["branch"] = "main"
+        self.assertInvalid(cfg, "unknown setting branch")
+        cfg = config()
+        del cfg["source"]["ref"]
+        self.assertInvalid(cfg, "missing setting ref")
+        cfg = config()
+        cfg["source"] = "x"
+        self.assertInvalid(cfg, "[source] must be a table")
+
+
+class InstallTest(Workspace):
+    def setUp(self):
+        super().setUp()
+        self.add_module("base-a")
+        self.add_module("mid-b", needs='["base-a"]')
+        self.add_module("top-c", needs='["mid-b", "base-a"]')
+
+    def test_the_exact_objects_for_a_small_platform(self):
+        out = install.render(config(enabled=["top-c", "base-a", "mid-b"]), self.modules)
+        kustomization = """apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: platform-{name}
+  namespace: flux-system
+spec:
+  interval: 10m
+  retryInterval: 2m
+  timeout: 10m
+  path: "./modules/{name}/profiles/local"
+  prune: true
+  wait: true
+  sourceRef:
+    kind: GitRepository
+    name: platform
+{depends}  postBuild:
+    substituteFrom:
+      - kind: ConfigMap
+        name: platform-values
+"""
+        expected = """apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: platform
+  namespace: flux-system
+spec:
+  interval: 10m
+  url: "https://git.example.invalid/platform.git"
+  ref:
+    tag: "v0.1.0"
+---
+""" + kustomization.format(name="base-a", depends="") + "---\n" + kustomization.format(
+            name="mid-b", depends="  dependsOn:\n    - name: platform-base-a\n") + "---\n" + kustomization.format(
+            name="top-c", depends="  dependsOn:\n    - name: platform-base-a\n    - name: platform-mid-b\n")
+        self.assertEqual(out, expected)
+
+    def test_a_commit_is_pinned_as_a_commit_and_the_profile_picks_the_path(self):
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        out = install.render(config(profile="cloud", enabled=["base-a"], ref=sha), self.modules)
+        self.assertIn(f'    commit: "{sha}"\n', out)
+        self.assertNotIn("tag:", out)
+        self.assertIn('path: "./modules/base-a/profiles/cloud"', out)
+
+    def test_order_puts_every_module_after_its_needs(self):
+        modules, _ = install.order(self.modules, ["top-c", "sample", "mid-b", "base-a"])
+        self.assertEqual(modules, ["base-a", "mid-b", "sample", "top-c"])
+
+    def test_a_cycle_is_refused(self):
+        self.module_toml("base-a", needs='["top-c"]', values="[]")
+        with self.assertRaises(common.Invalid) as e:
+            install.order(self.modules, ["base-a", "mid-b", "top-c"])
+        self.assertIn("modules base-a, mid-b, top-c need each other in a cycle", str(e.exception))
+
+    def test_the_rendered_objects_parse_as_yaml_documents(self):
+        # The output is text built line by line: kustomize, which needs no cluster, must read every
+        # object in it and keep each value.
+        kubectl = shutil.which("kubectl")
+        self.assertIsNotNone(kubectl, "kubectl is needed for this check (make check needs it too)")
+        build = os.path.join(self.tmp, "build")
+        os.makedirs(build)
+        with open(os.path.join(build, "flux.yaml"), "w", encoding="utf-8", newline="\n") as f:
+            f.write(install.render(config(enabled=["top-c", "base-a", "mid-b"], ref="release/v1.2.3_rc-1+b.2"),
+                                   self.modules))
+        with open(os.path.join(build, "kustomization.yaml"), "w", encoding="utf-8", newline="\n") as f:
+            f.write("resources:\n  - flux.yaml\n")
+        r = subprocess.run([kubectl, "kustomize", build], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.count("\nkind: Kustomization\n"), 3)
+        self.assertIn("kind: GitRepository", r.stdout)
+        self.assertIn("tag: release/v1.2.3_rc-1+b.2\n", r.stdout)
+        self.assertIn("- name: platform-mid-b", r.stdout)
+
+
 class CliWorkspace(Workspace):
     def run_main(self, *argv):
         out, err = io.StringIO(), io.StringIO()
@@ -224,23 +358,90 @@ class CliWorkspace(Workspace):
 
 class CliTest(CliWorkspace):
     def test_values_prints_the_configmap(self):
-        path = self.cfg_file('profile = "local"\n[cluster]\ndomain = "lab.example.invalid"\n[modules]\nenabled = ["sample"]\n')
+        path = self.cfg_file('profile = "local"\n[cluster]\ndomain = "lab.example.invalid"\n' + SOURCE + '[modules]\nenabled = ["sample"]\n')
         code, out, err = self.run_main("values", "--settings", path, "--modules", self.modules)
         self.assertEqual((code, err), (0, ""))
         self.assertIn('PLATFORM_MODULES: "sample"', out)
 
     def test_values_refuses_a_bad_config_and_prints_nothing(self):
-        path = self.cfg_file('profile = "prod"\n[cluster]\ndomain = "lab.example.invalid"\n[modules]\nenabled = []\n')
+        path = self.cfg_file('profile = "prod"\n[cluster]\ndomain = "lab.example.invalid"\n' + SOURCE + '[modules]\nenabled = []\n')
         code, out, err = self.run_main("values", "--settings", path, "--modules", self.modules)
         self.assertEqual((code, out), (1, ""))
         self.assertIn("profile must be one of", err)
 
     def test_values_refuses_when_a_module_breaks_the_contract(self):
         os.remove(os.path.join(self.sample, "README.md"))
-        path = self.cfg_file('profile = "local"\n[cluster]\ndomain = "lab.example.invalid"\n[modules]\nenabled = []\n')
+        path = self.cfg_file('profile = "local"\n[cluster]\ndomain = "lab.example.invalid"\n' + SOURCE + '[modules]\nenabled = []\n')
         code, out, err = self.run_main("values", "--settings", path, "--modules", self.modules)
         self.assertEqual((code, out), (1, ""))
         self.assertIn("break the contract", err)
+
+    def test_flux_prints_the_install_objects_or_nothing(self):
+        path = self.cfg_file('profile = "local"\n[cluster]\ndomain = "lab.example.invalid"\n' + SOURCE +
+                             '[modules]\nenabled = ["sample"]\n')
+        code, out, err = self.run_main("flux", "--settings", path, "--modules", self.modules)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("name: platform-sample\n", out)
+        bad = self.cfg_file('profile = "local"\n[cluster]\ndomain = "lab.example.invalid"\n'
+                            '[source]\nurl = "https://git.example.invalid/p.git"\nref = "refs/heads/main"\n'
+                            '[modules]\nenabled = ["sample"]\n')
+        code, out, err = self.run_main("flux", "--settings", bad, "--modules", self.modules)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("a branch is never followed", err)
+
+    def test_flux_refuses_a_module_whose_needs_are_not_enabled(self):
+        self.add_module("needy", needs='["sample"]')
+        path = self.cfg_file('profile = "local"\n[cluster]\ndomain = "lab.example.invalid"\n' + SOURCE +
+                             '[modules]\nenabled = ["needy"]\n')
+        code, out, err = self.run_main("flux", "--settings", path, "--modules", self.modules)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("module needy needs sample, which is not enabled", err)
+
+    def test_flux_writes_its_file_whole(self):
+        path = self.cfg_file('profile = "local"\n[cluster]\ndomain = "lab.example.invalid"\n' + SOURCE +
+                             '[modules]\nenabled = ["sample"]\n')
+        target = os.path.join(self.tmp, "out", "platform-flux.yaml")
+        code, out, _ = self.run_main("flux", "--settings", path, "--modules", self.modules, "--out", target)
+        self.assertEqual((code, out), (0, f"flux: wrote {os.path.normpath(target)}\n"))
+        with open(target, encoding="utf-8") as f:
+            self.assertEqual(f.read(), install.render(common.load_toml(path), self.modules))
+
+    def test_flux_leaves_an_existing_output_alone_when_the_settings_are_invalid(self):
+        target = os.path.join(self.tmp, "platform-flux.yaml")
+        with open(target, "w", encoding="utf-8") as f:
+            f.write("earlier output\n")
+        bad = self.cfg_file('profile = "local"\n[cluster]\ndomain = "lab.example.invalid"\n[modules]\nenabled = []\n')
+        code, out, err = self.run_main("flux", "--settings", bad, "--modules", self.modules, "--out", target)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("missing setting source", err)
+        with open(target, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "earlier output\n")
+
+    def test_flux_never_writes_over_its_settings_file(self):
+        path = self.cfg_file('profile = "local"\n[cluster]\ndomain = "lab.example.invalid"\n' + SOURCE +
+                             '[modules]\nenabled = []\n')
+        with open(path, encoding="utf-8") as f:
+            before = f.read()
+        code, out, err = self.run_main("flux", "--settings", path, "--modules", self.modules, "--out", path)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("is the settings file", err)
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(f.read(), before)
+
+    def test_flux_refuses_a_cycle(self):
+        self.add_module("one", needs='["two"]')
+        self.add_module("two", needs='["one"]')
+        path = self.cfg_file('profile = "local"\n[cluster]\ndomain = "lab.example.invalid"\n' + SOURCE +
+                             '[modules]\nenabled = ["one", "two"]\n')
+        code, out, err = self.run_main("flux", "--settings", path, "--modules", self.modules)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("break the contract", err)
+
+    def test_a_module_name_ending_in_a_dash_breaks_the_contract(self):
+        self.add_module("worker-")
+        code, out, err = self.run_main("lint", "--modules", self.modules)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("does not end with a dash", err)
 
     def test_a_missing_local_config_says_so(self):
         code, _, err = self.run_main("values", "--settings", os.path.join(self.tmp, "absent.toml"), "--modules", self.modules)
@@ -329,14 +530,14 @@ class CliEdgesTest(CliWorkspace):
         self.assertIn("not a folder", err)
 
     def test_values_out_writes_the_whole_file_only_when_valid(self):
-        good = self.cfg_file('profile = "local"\n[cluster]\ndomain = "lab.example.invalid"\n[modules]\nenabled = []\n')
+        good = self.cfg_file('profile = "local"\n[cluster]\ndomain = "lab.example.invalid"\n' + SOURCE + '[modules]\nenabled = []\n')
         out_path = os.path.join(self.tmp, "data", "platform-values.yaml")
         code, out, err = self.run_main("values", "--settings", good, "--modules", self.modules, "--out", out_path)
         self.assertEqual((code, err), (0, ""))
         self.assertIn("wrote", out)
         with open(out_path, encoding="utf-8") as f:
             self.assertIn('PLATFORM_DOMAIN: "lab.example.invalid"', f.read())
-        bad = self.cfg_file('profile = "prod"\n[cluster]\ndomain = "lab.example.invalid"\n[modules]\nenabled = []\n')
+        bad = self.cfg_file('profile = "prod"\n[cluster]\ndomain = "lab.example.invalid"\n' + SOURCE + '[modules]\nenabled = []\n')
         code, _, _ = self.run_main("values", "--settings", bad, "--modules", self.modules, "--out", out_path)
         self.assertEqual(code, 1)
         with open(out_path, encoding="utf-8") as f:
@@ -365,7 +566,7 @@ class OutputLinkTest(CliWorkspace):
         data = os.path.join(self.tmp, "checkout", ".data")
         os.makedirs(os.path.dirname(data))
         make_dir_link(data, outside)
-        good = self.cfg_file('profile = "local"\n[cluster]\ndomain = "lab.example.invalid"\n[modules]\nenabled = []\n')
+        good = self.cfg_file('profile = "local"\n[cluster]\ndomain = "lab.example.invalid"\n' + SOURCE + '[modules]\nenabled = []\n')
         code, out, err = self.run_main("values", "--settings", good, "--modules", self.modules,
                                        "--out", os.path.join(data, "platform-values.yaml"))
         self.assertEqual((code, out), (1, ""))
@@ -379,7 +580,7 @@ class OutputLinkTest(CliWorkspace):
         checkout = os.path.join(self.tmp, "checkout")
         os.makedirs(checkout)
         make_dir_link(os.path.join(checkout, ".data"), outside)
-        good = self.cfg_file('profile = "local"\n[cluster]\ndomain = "lab.example.invalid"\n[modules]\nenabled = []\n')
+        good = self.cfg_file('profile = "local"\n[cluster]\ndomain = "lab.example.invalid"\n' + SOURCE + '[modules]\nenabled = []\n')
         old = os.getcwd()
         os.chdir(checkout)
         try:
@@ -391,6 +592,40 @@ class OutputLinkTest(CliWorkspace):
         self.assertIn("reached through a link", err)
         self.assertEqual(os.listdir(os.path.join(outside, "deeper")), [])
 
+
+    def test_a_path_through_a_link_and_back_out_never_reaches_the_settings_file(self):
+        # checkout/link/../platform.local.toml is the settings file once normalized; a POSIX kernel
+        # would resolve it under the link's target. It must be refused either way.
+        outside = os.path.join(self.tmp, "outside", "inner")
+        os.makedirs(outside)
+        checkout = os.path.join(self.tmp, "checkout")
+        os.makedirs(checkout)
+        make_dir_link(os.path.join(checkout, "link"), outside)
+        settings_file = os.path.join(checkout, "platform.local.toml")
+        text = 'profile = "local"\n[cluster]\ndomain = "lab.example.invalid"\n' + SOURCE + '[modules]\nenabled = []\n'
+        with open(settings_file, "w", encoding="utf-8") as f:
+            f.write(text)
+        target = os.path.join(checkout, "link", "..", "platform.local.toml")
+        code, out, err = self.run_main("flux", "--settings", settings_file, "--modules", self.modules, "--out", target)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("is the settings file", err)
+        with open(settings_file, encoding="utf-8") as f:
+            self.assertEqual(f.read(), text)
+
+    def test_a_path_through_a_link_and_back_out_is_written_where_it_was_checked(self):
+        # checkout/link/../out.yaml: the folder a POSIX kernel would resolve it to is under the
+        # link's target, not the checkout; the file must land in the checkout or nowhere.
+        outside = os.path.join(self.tmp, "outside", "inner")
+        os.makedirs(outside)
+        checkout = os.path.join(self.tmp, "checkout")
+        os.makedirs(checkout)
+        make_dir_link(os.path.join(checkout, "link"), outside)
+        good = self.cfg_file('profile = "local"\n[cluster]\ndomain = "lab.example.invalid"\n' + SOURCE + '[modules]\nenabled = []\n')
+        target = os.path.join(checkout, "link", "..", "out.yaml")
+        code, _, err = self.run_main("flux", "--settings", good, "--modules", self.modules, "--out", target)
+        self.assertEqual((code, err), (0, ""))
+        self.assertTrue(os.path.isfile(os.path.join(checkout, "out.yaml")))
+        self.assertEqual(os.listdir(os.path.join(self.tmp, "outside")), ["inner"])
 
 class RenderedTest(CliWorkspace):
     def check(self, text):
