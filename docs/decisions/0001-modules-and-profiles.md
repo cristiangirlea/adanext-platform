@@ -1,6 +1,6 @@
 # 0001: Everything is a module with a local and a cloud profile
 
-**Status:** Accepted
+**Status:** Accepted; superseded in part by [0010](0010-cloud-profile-when-testable.md)
 
 ## Context
 

@@ -108,9 +108,11 @@ class ConfigTest(Workspace):
         settings.check(config(enabled=["base-mod", "top"]), self.modules)
 
     def test_a_module_without_the_chosen_profile_is_refused(self):
-        # The contract requires both profiles; the settings check still refuses on its own.
+        # A local-only module holds the contract; the settings refuse it under the cloud profile.
         self.add_module("local-only")
         self.module_toml("local-only", values="[]", profiles='["local"]')
+        shutil.rmtree(os.path.join(self.modules, "local-only", "profiles", "cloud"))
+        settings.check(config(profile="local", enabled=["local-only"]), self.modules)
         self.assertInvalid(config(profile="cloud", enabled=["local-only"]), "has no cloud profile")
 
     def test_a_missing_or_broken_file_is_reported(self):
@@ -294,11 +296,17 @@ class ContractEdgesTest(Workspace):
         self.write("sample/tests/check.sh", "echo ${ANYTHING}\n")
         self.assertEqual(self.problems(), "")
 
-    def test_both_profiles_are_required(self):
+    def test_a_cloud_profile_is_optional_but_checked_when_listed(self):
         self.module_toml(profiles='["local"]')
         shutil.rmtree(os.path.join(self.sample, "profiles", "cloud"))
-        out = self.problems()
-        self.assertIn("every module has a cloud profile", out)
+        self.assertEqual(self.problems(), "")
+        self.module_toml(profiles='["local", "cloud"]')
+        self.assertIn("profiles/cloud/kustomization.yaml is missing", self.problems())
+
+    def test_the_local_profile_is_required(self):
+        self.module_toml(profiles='["cloud"]')
+        shutil.rmtree(os.path.join(self.sample, "profiles", "local"))
+        self.assertIn("every module has a local profile", self.problems())
 
     def test_an_escape_does_not_hide_a_substitution_in_a_module_file(self):
         self.write("sample/base/script.yaml", "run: $${prefix-${HOME}}\n")

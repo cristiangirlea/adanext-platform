@@ -2,8 +2,8 @@
 
 A configurable platform for MCP and agent traffic on Kubernetes: one gateway in front of every
 server, sign-in through an identity provider, permissions per group and tool, and observability
-across all of it. Every part is a module with a **local** profile (k3d on one machine, free) and a
-**cloud** profile (a managed cluster), chosen by configuration.
+across all of it. Every part is a module with a **local** profile (k3d on one machine, free) and, once
+it can be tested on one, a **cloud** profile (a managed cluster), chosen by configuration.
 
 The project is at its start: the repository has the module contract, the configuration and the
 checks; the modules land one at a time.

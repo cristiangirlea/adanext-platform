@@ -10,11 +10,12 @@ follows" are checked by review (the `module-reviewer` agent and the pull request
 ```
 modules/<name>/
   module.toml              # what the module is, needs, provides and reads
-  README.md                # what it does, its values, how to test it, what each profile changes
+  README.md                # what it does, its values, how to test it, what each profile changes,
+                           # and whether it has a cloud profile yet
   base/                    # manifests shared by every profile (optional)
   profiles/
     local/kustomization.yaml   # required: k3d, free, nothing paid
-    cloud/kustomization.yaml   # required: a managed cluster
+    cloud/kustomization.yaml   # a managed cluster, once the module can be tested on one
   tests/                   # the module's acceptance checks (optional until the module has a live part)
 ```
 
@@ -30,7 +31,7 @@ description = "One sentence: what the module gives the platform."
 needs = ["identity"]            # other modules that must be enabled with it
 provides = ["mcp-endpoint"]     # capabilities other modules and users rely on
 values = ["PLATFORM_DOMAIN"]    # every ${PLATFORM_...} placeholder its manifests use
-profiles = ["local", "cloud"]   # both are required
+profiles = ["local", "cloud"]   # the profiles it has; local is required
 ```
 
 Every key is required. `needs` must name existing modules with no cycle. Each profile listed has
@@ -76,5 +77,5 @@ Secrets never go in the configuration. A module that needs one reads a Secret th
   `example.invalid` and the RFC 5737 documentation addresses.
 - **Least privilege:** no cluster-admin, no host paths, non-root containers unless the README says
   why.
-- **Tested:** both profiles render (`make render`); a module with a live part has acceptance
+- **Tested:** every listed profile renders (`make render`); a module with a live part has acceptance
   checks in `tests/` that its README shows how to run.

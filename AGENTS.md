@@ -1,15 +1,15 @@
 # adanext-platform
 
 A public framework: an MCP and agent platform on Kubernetes for many companies and thousands of
-users, built from modules that each have a `local` and a `cloud` profile. Read
-[docs/architecture.md](docs/architecture.md) first; the module contract is
-[docs/modules.md](docs/modules.md).
+users, built from modules that each have a `local` profile and, once it can be tested on a
+managed cluster, a `cloud` one. Read [docs/architecture.md](docs/architecture.md) first; the module
+contract is [docs/modules.md](docs/modules.md).
 
 ## Layout
 
 | Path | Holds |
 |---|---|
-| `modules/<name>/` | One module: `module.toml`, `README.md`, `base/`, `profiles/{local,cloud}/`, `tests/`. |
+| `modules/<name>/` | One module: `module.toml`, `README.md`, `base/`, `profiles/local/` (and `cloud/` once tested), `tests/`. |
 | `config/platform.example.toml` | The committed settings template. A user's `config/platform.local.toml` is git-ignored. |
 | `platformctl/` | `python -m platformctl`: validates settings and modules, renders the values ConfigMap. |
 | `scripts/scrub-check.sh` | Fails on any word from a private list (run before every push). |
