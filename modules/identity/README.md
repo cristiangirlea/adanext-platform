@@ -30,15 +30,18 @@ The OAuth 2.1 and OpenID Connect server every token comes from: Keycloak with th
   - Anonymous client registration and self sign-up are off.
 - Certificate `auth-tls` for `auth.<domain>`, from the issuer `platform` (the certificates
   module), which cert-manager renews.
-- NetworkPolicies: only Traefik (`kube-system`) and the gateway controller, which fetches the
-  signing keys (`agentgateway-system`), reach Keycloak's HTTP port; only the other Keycloak pods
+- On the `local` profile, a stand-in company to sign in through (below).
+- NetworkPolicies: only Traefik (`kube-system`), the gateway controller, which fetches the
+  signing keys (`agentgateway-system`), and Keycloak itself (for a company whose provider is one of
+  its own realms) reach Keycloak's HTTP port; only the other Keycloak pods
   reach its cache ports (7800, 57800); only Keycloak, the other database instance and the operator
   (`cnpg-system`) reach PostgreSQL.
 
 ## Administration
 
-The public host serves only the realm `mcp` (`/realms/mcp/...` and its RFC 8414 metadata) and the
-sign-in page's assets (`/resources/...`). The admin console and the `master` realm are not on it,
+The public host serves only the realm `mcp` (`/realms/mcp/...` and its RFC 8414 metadata), on
+`local` the stand-in company's realm (`/realms/demo-company/...`), and the sign-in page's assets
+(`/resources/...`). The admin console and the `master` realm are not on it,
 so the browser console cannot sign in. Administer the realm with Keycloak's `kcadm.sh` inside the
 pod, which reaches Keycloak on its own loopback; it asks for the `keycloak-admin` Secret's password:
 
@@ -124,6 +127,90 @@ carry the accounts over. `disable --company acme` stops new sign-ins through a l
 already open go on refreshing until they end or are signed out, so sign the company's users out
 too when they must lose access now (decision 0009).
 
+### The stand-in company (local profile)
+
+On `local`, Keycloak also holds the realm `demo-company`
+([profiles/local/demo-company.json](profiles/local/demo-company.json)): a company's own identity
+provider, for trying company sign-in without an outside service. It is imported once, like `mcp`.
+- A fresh sign-in there asks for a password and a one-time password from an authenticator app. A
+  user without one sets it up at their first sign-in, however the account was created. No client
+  of the realm takes a password alone (the password grant is off, `admin-cli` included).
+- Its client `platform` accepts only the `mcp` realm's broker endpoint for `demo-company`, with
+  PKCE.
+- Keycloak generates the client's secret when it imports the realm and keeps it in that realm; it
+  is in no committed file, and the `mcp` realm's link reads its copy from the vault.
+- `demo-company` is a reserved realm name on `local`. A realm of that name that already exists is
+  kept as it is, never re-imported: check it before an upgrade that changes the file.
+- Keycloak calls the realm's token, key and userinfo endpoints on its own Service
+  (`--same-keycloak`), so it needs no DNS entry for `auth.<domain>` and trusts no extra CA;
+  browsers still use `https://auth.<domain>/realms/demo-company`.
+
+Link it as any company (above), in one pod you signed in to with `kcadm.sh`: (in Git Bash, put
+`MSYS_NO_PATHCONV=1` in front of each `kubectl exec` so its container paths stay as they are;
+step 1 does it itself):
+
+1. Copy the client's secret into the vault without showing it. This adds the key to Secret
+   `keycloak-vault`, or creates the Secret, says whether it worked and ends with a failing status
+   when it did not:
+
+   ```bash
+   pod=<pod>
+   # MSYS_NO_PATHCONV: Git Bash would rewrite the container paths; elsewhere it changes nothing.
+   k() { MSYS_NO_PATHCONV=1 kubectl -n keycloak exec "$pod" -- /opt/keycloak/bin/kcadm.sh "$@" -r demo-company --config /tmp/kcadm.config; }
+   f="$(mktemp)"
+   if id=$(k get clients -q clientId=platform --fields id --format csv --noquotes) && [ -n "$id" ] \
+     && secret=$(k get "clients/$id/client-secret" --fields value --format csv --noquotes) && [ -n "$secret" ]; then
+     if kubectl -n keycloak get secret keycloak-vault >/dev/null 2>&1; then
+       printf '{"data":{"mcp_demo-company":"%s"}}' "$(printf '%s' "$secret" | base64 | tr -d '\n')" > "$f" \
+         && kubectl -n keycloak patch secret keycloak-vault --type merge --patch-file "$f"
+     else
+       printf '%s' "$secret" > "$f" \
+         && kubectl -n keycloak create secret generic keycloak-vault --from-file=mcp_demo-company="$f"
+     fi
+   else
+     false
+   fi
+   ok=$?; unset secret; rm -f "$f"
+   if [ "$ok" -eq 0 ]; then echo "vault key mcp_demo-company: set"; else echo "vault key mcp_demo-company: NOT set" >&2; (exit "$ok"); fi
+   ```
+
+2. Add a user; `set-password` asks for the password:
+
+   ```sh
+   kubectl -n keycloak exec -it <pod> -- /opt/keycloak/bin/kcadm.sh create users -r demo-company \
+     -s username=alice -s email=alice@example.invalid -s firstName=Alice -s lastName=Example \
+     -s emailVerified=true -s enabled=true --config /tmp/kcadm.config
+   kubectl -n keycloak exec -it <pod> -- /opt/keycloak/bin/kcadm.sh set-password -r demo-company \
+     --username alice --config /tmp/kcadm.config
+   ```
+
+3. Link it (which prepares the `mcp` realm first, as `prepare` does) and switch it on:
+
+   ```sh
+   python modules/identity/admin/companies.py --pod <pod> link --company demo-company \
+     --issuer https://auth.<domain>/realms/demo-company --client-id platform \
+     --display-name "Demo company" --same-keycloak
+   python modules/identity/admin/companies.py --pod <pod> enable --company demo-company
+   ```
+
+4. Sign in at `https://auth.<domain>/realms/mcp/account` with "Demo company". The first sign-in
+   sets up the one-time password, and creates the platform account `demo-company.<subject>` with
+   `company` set to `demo-company`.
+5. Run the broker check (Tests).
+
+The link and the realm's client both name `auth.<domain>`, so a domain change moves the company to
+another issuer: a migration (Adding a company). Disable the link and remove its users and the link.
+The realm is not imported again, so point its client at the new broker endpoint yourself (`<id>`
+as in step 1):
+
+```sh
+kubectl -n keycloak exec <pod> -- /opt/keycloak/bin/kcadm.sh update clients/<id> -r demo-company \
+  -s 'redirectUris=["https://auth.<new domain>/realms/mcp/broker/demo-company/endpoint"]' \
+  --config /tmp/kcadm.config
+```
+
+Then link it again with the new issuer and switch it on (step 3).
+
 ### Rotating the signing key
 
 The gateway fetches the realm's public keys every 5 minutes and never on an unknown key id, so a
@@ -198,9 +285,10 @@ kubectl -n keycloak create secret generic keycloak-admin \
 
 ## Profiles
 
-- `local`: an Ingress on k3d's bundled Traefik for `auth.<domain>` (the realm and its assets
-  only), serving the certificate `auth-tls`. Workstations trust it once they trust the local CA
-  (the certificates module's README).
+- `local`: an Ingress on k3d's bundled Traefik for `auth.<domain>` (the realms `mcp` and
+  `demo-company` and their assets only), serving the certificate `auth-tls`. Workstations trust it
+  once they trust the local CA (the certificates module's README).
+  - The stand-in company's realm (above).
 - `cloud`: not yet. Federation with each company's identity provider (decision 0007) comes with
   a later layer.
 
@@ -250,6 +338,24 @@ python modules/identity/tests/acceptance.py --context <name>
 ```
 
 [tests/signing_key.py](tests/signing_key.py) is the probe for a signing-key rotation (above).
+
+[tests/broker.py](tests/broker.py) checks, from outside and without signing anyone in, that a
+sign-in to `mcp` with `kc_idp_hint=<company>` is handed to that company:
+- it goes through the realm's broker to the authorization endpoint the company's discovery
+  document names;
+- the request carries the company's client, the broker's redirect URI, PKCE and a state;
+- the company does not refuse it.
+
+It runs against any linked company; for the stand-in:
+
+```sh
+python modules/identity/tests/broker.py --domain <domain> --company demo-company \
+  --issuer https://auth.<domain>/realms/demo-company --client-id platform \
+  --ca-file platform-ca.crt [--address 127.0.0.1]
+```
+
+`--ca-file` adds the local CA to the trusted roots; `--address` connects to that IP for the
+platform's own hosts, for a workstation whose DNS does not resolve them.
 
 The gateway module's acceptance check ([../gateway/tests/acceptance.py](../gateway/tests/acceptance.py))
 covers this module's side of sign-in: the issuer, PKCE, the redirect rules and closed registration.

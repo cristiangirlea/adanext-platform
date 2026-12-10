@@ -40,6 +40,8 @@ class FakeKeycloak:
         self.page = page
         self.writes = []
         self.fail_on = None
+        self.read_from = None
+        self.unreachable = False
 
     def run(self, args, body=None):
         verb, path = args[0], args[1]
@@ -88,6 +90,9 @@ class FakeKeycloak:
             return ""
         if (verb, path) == ("create", "identity-provider/import-config"):
             assert "-o" in args and body["fromUrl"].endswith("/.well-known/openid-configuration")
+            self.read_from = body["fromUrl"]
+            if self.unreachable:
+                raise companies.Failed("kcadm.sh create identity-provider/import-config: [unknown_error]")
             base = self.issuer
             return json.dumps({"issuer": base, "authorizationUrl": base + "/auth",
                                "tokenUrl": base + "/token", "jwksUrl": base + "/certs",
@@ -467,6 +472,88 @@ class LinkTest(unittest.TestCase):
             with self.assertRaises(companies.Failed, msg=kw):
                 link(kc, **kw)
             self.assertEqual(kc.writes, [], kw)
+
+
+class SameKeycloakTest(unittest.TestCase):
+    """--same-keycloak: a company whose provider is a realm of this Keycloak."""
+    REALM_ISSUER = "https://auth.example.invalid/realms/demo-company"
+
+    def test_a_public_provider_is_read_at_its_issuer(self):
+        kc = FakeKeycloak()
+        link(kc)
+        self.assertEqual(kc.read_from, ISSUER + "/.well-known/openid-configuration")
+        self.assertEqual(kc.providers["acme"]["config"]["tokenUrl"], ISSUER + "/token")
+
+    def test_keycloak_calls_the_realm_on_its_own_service(self):
+        kc = FakeKeycloak(issuer=self.REALM_ISSUER)
+        link(kc, company="demo-company", issuer=self.REALM_ISSUER, same_keycloak=True)
+        service = companies.SERVICE + "/realms/demo-company"
+        self.assertEqual(companies.SERVICE, "http://keycloak.keycloak.svc:8080")
+        self.assertEqual(kc.read_from, service + "/.well-known/openid-configuration")
+        c = kc.providers["demo-company"]["config"]
+        self.assertEqual(c["issuer"], self.REALM_ISSUER)
+        # Browsers keep the public sign-in URL; only Keycloak's own calls move.
+        self.assertEqual(c["authorizationUrl"], self.REALM_ISSUER + "/auth")
+        self.assertEqual((c["tokenUrl"], c["jwksUrl"], c["userInfoUrl"]),
+                         (service + "/token", service + "/certs", service + "/userinfo"))
+        kc.writes.clear()
+        link(kc, company="demo-company", issuer=self.REALM_ISSUER, same_keycloak=True)
+        self.assertEqual(kc.writes, [])
+
+    def test_only_a_realm_other_than_mcp_and_master_is_accepted(self):
+        for bad in (ISSUER, "https://auth.example.invalid/realms/demo-company/x",
+                    "https://auth.example.invalid/realms/", "https://auth.example.invalid/realms/mcp",
+                    "https://auth.example.invalid/realms/master", "https://auth.example.invalid/"):
+            kc = FakeKeycloak(issuer=bad)
+            with self.assertRaisesRegex(companies.Failed, "with --same-keycloak", msg=bad):
+                link(kc, company="demo-company", issuer=bad, same_keycloak=True)
+            self.assertIsNone(kc.read_from, bad)
+            self.assertEqual(kc.writes, [], bad)
+
+    def test_the_realm_must_name_the_same_issuer(self):
+        kc = FakeKeycloak(issuer="https://auth.example.invalid/realms/other")
+        with self.assertRaisesRegex(companies.Failed, "its issuer is"):
+            link(kc, company="demo-company", issuer=self.REALM_ISSUER, same_keycloak=True)
+        self.assertEqual(kc.writes, [])
+
+    def test_an_endpoint_outside_the_realm_is_refused(self):
+        for key in companies.BACK_CHANNEL:
+            kc = FakeKeycloak(issuer=self.REALM_ISSUER)
+            real = kc.run
+
+            def run(args, body=None, key=key):
+                out = real(args, body)
+                if args[1] == "identity-provider/import-config":
+                    doc = json.loads(out)
+                    doc[key] = "https://elsewhere.example.invalid/realms/demo-company/" + key
+                    return json.dumps(doc)
+                return out
+            with self.assertRaisesRegex(companies.Failed, f"its {key} is not under"):
+                companies.link(run, lambda line: None, "demo-company", self.REALM_ISSUER, "platform",
+                               "Demo", True)
+            self.assertEqual(kc.writes, [], key)
+
+    def test_an_unreadable_provider_says_what_to_try(self):
+        kc = FakeKeycloak()
+        kc.unreachable = True
+        with self.assertRaisesRegex(companies.Failed, "could not read .*add --same-keycloak.*unknown_error"):
+            link(kc)
+        kc = FakeKeycloak(issuer=self.REALM_ISSUER)
+        kc.unreachable = True
+        with self.assertRaises(companies.Failed) as e:
+            link(kc, company="demo-company", issuer=self.REALM_ISSUER, same_keycloak=True)
+        self.assertNotIn("add --same-keycloak", str(e.exception))
+        self.assertEqual(kc.writes, [])
+
+    def test_main_passes_the_option(self):
+        calls = []
+        with mock.patch.object(companies, "kcadm", lambda context, pod: None), \
+                mock.patch.object(companies, "link", lambda *a: calls.append(a)):
+            companies.main(["--pod", "p", "link", "--company", "demo-company", "--issuer", self.REALM_ISSUER,
+                            "--client-id", "platform", "--same-keycloak"])
+            companies.main(["--pod", "p", "link", "--company", "acme", "--issuer", ISSUER,
+                            "--client-id", "platform"])
+        self.assertEqual([c[-1] for c in calls], [True, False])
 
 
 class SwitchTest(unittest.TestCase):
