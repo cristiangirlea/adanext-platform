@@ -27,7 +27,8 @@ The OAuth 2.1 and OpenID Connect server every token comes from: Keycloak with th
     acceptance check. `mcp-smoke`'s tokens live 10 seconds.
   - Scope `mcp` adds the gateway's audience (`https://mcp.<domain>/mcp`) to access tokens; access
     tokens live 5 minutes, offline sessions at most 30 days.
-  - Anonymous client registration and self sign-up are off.
+  - Anonymous client registration and self sign-up are off, and no client takes the password
+    grant (Keycloak's built-in `admin-cli` included): users sign in only through a browser.
 - Certificate `auth-tls` for `auth.<domain>`, from the issuer `platform` (the certificates
   module), which cert-manager renews.
 - On the `local` profile, a stand-in company to sign in through (below).
@@ -291,6 +292,28 @@ kubectl -n keycloak create secret generic keycloak-admin \
   - The stand-in company's realm (above).
 - `cloud`: not yet. Federation with each company's identity provider (decision 0007) comes with
   a later layer.
+
+## Changes to an existing realm
+
+Keycloak imports `realm.json` only into a realm that does not exist yet, so a change to the file
+reaches an installed cluster only through the admin API. Apply each one below that is newer than
+your installation, in one pod you signed in to with `kcadm.sh` (Adding a company); replace `<pod>`
+with its name.
+
+- **`admin-cli` takes no password grant.** Keycloak's built-in client allowed it; the platform's
+  users sign in only through a browser. This changes only the `mcp` realm's client: `kcadm.sh`
+  signs in through the `master` realm and keeps working.
+
+  ```bash
+  pod=<pod>
+  # MSYS_NO_PATHCONV: Git Bash would rewrite the container paths; elsewhere it changes nothing.
+  k() { MSYS_NO_PATHCONV=1 kubectl -n keycloak exec "$pod" -- /opt/keycloak/bin/kcadm.sh "$@" -r mcp --config /tmp/kcadm.config; }
+  id=$(k get clients -q clientId=admin-cli --fields id --format csv --noquotes) && [ -n "$id" ] \
+    && k update "clients/$id" -s directAccessGrantsEnabled=false -s standardFlowEnabled=false \
+         -s implicitFlowEnabled=false -s serviceAccountsEnabled=false \
+    && k get "clients/$id" \
+         --fields clientId,directAccessGrantsEnabled,standardFlowEnabled,implicitFlowEnabled,serviceAccountsEnabled
+  ```
 
 ## Upgrading from the development-mode version
 

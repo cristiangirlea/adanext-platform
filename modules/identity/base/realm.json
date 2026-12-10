@@ -56,6 +56,17 @@
   ],
   "clients": [
     {
+      "clientId": "admin-cli",
+      "description": "Keycloak's built-in client, declared so that it takes no password grant: users sign in only through a browser.",
+      "name": "Admin CLI",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false
+    },
+    {
       "clientId": "mcp-clients",
       "description": "MCP clients signing in through the gateway: public, PKCE, loopback redirects.",
       "enabled": true,
@@ -77,6 +88,7 @@
       "secret": "$${MCP_SMOKE_SECRET}",
       "serviceAccountsEnabled": true,
       "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
       "directAccessGrantsEnabled": false,
       "attributes": {"access.token.lifespan": "10"},
       "defaultClientScopes": ["basic", "mcp"]
@@ -89,6 +101,7 @@
       "secret": "$${MCP_SMOKE_SECRET}",
       "serviceAccountsEnabled": true,
       "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
       "directAccessGrantsEnabled": false,
       "defaultClientScopes": ["basic"]
     }

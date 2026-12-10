@@ -641,6 +641,19 @@ class RealmTest(unittest.TestCase):
         self.assertEqual([m for m in scope["protocolMappers"] if m["name"] == "company"],
                          [companies.COMPANY_CLAIM])
 
+    def test_no_client_takes_a_password_alone(self):
+        # Keycloak's built-in admin-cli allows the password grant unless the realm declares it.
+        with open(os.path.join(ROOT, "modules", "identity", "base", "realm.json"), encoding="utf-8") as f:
+            listed = json.load(f)["clients"]
+        clients = {c["clientId"]: c for c in listed}
+        self.assertEqual(len(clients), len(listed), "a clientId is listed twice")
+        self.assertIn("admin-cli", clients)
+        for name, c in clients.items():
+            self.assertIs(c.get("directAccessGrantsEnabled"), False, name)
+            self.assertIs(c.get("implicitFlowEnabled"), False, name)
+        cli = clients["admin-cli"]
+        self.assertEqual((cli["standardFlowEnabled"], cli["serviceAccountsEnabled"]), (False, False))
+
 
 class VaultCheckTest(unittest.TestCase):
     def fake_run(self, readable, listed=True):
