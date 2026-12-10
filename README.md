@@ -26,6 +26,7 @@ behind it are in [docs/decisions/](docs/decisions/).
 
 | Module | What it does |
 |---|---|
+| [postgres-operator](modules/postgres-operator/) | The PostgreSQL operator that runs the platform's databases. |
 | [identity](modules/identity/) | The OAuth 2.1 and OpenID Connect server every token comes from. |
 | [gateway-controller](modules/gateway-controller/) | The gateway's controller and its resource definitions. |
 | [gateway](modules/gateway/) | The one MCP endpoint; refuses any call without a valid token. |

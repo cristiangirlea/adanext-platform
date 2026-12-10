@@ -1,21 +1,7 @@
-# Keycloak in development mode on a small volume: the realm is imported once from realm.json (an
-# existing realm is never overwritten, so users added later survive restarts).
-# Production identity (a database, replicas, key rotation) is a module of its own.
-# The keycloak-admin Secret is the user's (README.md).
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: keycloak-data
-  namespace: keycloak
-  annotations:
-    # It holds the users added after the import: removing the module must not delete them.
-    kustomize.toolkit.fluxcd.io/prune: disabled
-spec:
-  accessModes: [ReadWriteOnce]
-  resources:
-    requests:
-      storage: 1Gi
----
+# Keycloak in production mode: two replicas that keep their data in PostgreSQL (database.yaml) and
+# share sessions and caches with each other, finding each other through the database (Keycloak's
+# default jdbc-ping discovery). The realm is imported once from realm.json; an existing realm is
+# never overwritten. The keycloak-admin Secret is the user's (README.md).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -24,10 +10,12 @@ metadata:
   labels:
     app: keycloak
 spec:
-  replicas: 1
-  # One writer for the database file on the volume: never two pods at once.
+  replicas: 2
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app: keycloak
@@ -40,13 +28,21 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
-        fsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app: keycloak
       containers:
         - name: keycloak
           image: quay.io/keycloak/keycloak:26.8.2@sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43
-          args: [start-dev, --import-realm]
+          args: [start, --import-realm]
           env:
             # Tokens carry this issuer whatever URL a request came in on; the gateway checks it.
             - name: KC_HOSTNAME
@@ -58,6 +54,27 @@ spec:
               value: xforwarded
             - name: KC_HEALTH_ENABLED
               value: "true"
+            # Also makes /health/ready check the database pool, so a replica that lost
+            # PostgreSQL stops receiving traffic.
+            - name: KC_METRICS_ENABLED
+              value: "true"
+            - name: KC_DB
+              value: postgres
+            # Two replicas plus one during a rolling update stay at 60 of PostgreSQL's 100
+            # connections, leaving room for its own and the operator's.
+            - name: KC_DB_POOL_MAX_SIZE
+              value: "20"
+            # The operator's read-write Service always points at the current primary.
+            - name: KC_DB_URL_HOST
+              value: keycloak-db-rw
+            - name: KC_DB_URL_DATABASE
+              value: keycloak
+            - name: KC_DB_USERNAME
+              valueFrom:
+                secretKeyRef: {name: keycloak-db-app, key: username}
+            - name: KC_DB_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: keycloak-db-app, key: password}
             - name: KC_BOOTSTRAP_ADMIN_USERNAME
               valueFrom:
                 secretKeyRef: {name: keycloak-admin, key: username}
@@ -71,30 +88,45 @@ spec:
           ports:
             - {name: http, containerPort: 8080}
             - {name: management, containerPort: 9000}
+            # The replicas' shared caches.
+            - {name: jgroups, containerPort: 7800}
+            - {name: jgroups-fd, containerPort: 57800}
           readinessProbe:
             httpGet: {path: /health/ready, port: management}
             periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /health/live, port: management}
+            periodSeconds: 20
+            failureThreshold: 6
+          # The first start builds Keycloak for PostgreSQL, which takes a while.
           startupProbe:
             httpGet: {path: /health/started, port: management}
             periodSeconds: 5
-            failureThreshold: 60
+            failureThreshold: 120
           resources:
-            requests: {cpu: 100m, memory: 512Mi}
-            limits: {memory: 1Gi}
+            requests: {cpu: 200m, memory: 768Mi}
+            limits: {memory: 1536Mi}
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
               drop: [ALL]
           volumeMounts:
-            - {name: data, mountPath: /opt/keycloak/data/h2}
             - {name: realm, mountPath: /opt/keycloak/data/import, readOnly: true}
       volumes:
-        - name: data
-          persistentVolumeClaim:
-            claimName: keycloak-data
         - name: realm
           configMap:
             name: keycloak-realm
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: keycloak
+  namespace: keycloak
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: keycloak
 ---
 apiVersion: v1
 kind: Service
@@ -108,14 +140,16 @@ spec:
     - {name: http, port: 8080, targetPort: http}
 ---
 # Keycloak's plain-HTTP port, admin API included, is for the ingress controller and the gateway
-# controller (which fetches the signing keys) only, not for every pod in the cluster.
+# controller (which fetches the signing keys) only; its cache ports are for the other replicas.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: from-ingress-and-gateway
+  name: keycloak
   namespace: keycloak
 spec:
-  podSelector: {}
+  podSelector:
+    matchLabels:
+      app: keycloak
   policyTypes: [Ingress]
   ingress:
     - from:
@@ -133,3 +167,10 @@ spec:
               app.kubernetes.io/name: agentgateway
       ports:
         - {port: 8080}
+    - from:
+        - podSelector:
+            matchLabels:
+              app: keycloak
+      ports:
+        - {port: 7800}
+        - {port: 57800}
