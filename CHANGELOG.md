@@ -28,5 +28,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `python -m platformctl flux` (or `make flux`), which writes the Flux objects that install the
   enabled modules from a pinned tag or commit, each after the modules it needs. The settings gain
   a required `[source]` table with the repository URL and that tag or commit.
+- A `postgres-operator` module, which runs the platform's PostgreSQL databases.
+- `modules/identity/tests/acceptance.py`, which checks a running identity module (database
+  instances, ready replicas, one shared cache), and `signing_key.py`, the check for each step of a
+  signing-key rotation.
+
+### Changed
+
+- The `identity` module runs Keycloak in production mode: two replicas on a two-instance
+  PostgreSQL database, with a disruption budget and network policies per workload. It now needs
+  the `postgres-operator` module. Data from the earlier development-mode version is not carried
+  over; its README gives the upgrade steps.
 
 [Unreleased]: https://github.com/cristiangirlea/adanext-platform/commits/main
