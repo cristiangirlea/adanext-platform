@@ -513,6 +513,12 @@ class ContractEdgesTest(Workspace):
         self.write("sample/base/script.yaml", "run: $${prefix-${HOME}}\n")
         self.assertIn("${HOME}, which Flux would replace", self.problems())
 
+    def test_tests_and_admin_folders_are_allowed_and_never_substituted(self):
+        # Their scripts may hold ${...} meant for another program; Flux never applies them.
+        self.write("sample/tests/check.py", "x = '${HOME}'\n")
+        self.write("sample/admin/tool.py", "x = '${vault.key}'\n")
+        self.assertEqual(self.problems(), "")
+
     def test_a_folder_outside_base_and_profiles_is_refused(self):
         self.write("sample/extra/configmap.yaml", "x: ${HOME}\n")
         self.assertIn("extra is not part of a module", self.problems())

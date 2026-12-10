@@ -9,7 +9,7 @@ contract is [docs/modules.md](docs/modules.md).
 
 | Path | Holds |
 |---|---|
-| `modules/<name>/` | One module: `module.toml`, `README.md`, `base/`, `profiles/local/` (and `cloud/` once tested), `tests/`. |
+| `modules/<name>/` | One module: `module.toml`, `README.md`, `base/`, `profiles/local/` (and `cloud/` once tested), `tests/`, `admin/` (tools an administrator runs). |
 | `config/platform.example.toml` | The committed settings template. A user's `config/platform.local.toml` is git-ignored. |
 | `platformctl/` | `python -m platformctl`: validates settings and modules, renders the values ConfigMap and the Flux objects that install the modules. |
 | `scripts/scrub-check.sh` | Fails on any word from a private list (run before every push). |

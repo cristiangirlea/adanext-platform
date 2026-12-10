@@ -9,11 +9,11 @@ from .values import VALUES
 NAME = re.compile(r"[a-z]([a-z0-9-]{0,39}[a-z0-9])?")
 PLATFORM_VALUE = re.compile(r"PLATFORM_[A-Z0-9_]+")
 SPEC_KEYS = ("name", "description", "needs", "provides", "values", "profiles")
-# The folders Flux applies; README.md, module.toml and tests/ are never substituted. Nothing else
-# may sit in a module. What a profile pulls in from elsewhere is checked on the build instead
+# The folders Flux applies; README.md, module.toml, tests/ (acceptance checks) and admin/ (tools an
+# administrator runs against a live module) are never substituted. Nothing else may sit in a module. What a profile pulls in from elsewhere is checked on the build instead
 # (rendered_problems, run by make render).
 APPLIED = ("base", "profiles")
-ALLOWED_TOP = {"module.toml", "README.md", "tests", *APPLIED}
+ALLOWED_TOP = {"module.toml", "README.md", "tests", "admin", *APPLIED}
 
 
 def substitutions(text):

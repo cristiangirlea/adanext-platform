@@ -28,6 +28,8 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
+        # Makes the vault's files (Secret keycloak-vault) readable by Keycloak's group.
+        fsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
       affinity:
@@ -81,6 +83,12 @@ spec:
             - name: KC_BOOTSTRAP_ADMIN_PASSWORD
               valueFrom:
                 secretKeyRef: {name: keycloak-admin, key: password}
+            # Secrets the realm refers to by vault key, such as each company's client secret,
+            # read from the files of Secret keycloak-vault (README.md), never stored in the database.
+            - name: KC_VAULT
+              value: file
+            - name: KC_VAULT_DIR
+              value: /opt/keycloak/vault
             # Read by realm.json when it is imported.
             - name: MCP_SMOKE_SECRET
               valueFrom:
@@ -112,10 +120,18 @@ spec:
               drop: [ALL]
           volumeMounts:
             - {name: realm, mountPath: /opt/keycloak/data/import, readOnly: true}
+            - {name: vault, mountPath: /opt/keycloak/vault, readOnly: true}
       volumes:
         - name: realm
           configMap:
             name: keycloak-realm
+        # Optional: Keycloak starts without it; keys added later reach the pods eventually (the
+        # kubelet's sync, usually within a minute or two).
+        - name: vault
+          secret:
+            secretName: keycloak-vault
+            optional: true
+            defaultMode: 0440
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget

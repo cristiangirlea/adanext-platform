@@ -18,7 +18,8 @@ Read `docs/modules.md` first; it is the contract this scaffold must meet.
    - `profiles/local/kustomization.yaml` (required) and `profiles/cloud/kustomization.yaml` once the
      module can be tested on a managed cluster; each references `../../base` and holds only what
      differs. The README says whether the cloud profile exists yet.
-   - `tests/` for acceptance checks once the module has a live part.
+   - `tests/` for acceptance checks once the module has a live part, and `admin/` for tools an
+     administrator runs against it (both are never applied or substituted).
 3. **Settings.** Use only `${PLATFORM_...}` placeholders. For a setting the configuration does not
    have yet, add it in the same change to `platformctl/settings.py` (the schema), `platformctl/values.py`
    (`VALUES`), `config/platform.example.toml`, the table in `docs/modules.md`, and a unit test.

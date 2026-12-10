@@ -17,6 +17,7 @@ modules/<name>/
     local/kustomization.yaml   # required: k3d, free, nothing paid
     cloud/kustomization.yaml   # a managed cluster, once the module can be tested on one
   tests/                   # the module's acceptance checks (optional until the module has a live part)
+  admin/                   # tools an administrator runs against a live module (optional)
 ```
 
 `<name>` is lowercase letters, digits and dashes, and equals `name` in `module.toml`. Nothing
