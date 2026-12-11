@@ -108,6 +108,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   0014).
 - The `logs` module's query port (3102), which passes Loki's read API only, GET only. Readers use
   it, so nothing they send can flush, stop or write to the store.
+- Identity health: the `telemetry` collector scrapes each ready Keycloak replica and each ready
+  PostgreSQL instance of the `identity` module as the health jobs `identity` and
+  `identity-database`, through headless Services the module adds (`keycloak-metrics`,
+  `keycloak-db-metrics`) that list ready pods only. A monitoring query of the module's own reports
+  whether each database replica streams from the primary. Eleven alerting rules watch a replica
+  down or missing, no Keycloak replica ready, server errors, requests waiting for a database
+  connection, an instance down, no primary, a replica not streaming or lagging, and a database
+  volume nearly full (an estimate); the health dashboard has a panel behind each. The health
+  acceptance check covers both jobs, and Keycloak's request routes must be templates of the pinned
+  Keycloak's own routes, listed in `modules/telemetry/tests/keycloak-route-words.txt`.
 
 ### Changed
 
@@ -137,6 +147,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   current spec before starting the modules that need them. This needs Flux 2.5 or later.
 - The metrics, log and trace stores' and Keycloak's network policies admit the `dashboards`
   module's Grafana, each on one port: the stores' query ports and Keycloak's HTTP port.
+- The `identity` module's network policies admit the `telemetry` collector to Keycloak's management
+  port (9000) and each database instance's metrics port (9187), and to nothing else.
+- The `telemetry` collector's health guard keeps label keys per job: each job's series carry only
+  the keys listed for that job, not the union of every job's.
 
 ### Fixed
 
