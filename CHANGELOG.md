@@ -145,6 +145,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The trace store check (`modules/traces/tests/store_acceptance.py`) reports an answer cut off
   before its announced length, or one that is not HTTP, as "cannot read it" for that path
   instead of stopping with a traceback.
+- The `telemetry` collector's guard for the gateway's metrics no longer drops a whole scrape that
+  holds a summary. The guard failed on a summary's data points, and every gateway metric in that
+  scrape was lost with them.
 
 ### Security
 
