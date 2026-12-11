@@ -3,5 +3,6 @@ kind: Kustomization
 resources:
   - gateway.yaml
   - policy.yaml
+  - access-log.yaml
   - certificate.yaml
   - network-policy.yaml

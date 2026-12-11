@@ -22,11 +22,14 @@ in (RFC 9728 protected resource metadata).
 - NetworkPolicy `agentgateway-proxy`: any pod may reach the listener (port 80) and the readiness
   port; only the telemetry module's collector may read the metrics port, since its metrics are
   labelled by company. A new listener's port must be added there.
-
-The gateway writes an access log line for each request to its console. Without the telemetry
-module, those lines include the request's path with its query string (`http.path`), so a client
-that puts a token or key in a query string has it written there. The telemetry module's access-log
-policy switches to the OTel field set, drops the query and sends the lines on to the log store.
+- AgentgatewayPolicy `access-log` on the whole Gateway: one console line per request in the OTel
+  field set, each with the caller's `company` (`unknown` without a valid token). It removes the
+  query string (`url.query`; a client may put a token or key there), the MCP resource URI (it may
+  hold a query) and the error texts (they may quote a request or a backend's answer); the reason
+  and the status stay. The gateway uses one access-log policy per request, and one on a listener
+  comes before one on the Gateway: the telemetry module replaces this one on each listener with
+  the same fields plus an export to its collector (decision 0012). No other module may set an
+  access log.
 
 Routes come from the modules that serve something (`mcp-test` now, the server catalog later).
 

@@ -2,10 +2,6 @@
 # token, "unknown" without a valid one; a user's id is never a label, it would make a series per user.
 # Traces: a tenth of new calls, and every call whose caller already traces it, go to the collector,
 # each with the company. The collector removes secrets before the store sees them.
-# Access log: the OTel field set, on the console and exported to the collector, each line with the
-# company. Removed: the query string, the MCP resource URI (it may hold one), and the error texts,
-# which may quote a request or a backend's answer (the reason and status stay). The gateway honours one access-log policy per Gateway, so
-# this is the only one.
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy
 metadata:
@@ -34,6 +30,24 @@ spec:
         add:
           - name: company
             expression: coalesce(jwt.company, "unknown")
+---
+# Access log: the gateway module's console log (the same fields, without the query string, the MCP
+# resource URI and the error texts), also exported to the collector. The gateway uses one access-log
+# policy per request, and one on a listener comes before the gateway module's on the whole Gateway, so
+# this one replaces it on the listener it names: every listener of the gateway module's Gateway needs
+# one here.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: telemetry-access-log
+  namespace: agentgateway-system
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: agentgateway-proxy
+      sectionName: http
+  frontend:
     accessLog:
       preset: Otel
       attributes:
