@@ -23,7 +23,7 @@ It needs the gateway and the three stores. Settings written before the log store
     source sends, so the number of series does not grow with the number of users (decision 0005):
     - each series keeps only the labels in its list: the labels the gateway's metrics carry, and
       `company`. A user's id, username, email, session or client id is dropped;
-    - exemplars are removed;
+    - exemplars are removed (a summary has none, so this step skips it; the others apply);
     - resource attributes (which become the store's `target_info`) keep only the scrape target's
       address, and the instrumentation scope is replaced by a fixed one.
 

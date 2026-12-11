@@ -122,10 +122,25 @@ class CollectorTest(unittest.TestCase):
             {"context": "scope", "statements": [
                 'keep_matching_keys(scope.attributes, "^$")', 'set(scope.name, "gateway")',
                 'set(scope.version, "")']},
+            # A summary's points have no exemplars: setting them fails, and the guard, failing
+            # closed, would drop the whole scrape, every gateway metric with it.
             {"context": "datapoint", "statements": [
-                datapoint[0], "set(datapoint.exemplars, nil)"]}]})
+                datapoint[0], "set(datapoint.exemplars, nil) where metric.type != METRIC_DATA_TYPE_SUMMARY"]}]})
         # And the allow-list itself is exactly company and the gateway's labels.
         self.assertEqual(set(allowed().pattern[2:-2].split("|")), {"company", *GATEWAY_LABELS})
+
+    def test_no_guard_clears_exemplars_on_a_summary(self):
+        # A summary's points have no exemplars, so clearing them fails; a guard failing closed then
+        # drops the whole scrape. Every guard that clears them skips summaries.
+        found = 0
+        for name, processor in collector()["processors"].items():
+            for group in processor.get("metric_statements", []):
+                for statement in group["statements"]:
+                    if "exemplars" in statement:
+                        found += 1
+                        self.assertEqual(statement, "set(datapoint.exemplars, nil) where metric.type != "
+                                                    "METRIC_DATA_TYPE_SUMMARY", name)
+        self.assertEqual(found, 2)
 
     def test_resource_attributes_are_only_the_scrape_targets(self):
         statement = collector()["processors"][GUARD]["metric_statements"][0]["statements"][0]
