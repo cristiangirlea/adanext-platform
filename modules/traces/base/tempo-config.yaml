@@ -17,14 +17,40 @@ storage:
       path: /var/tempo/traces
     wal:
       path: /var/tempo/wal
-# Retention is planned by the scheduler and carried out by the worker; both read it.
+# Retention is planned by the scheduler and carried out by the worker; both read it. A block is
+# marked once its end passes the retention, and deleted on the pass after compacted_block_retention;
+# blocks replaced by compaction wait the same time. Compaction merges blocks of one window, so a
+# merged block may end up to a window after a span in it arrived. The local profile's intake limit is
+# computed from these times, so they are set here rather than left to defaults.
 backend_scheduler:
   provider:
+    retention:
+      interval: 1h
     compaction:
       compaction:
         block_retention: 72h
+        compacted_block_retention: 1h
+        compaction_window: 1h
 backend_worker:
   compaction:
     block_retention: 72h
+    compacted_block_retention: 1h
+    compaction_window: 1h
+# The live store holds a trace in memory for at most 30s, checking every 5s, then writes it to the
+# block it is building, which it cuts after 5m (fewer blocks: each costs a fixed bloom filter). It
+# keeps the block and its write-ahead log until 20m after the block ends, looking every 5m, and
+# deletes the files 2m later; a block's end is its last write plus at most 2m.
+live_store:
+  max_trace_live: 30s
+  max_trace_idle: 5s
+  flush_check_period: 5s
+  max_block_duration: 5m
+  max_block_bytes: 52428800
+  complete_block_timeout: 20m
+  flush_op_timeout: 5m
+  block_reclaim_grace: 2m
+  wal:
+    path: /var/tempo/live-store/traces
+    ingestion_time_range_slack: 2m
 usage_report:
   reporting_enabled: false

@@ -2,3 +2,23 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - ../../base
+# k3d's storage does not enforce the volume's size, so the store limits what it takes in instead.
+# tests/telemetry_test.py computes the bound from the configuration's times: about 8.4 GB at 7,500
+# bytes a second with a 4 MiB burst (one message, the most the store accepts), within four fifths of
+# the 10 Gi volume; the traces README explains it. Spans past the limit are refused, and the
+# collector drops them after its retries.
+patches:
+  - target:
+      kind: StatefulSet
+      name: tempo
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: -distributor.ingestion-rate-limit-bytes=7500
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: -distributor.ingestion-burst-size-bytes=4194304
+      # The flag's name at the pinned version; the store check reads the setting it changes.
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: -backend-scheduler.provider.work.max-compaction-level=2

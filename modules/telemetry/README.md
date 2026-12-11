@@ -29,8 +29,8 @@ It needs the gateway and the three stores. Settings written before the log store
 
     If the guard fails, the data is dropped rather than sent unguarded.
   - A memory limiter (below the container's 512 Mi limit, with `GOMEMLIMIT`) refuses data before
-    the collector runs out of memory. Batches hold at most 8,192 items and are sent at least every
-    5 seconds.
+    the collector runs out of memory. Metric batches hold at most 8,192 items and are sent at
+    least every 5 seconds; traces and logs are batched by their encoded size (below).
   - It sends metrics over OTLP/HTTP to `prometheus.metrics.svc:9090`.
   - It receives the gateway's traces over OTLP/gRPC on port 4317, at most 4 MiB a message.
   - **The trace guard** (`transform/secrets`) removes what could hold a secret, whatever the
@@ -52,7 +52,9 @@ It needs the gateway and the three stores. Settings written before the log store
     - the instrumentation scope is replaced by a fixed one.
 
     If the guard fails, the traces are dropped rather than sent unguarded.
-  - It sends traces over OTLP/gRPC to `tempo.traces.svc:4317`. Inside the cluster this traffic is
+  - It sends traces over OTLP/gRPC to `tempo.traces.svc:4317`. The exporter batches them by their
+    encoded size, at most 3 MiB a batch, so one batch fits the trace store's 4 MiB message limit
+    and its `local` burst however long a client makes its paths. Inside the cluster this traffic is
     plain gRPC; the network policies limit who may send and receive it.
   - It receives the gateway's access log lines on the same port and runs the same guard on them
     (the processor's log statements). Nested maps and lists in log and resource attributes are
@@ -123,7 +125,8 @@ None.
 - the guard is exactly the statements above: it keeps `company` and the gateway's labels, drops
   every user label, keeps only the target's resource attributes, and fails closed;
 - the scrape limits, no redirects, and the metric-name filter;
-- every traces pipeline runs the memory limiter, then the trace guard, then batching; the guard is
+- every traces pipeline runs the memory limiter, then the trace guard, and its exporter batches by
+  bytes in batches that fit the trace store's message limit and `local` burst; the guard is
   exactly its statements, reaches flattened keys, removes every credential-like key in the test's
   list, the error texts and the status message, keeps the gateway's own keys and `error.type`,
   redacts token-like values and cuts query strings;

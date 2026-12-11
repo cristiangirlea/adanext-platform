@@ -188,6 +188,14 @@
       "endpoint": "tempo.traces.svc:4317",
       "tls": {
         "insecure": true
+      },
+      "sending_queue": {
+        "batch": {
+          "sizer": "bytes",
+          "min_size": 262144,
+          "max_size": 3145728,
+          "flush_timeout": "5s"
+        }
       }
     },
     "otlp_http/logs": {
@@ -226,8 +234,7 @@
         ],
         "processors": [
           "memory_limiter",
-          "transform/secrets",
-          "batch"
+          "transform/secrets"
         ],
         "exporters": [
           "otlp_grpc/traces"

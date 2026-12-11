@@ -8,20 +8,24 @@ import os
 import re
 import subprocess
 import unittest
+import importlib.util
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TELEMETRY = os.path.join(ROOT, "modules", "telemetry")
 METRICS = os.path.join(ROOT, "modules", "metrics")
 TRACES = os.path.join(ROOT, "modules", "traces")
 LOGS = os.path.join(ROOT, "modules", "logs")
+_SPEC = importlib.util.spec_from_file_location("traces_store_check", os.path.join(TRACES, "tests", "store_acceptance.py"))
+STORE = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(STORE)
 GUARD = "transform/labels"
 SECRETS = "transform/secrets"
 # The guard's patterns, exactly as collector.json holds them (character classes, no escapes). A key
 # that ends in "token" also matches with what was flattened below it ("token.0", "token.value").
 CRED = "(?i)(authorization|cookie|passw|secret|api[_.-]?key|credential|bearer|token([.]|$))"
 JWT = "eyJ[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]*"
-# The log exporter batches by encoded bytes, within the log store's local burst.
-LOG_BATCH = {"batch": {"sizer": "bytes", "min_size": 262144, "max_size": 3145728, "flush_timeout": "5s"}}
+# The log and trace exporters batch by encoded bytes, within their stores' local bursts.
+BATCH = {"batch": {"sizer": "bytes", "min_size": 262144, "max_size": 3145728, "flush_timeout": "5s"}}
 # Access log keys the gateway writes at the pinned version that must survive the log guard: all of
 # them but the query, the resource URI and the error texts, which the policy removes, and the two
 # model timing fields whose names end in "token" (agw.ai.time_per_output_token,
@@ -174,9 +178,10 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(sorted(c["service"]["pipelines"]), ["logs", "metrics", "traces"])
         self.assertEqual(c["exporters"], {
             "otlp_http/metrics": {"metrics_endpoint": "http://prometheus.metrics.svc:9090/api/v1/otlp/v1/metrics"},
-            "otlp_grpc/traces": {"endpoint": "tempo.traces.svc:4317", "tls": {"insecure": True}},
+            "otlp_grpc/traces": {"endpoint": "tempo.traces.svc:4317", "tls": {"insecure": True},
+                                 "sending_queue": BATCH},
             "otlp_http/logs": {"logs_endpoint": "http://loki.logs.svc:3100/otlp/v1/logs",
-                               "sending_queue": LOG_BATCH}})
+                               "sending_queue": BATCH}})
 
     def test_traces_and_logs_come_in_only_over_otlp_grpc_with_a_size_limit(self):
         c = collector()
@@ -187,12 +192,14 @@ class CollectorTest(unittest.TestCase):
 
 
 class TraceGuardTest(unittest.TestCase):
-    def test_every_traces_pipeline_is_limited_then_guarded_then_batched(self):
+    def test_every_traces_pipeline_is_limited_then_guarded_and_batched_by_its_exporter(self):
         pipelines = {n: p for n, p in collector()["service"]["pipelines"].items()
                      if n == "traces" or n.startswith("traces/")}
         self.assertTrue(pipelines)
         for name, p in pipelines.items():
-            self.assertEqual(p["processors"], ["memory_limiter", SECRETS, "batch"], name)
+            self.assertEqual(p["processors"], ["memory_limiter", SECRETS], name)
+            for exporter in p["exporters"]:
+                self.assertEqual(collector()["exporters"][exporter]["sending_queue"], BATCH, name)
 
     def test_the_guard_is_exactly_these_statements(self):
         # The whole processor, so no condition, extra statement or later re-add can weaken it.
@@ -250,7 +257,7 @@ class LogGuardTest(unittest.TestCase):
         for name, p in pipelines.items():
             self.assertEqual(p["processors"], ["memory_limiter", SECRETS], name)
             for exporter in p["exporters"]:
-                self.assertEqual(c["exporters"][exporter]["sending_queue"], LOG_BATCH, name)
+                self.assertEqual(c["exporters"][exporter]["sending_queue"], BATCH, name)
 
     def test_the_guard_is_exactly_these_statements(self):
         self.assertEqual(collector()["processors"][SECRETS]["log_statements"], [
@@ -517,6 +524,86 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(batch["sizer"], "bytes")
         self.assertLessEqual(batch["min_size"], batch["max_size"])
         self.assertLessEqual(batch["max_size"], burst)
+
+    def trace_limit(self):
+        sts = self.one("traces", "StatefulSet", "tempo")
+        arg = lambda name: int(re.search(rf"- -{re.escape(name)}=([0-9]+)\n", sts).group(1))
+        return (sts, arg("distributor.ingestion-rate-limit-bytes"), arg("distributor.ingestion-burst-size-bytes"),
+                arg("backend-scheduler.provider.work.max-compaction-level"))
+
+    def tempo_settings(self):
+        """The store's configuration file from the rendered ConfigMap, by dotted path."""
+        rendered = self.one("traces", "ConfigMap", "tempo-config").split("tempo.yaml: |\n", 1)[1]
+        lines = []
+        for line in rendered.splitlines():
+            if line.strip() and not line.startswith("    "):
+                break
+            lines.append(line)
+        return STORE.settings("\n".join(lines))
+
+    def test_the_local_trace_store_takes_in_at_most_its_volume(self):
+        # k3d's storage does not hold the claim's size, so the intake limit is the bound. Every byte
+        # taken in is held at most 1.25 times over on disk (measured: 0.34 for the gateway's smallest
+        # spans, 1.02 for incompressible ones):
+        # twice in the live store (its write-ahead log and the completed block) until it deletes the
+        # block's files, and in storage once plus once per compaction level it may pass through,
+        # until retention deletes it. Bursts count once per copy. Each block also costs a fixed
+        # amount (a bloom filter shard, 100 KiB at the pinned version, and five small files): one
+        # block per max_block_duration in the live store's two copies, and in storage per copy. A
+        # block's further shards grow with its traces (about 1.2 bytes a trace), within the factor.
+        # Within four fifths of the volume.
+        sts, rate, burst, levels = self.trace_limit()
+        config = self.tempo_settings()
+        def seconds(path):
+            self.assertIn(path, config)  # set in the file, never left to a default
+            # Whole hours, minutes and seconds only, so nothing the store reads differently passes.
+            found = re.fullmatch(r"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?", config[path])
+            self.assertTrue(found and config[path], f"{path}: {config[path]!r}")
+            h, m, s = (int(x or 0) for x in found.groups())
+            return h * 3600 + m * 60 + s
+        scheduler, worker = "backend_scheduler.provider.compaction.compaction.", "backend_worker.compaction."
+        for key in ("block_retention", "compacted_block_retention", "compaction_window"):
+            self.assertEqual(seconds(scheduler + key), seconds(worker + key), key)  # planned as carried out
+        live_store = lambda key: seconds("live_store." + key)
+        self.assertLessEqual(live_store("max_trace_idle"), live_store("max_trace_live"))
+        block = live_store("max_block_duration")
+        # A block is cut by size only past max_block_bytes: over four times what a block's time
+        # can take in, against a write-ahead log measured at 1.21 times it.
+        self.assertGreater(int(config["live_store.max_block_bytes"]), 4 * (rate * block + burst))
+        # A span is written to a block within max_trace_live and a check; the block is cut within
+        # its duration and a check; its end is its last write plus the slack.
+        ends = live_store("max_trace_live") + 2 * live_store("flush_check_period") + block + live_store("wal.ingestion_time_range_slack")
+        # Deleted once its end is complete_block_timeout old, at the next look, then the files after the
+        # grace, checked every quarter of it.
+        live = ends + live_store("complete_block_timeout") + live_store("flush_op_timeout") + live_store("block_reclaim_grace") * 5 // 4
+        interval = seconds("backend_scheduler.provider.retention.interval")
+        # Compaction may merge it into a block that ends a window later; retention marks that block
+        # at the pass after its end is block_retention old and deletes it at the pass after
+        # compacted_block_retention.
+        stored = (seconds(worker + "compaction_window") + ends + seconds(worker + "block_retention") + interval
+                  + seconds(worker + "compacted_block_retention") + interval)
+        self.assertEqual((live, stored), (2110, 274060))
+        self.assertGreater(levels, 0)  # 0 is no limit, so no bound on the copies
+        self.assertNotIn("storage.trace.block.bloom_filter_shard_size_bytes", config)  # the 100 KiB default
+        self.assertNotIn("storage.trace.block.bloom_filter_false_positive", config)  # 0.01: 1.2 bytes a trace
+        volume = int(re.search(r"storage: (\d+)Gi", sts).group(1)) * 2**30
+        # Each restart cuts a block early and starts a fresh burst, in every copy.
+        restarts, copies = 10, 2 + 1 + levels
+        blocks = 2 * (live // block + 1) + (1 + levels) * (stored // block + 1) + restarts * copies
+        held = (1.25 * (2 * (rate * live + burst) + (1 + levels) * (rate * stored + burst) + restarts * copies * burst)
+                + blocks * 128 * 2**10)
+        self.assertLessEqual(held, 0.8 * volume)
+
+    def test_a_traces_batch_fits_the_local_burst_and_the_message_limit(self):
+        _, _, burst, _ = self.trace_limit()
+        batch = collector()["exporters"]["otlp_grpc/traces"]["sending_queue"]["batch"]
+        self.assertEqual(batch["sizer"], "bytes")
+        self.assertLessEqual(batch["min_size"], batch["max_size"])
+        self.assertLessEqual(batch["max_size"], burst)
+        config = self.one("traces", "ConfigMap", "tempo-config")
+        limit = int(re.search(r"max_recv_msg_size_mib: (\d+)", config).group(1)) * 2**20
+        self.assertLessEqual(batch["max_size"], limit)
+        self.assertLessEqual(burst, limit)  # a larger burst would count for nothing
 
     def test_the_log_store_keeps_seven_days_and_reports_nothing_home(self):
         doc = self.one("logs", "ConfigMap", "loki-config")
