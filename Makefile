@@ -1,13 +1,14 @@
-# The checks CI runs. Each needs only Python 3.11+, kubectl (for kustomize) and bash; no cluster.
+# The checks CI runs. They need Python 3.11+, kubectl (for kustomize), bash and, for the alerting
+# rules, Docker (to run the metrics store's own promtool); no cluster.
 SHELL := bash
 .SHELLFLAGS := -eu -o pipefail -c
 # python3 where it exists (Linux, macOS); python on Windows, where python3 may be a store stub.
 PY ?= $(shell command -v python3 >/dev/null 2>&1 && python3 -c 'import sys' 2>/dev/null && echo python3 || echo python)
 
-.PHONY: check lint test render scripts values flux scrub
+.PHONY: check lint test render scripts rules values flux scrub
 
 ## check: everything CI runs, in order.
-check: lint test render scripts
+check: lint test render scripts rules
 
 ## lint: every module holds the contract (docs/modules.md) and the committed example settings are valid.
 lint:
@@ -32,6 +33,10 @@ render:
 ## scripts: shell scripts parse.
 scripts:
 	@for f in scripts/*.sh .claude/hooks/*.sh; do bash -n "$$f"; done
+
+## rules: every module's alerting rules parse and pass their unit tests, with the pinned promtool.
+rules:
+	@bash scripts/rules-check.sh
 
 ## values: validate config/platform.local.toml and write the ConfigMap Flux substitutes from to
 ## .data/platform-values.yaml (git-ignored: it holds your settings).

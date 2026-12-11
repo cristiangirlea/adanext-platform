@@ -25,7 +25,7 @@ _HSPEC = importlib.util.spec_from_file_location("health_check", os.path.join(TEL
 HEALTH_CHECK = importlib.util.module_from_spec(_HSPEC)
 _HSPEC.loader.exec_module(HEALTH_CHECK)
 # Each health job's store Service (namespace, name, port); None for the collector itself.
-HEALTH_SERVICES = {"collector": None, "metrics-store": ("metrics", "prometheus", 9090),
+HEALTH_SERVICES = {"collector": None, "metrics-store": ("metrics", "prometheus", 9090), "trace-store-volume": ("traces", "tempo", 9100),
                    "log-store": ("logs", "loki", 3100), "trace-store": ("traces", "tempo", 3101)}
 SECRETS = "transform/secrets"
 # The guard's patterns, exactly as collector.json holds them (character classes, no escapes). A key
@@ -454,6 +454,12 @@ class GatewayPolicyTest(unittest.TestCase):
         self.assertNotIn("parentNotSampled", text)
 
 
+def containers(doc):
+    """Each container of a rendered pod template, as its text."""
+    section = re.split(r"(?m)^      (?=\w)", doc.split("\n      containers:\n", 1)[1], maxsplit=1)[0]
+    return re.split(r"(?m)^      - ", section)[1:]
+
+
 class RenderTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -558,9 +564,10 @@ class RenderTest(unittest.TestCase):
         self.assertRegex(doc, r"from:\n\s+- group: agentgateway.dev\n\s+kind: AgentgatewayPolicy\n\s+namespace: agentgateway-system")
         self.assertRegex(doc, r"to:\n\s+- group: \"\"\n\s+kind: Service\n\s+name: otel-collector\n?$")
 
-    def test_only_the_collector_reaches_the_trace_store_on_its_otlp_and_internal_ports(self):
+    def test_only_the_collector_reaches_the_trace_store_on_its_otlp_and_metrics_ports(self):
         # The whole spec, so no added rule (an empty one admits everyone) or extra port gets through:
-        # spans in on 4317, and on 3101 the store's own metrics out, never the query API (3200).
+        # spans in on 4317, on 3101 the store's own metrics and on 9100 its volume's out, never the
+        # query API (3200).
         doc = self.one("traces", "NetworkPolicy", "tempo")
         self.assertEqual(doc[doc.index("spec:"):].rstrip(), """spec:
   ingress:
@@ -575,6 +582,8 @@ class RenderTest(unittest.TestCase):
     - port: 4317
       protocol: TCP
     - port: 3101
+      protocol: TCP
+    - port: 9100
       protocol: TCP
   podSelector:
     matchLabels:
@@ -854,8 +863,23 @@ class RenderTest(unittest.TestCase):
                     self.assertRegex(image, r":[\w.-]+@sha256:[0-9a-f]{64}$", module)
                 if re.search(r"^kind: (Deployment|StatefulSet)$", d, re.M):
                     self.assertIn("runAsNonRoot: true", d)
-                    self.assertIn("readOnlyRootFilesystem: true", d)
-                    self.assertIn("allowPrivilegeEscalation: false", d)
+                    # Every container, sidecars included, is locked down.
+                    for c in containers(d):
+                        for line in ("readOnlyRootFilesystem: true", "allowPrivilegeEscalation: false", "- ALL"):
+                            self.assertIn(line, c, module)
+
+    def test_the_trace_stores_volume_sidecar_reads_only_its_volume(self):
+        doc = self.one("traces", "StatefulSet", "tempo")
+        side = [c for c in containers(doc) if re.search(r"(?m)^        name: volume-metrics$", c)]
+        self.assertEqual(len(side), 1)
+        side = side[0]
+        self.assertRegex(side, r"image: quay\.io/prometheus/node-exporter:v[\d.]+@sha256:[0-9a-f]{64}")
+        for arg in ("--collector.disable-defaults", "--collector.filesystem",
+                    "--collector.filesystem.mount-points-include=^/var/tempo$", "--web.disable-exporter-metrics"):
+            self.assertIn(f"- {arg}\n", side)
+        self.assertEqual(re.findall(r"- mountPath: (\S+)\n\s+name: (\S+)\n\s+readOnly: (\S+)", side),
+                         [("/var/tempo", "data", "true")])
+        self.assertIn("memory: 64Mi", side)
 
 
 if __name__ == "__main__":

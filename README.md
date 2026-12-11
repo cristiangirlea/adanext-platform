@@ -37,6 +37,7 @@ behind it are in [docs/decisions/](docs/decisions/).
 | [telemetry](modules/telemetry/) | The collector every signal passes through; labels metrics, traces and logs by company, keeps users out of metrics and secrets out of traces and logs. |
 | [traces](modules/traces/) | The trace store; keeps traces for three days. |
 | [logs](modules/logs/) | The log store; keeps the gateway's access logs for seven days. |
+| [alerts](modules/alerts/) | Sends the platform's alerts to a receiver you choose, with a Watchdog alert that an outside service watches. |
 
 ## Try it
 
@@ -51,7 +52,8 @@ On a cluster that runs Flux, `kubectl apply -f` the two files, values first
 ([docs/modules.md](docs/modules.md#how-the-modules-and-values-reach-the-cluster) says what they
 hold). Each module's README names the Secrets to create before it.
 
-Requirements: Python 3.11+, kubectl, GNU make and bash.
+Requirements: Python 3.11+, kubectl, GNU make, bash and Docker (the alerting rules' checks run the
+metrics store's promtool in a container).
 
 ## Contributing
 

@@ -19,9 +19,9 @@ contract is [docs/modules.md](docs/modules.md).
 ## Checks
 
 `make check` runs everything CI runs (`.github/workflows/ci.yml`): `lint`, `test`, `render`,
-`scripts`. It needs Python 3.11+, kubectl and bash, and no cluster. Before every push, also run
-`make scrub WORDS=<private word list>`; the list is kept outside this repository, so CI cannot run
-it. `/check` runs both.
+`scripts`, `rules`. It needs Python 3.11+, kubectl, bash and Docker (for promtool), and no
+cluster. Before every push, also run `make scrub WORDS=<private word list>`; the list is kept
+outside this repository, so CI cannot run it. `/check` runs both.
 
 ## What changes a cluster (the maintainer's step, never an agent's)
 

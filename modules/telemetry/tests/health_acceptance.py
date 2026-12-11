@@ -26,7 +26,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-JOBS = ("collector", "metrics-store", "log-store", "trace-store")
+JOBS = ("collector", "metrics-store", "log-store", "trace-store", "trace-store-volume")
 # Series the scrape itself adds to every job.
 SCRAPE = {"up", "target_info", "scrape_duration_seconds", "scrape_samples_scraped",
           "scrape_samples_post_metric_relabeling", "scrape_series_added"}
@@ -47,6 +47,7 @@ FAMILIES = {
         "prometheus_tsdb_retention_limit_bytes", "prometheus_tsdb_compactions_failed", "prometheus_tsdb_head_truncations_failed",
         "prometheus_tsdb_wal_corruptions", "prometheus_tsdb_size_retentions", "prometheus_tsdb_time_retentions",
         "prometheus_tsdb_out_of_order_samples",
+        "prometheus_rule_evaluation_failures",
         "prometheus_notifications_dropped", "prometheus_notifications_errors", "prometheus_notifications_queue_length",
         "prometheus_notifications_queue_capacity", "prometheus_notifications_alertmanagers_discovered",
         "process_resident_memory_bytes",
@@ -62,20 +63,27 @@ FAMILIES = {
     "trace-store": [
         "tempo_build_info", "tempo_live_store_ready", "tempo_live_store_local_failed_flushes",
         "tempo_live_store_failed_completions", "tempo_live_store_complete_queue_length",
+        "tempo_live_store_local_flush_failed_retries",
         "tempo_live_store_blocks_completed", "tempo_live_store_local_blocks_flushed",
+        "tempo_live_store_blocks_cleared",
         "tempo_distributor_spans_received", "tempo_discarded_spans",
         "tempodb_retention_deleted", "tempodb_retention_errors", "tempodb_retention_marked_for_deletion",
+        "tempodb_retention_duration_seconds",
         "tempodb_compaction_errors", "tempodb_blocklist_length",
         "process_resident_memory_bytes",
+    ],
+    # The trace store's volume, from its sidecar: the store reports no use of its own.
+    "trace-store-volume": [
+        "node_filesystem_avail_bytes", "node_filesystem_size_bytes", "node_filesystem_device_error",
     ],
 }
 SUFFIXES = "(_total|_bucket|_count|_sum)?"
 # The label keys these families carry: their builds, the parts of a component they count (a
-# receiver, an exporter), the endpoint an exporter sends to, and a store's own settings and
+# receiver, an exporter, a rule group), the endpoint an exporter sends to, and a store's own settings and
 # outcomes for its one tenant. None names a request.
-LABELS = ["alertmanager", "branch", "data_type", "exporter", "format", "goarch", "goos", "goversion",
-          "is_internal_stream", "otel_signal", "policy", "processor", "reason", "receiver", "retention_hours",
-          "revision", "server_address", "server_port", "tags", "tenant", "transport", "type", "url_path", "version"]
+LABELS = ["alertmanager", "block_type", "branch", "data_type", "device", "device_error", "exporter", "format", "fstype", "goarch", "goos", "goversion",
+          "is_internal_stream", "mountpoint", "otel_signal", "policy", "processor", "reason", "receiver", "retention_hours",
+          "revision", "rule_group", "server_address", "server_port", "tags", "tenant", "transport", "type", "url_path", "version"]
 
 # Label keys every series may carry besides those: the name, the scrape target, and a bucket's.
 TARGET = ["__name__", "job", "instance", "le", "quantile", "server_address", "server_port", "url_scheme"]
@@ -86,6 +94,7 @@ REQUIRED = {
     "metrics-store": ["prometheus_ready", "prometheus_tsdb_head_series", "prometheus_tsdb_storage_blocks_bytes"],
     "log-store": ["loki_build_info", "loki_ingester_wal_disk_usage_percent", "loki_ingester_flush_queue_length"],
     "trace-store": ["tempo_build_info", "tempo_live_store_ready", "tempo_live_store_complete_queue_length"],
+    "trace-store-volume": ["node_filesystem_avail_bytes", "node_filesystem_size_bytes"],
 }
 
 

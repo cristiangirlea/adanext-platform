@@ -1,0 +1,227 @@
+"""The alerting rules and the alerts module, rendered: every rule names only series the metrics
+store receives and has a severity, a summary, a description and a unit test in which it fires;
+each module's rules reach the metrics store under the name it loads; Alertmanager is reached only
+by the metrics store and reads its receiver from the Secret alone (docs/decisions/0013)."""
+import glob
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+MODULES = os.path.join(ROOT, "modules")
+_SPEC = importlib.util.spec_from_file_location(
+    "health_check", os.path.join(MODULES, "telemetry", "tests", "health_acceptance.py"))
+HEALTH = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(HEALTH)
+SEVERITIES = {"critical", "warning", "none"}
+# The gateway's metrics the rules read, by their exact names: each seen in the store from the pinned
+# gateway (the telemetry module's acceptance check reads the same one).
+GATEWAY_METRICS = {"agentgateway_requests_total"}
+# Every job a rule may select: the gateway's scrape and the health jobs.
+JOBS = {"gateway", *HEALTH.JOBS}
+WORDS = {"and", "or", "unless", "bool", "offset", "by", "without", "on", "ignoring", "group_left",
+         "group_right", "inf", "nan"}
+
+
+def rules_files():
+    """{module: path} for every module with alerting rules."""
+    found = {}
+    for path in sorted(glob.glob(os.path.join(MODULES, "*", "base", "rules.json"))):
+        found[os.path.basename(os.path.dirname(os.path.dirname(path)))] = path
+    return found
+
+
+def rules():
+    for module, path in rules_files().items():
+        with open(path, encoding="utf-8") as f:
+            for group in json.load(f)["groups"]:
+                for rule in group["rules"]:
+                    yield module, group["name"], rule
+
+
+def names(expr):
+    """The metric names an expression selects: bare names and `__name__` matchers."""
+    selected = []
+    for m in re.finditer(r'__name__\s*(=~?)\s*"([^"]*)"', expr):
+        selected.append(("regex" if m.group(1) == "=~" else "name", m.group(2)))
+    text = re.sub(r'"(\\.|[^"\\])*"', '""', expr)          # strings
+    text = re.sub(r"\{[^}]*\}", "", text)                   # label matchers
+    text = re.sub(r"\[[^\]]*\]", "", text)                  # ranges
+    text = re.sub(r"\b(by|without|on|ignoring|group_left|group_right)\s*\([^)]*\)", "", text)
+    for m in re.finditer(r"(?<![\w.])([A-Za-z_:][\w:]*)\b(?!\s*\()", text):
+        word = m.group(1)
+        if word.lower() not in WORDS:
+            selected.append(("name", word))
+    return selected
+
+
+def allowed(name):
+    """A series the metrics store receives: a scrape's own (`up`, `scrape_*`), one of the gateway's
+    listed above, or a health job's family."""
+    if name in HEALTH.SCRAPE or name in GATEWAY_METRICS:
+        return True
+    return any(HEALTH.family(job).fullmatch(name) for job in HEALTH.JOBS)
+
+
+def render(module):
+    r = subprocess.run(["kubectl", "kustomize", os.path.join(MODULES, module, "profiles", "local")],
+                       capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise AssertionError(f"kubectl kustomize {module}: {r.stderr}")
+    return r.stdout.split("\n---\n")
+
+
+def one(docs, kind, name):
+    found = [d for d in docs if re.search(rf"^kind: {kind}$", d, re.M)
+             and re.search(rf"^  name: {re.escape(name)}(-[a-z0-9]{{10}})?$", d, re.M)]
+    assert len(found) == 1, (kind, name, len(found))
+    return found[0]
+
+
+class RulesTest(unittest.TestCase):
+    def test_there_are_rules_for_the_gateway_the_components_and_the_watchdog(self):
+        alerts = {r["alert"] for _, _, r in rules()}
+        for name in ("Watchdog", "GatewayMetricsMissing", "GatewayErrors", "ComponentMissing", "ComponentDown",
+                     "CollectorDroppingData", "LogStoreRetentionStalled", "TraceStoreRetentionStalled",
+                     "TraceStoreFlushFailing", "AlertManagerNotFound"):
+            self.assertIn(name, alerts)
+
+    def test_each_rule_has_a_unique_name_a_severity_a_summary_and_a_description(self):
+        seen = set()
+        for module, group, rule in rules():
+            with self.subTest(module=module, alert=rule.get("alert")):
+                self.assertEqual(set(rule) - {"for"}, {"alert", "expr", "labels", "annotations"})
+                self.assertNotIn(rule["alert"], seen)
+                seen.add(rule["alert"])
+                self.assertRegex(rule["alert"], r"^[A-Z][A-Za-z]+$")
+                self.assertEqual(set(rule["labels"]), {"severity"})
+                self.assertIn(rule["labels"]["severity"], SEVERITIES)
+                self.assertEqual(set(rule["annotations"]), {"summary", "description"})
+                for text in rule["annotations"].values():
+                    self.assertRegex(text, r"^[A-Z{].*[.]$")
+                if "for" in rule:
+                    self.assertRegex(rule["for"], r"^\d+[mh]$")
+
+    def test_each_rule_names_only_series_the_store_receives(self):
+        for module, group, rule in rules():
+            with self.subTest(alert=rule["alert"]):
+                for kind, name in names(rule["expr"]):
+                    if kind == "regex":
+                        self.fail(f"{rule['alert']}: a name regex ({name}) can match series nobody checked")
+                    self.assertTrue(allowed(name), f"{rule['alert']}: {name} is not a series the store receives")
+
+    def test_each_rule_selects_only_jobs_that_exist(self):
+        for module, group, rule in rules():
+            for op, value in re.findall(r'\bjob\s*(=~|=)\s*"([^"]*)"', rule["expr"]):
+                with self.subTest(alert=rule["alert"], job=value):
+                    self.assertTrue(set(value.split("|") if op == "=~" else [value]) <= JOBS)
+
+    def test_the_name_reader_finds_names_and_skips_the_rest(self):
+        self.assertEqual(names('sum by (receiver) (rate(otelcol_x_total{job="a", y=~"b|c"}[5m])) > 0 or up == 0'),
+                         [("name", "otelcol_x_total"), ("name", "up")])
+        self.assertEqual(names('max_over_time(a[3h]) and on (instance) count_over_time(up[3h]) >= 300'),
+                         [("name", "a"), ("name", "up")])
+        self.assertEqual(names('{__name__=~"x_.+"}'), [("regex", "x_.+")])
+        self.assertEqual(names("vector(1)"), [])
+        self.assertFalse(allowed("loki_distributor_lag_ms_total"))
+        self.assertFalse(allowed("agentgateway_requests_total{"))
+        self.assertFalse(allowed("agentgateway_request_total"))
+        self.assertTrue(allowed("scrape_samples_post_metric_relabeling"))
+        self.assertTrue(allowed("tempodb_retention_duration_seconds_count"))
+
+    def test_each_alert_fires_in_a_unit_test_of_its_module(self):
+        for module, path in rules_files().items():
+            test = os.path.join(MODULES, module, "tests", "rules-test.yml")
+            self.assertTrue(os.path.exists(test), f"{module}: no tests/rules-test.yml")
+            with open(test, encoding="utf-8") as f:
+                text = f.read()
+            self.assertIn("  - ../base/rules.json\n", text)
+            firing = {m.group(1) for m in re.finditer(
+                r"alertname: (\w+)\n\s+exp_alerts:\n\s+- exp_labels:", text)}
+            with open(path, encoding="utf-8") as f:
+                mine = {r["alert"] for g in json.load(f)["groups"] for r in g["rules"]}
+            self.assertEqual(mine - firing, set(), f"{module}: alerts without a firing test")
+
+
+class RenderTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.docs = {m: render(m) for m in ("alerts", "metrics", "telemetry")}
+
+    def test_each_modules_rules_reach_the_store_under_the_name_it_loads(self):
+        modules = list(rules_files())
+        self.assertLessEqual({"alerts", "telemetry"}, set(modules))
+        for module in modules:
+            with self.subTest(module=module):
+                docs = self.docs.get(module) or render(module)
+                doc = one(docs, "ConfigMap", f"rules-{module}")
+                self.assertRegex(doc, rf"\n  name: rules-{module}\n  namespace: metrics$")
+                # The whole file, as the store reads it.
+                body = re.search(rf"(?ms)^data:\n  {module}\.yml: \|\n(.*?)^kind: ", doc).group(1)
+                with open(rules_files()[module], encoding="utf-8") as f:
+                    self.assertEqual(json.loads(re.sub(r"(?m)^    ", "", body)), json.load(f))
+        sts = one(self.docs["metrics"], "StatefulSet", "prometheus")
+        projected = re.findall(r"- configMap:\n\s+name: (rules-[a-z-]+)\n\s+optional: true\n", sts)
+        self.assertEqual(projected, [f"rules-{m}" for m in modules])
+        self.assertRegex(sts, r"- mountPath: /etc/prometheus-rules\n\s+name: rules\n\s+readOnly: true\n")
+        self.assertIn("- --config.auto-reload\n", sts)
+
+    def test_the_store_loads_the_rules_and_finds_alertmanager_by_its_service(self):
+        config = one(self.docs["metrics"], "ConfigMap", "prometheus-config")
+        self.assertIn("    rule_files:\n      - /etc/prometheus-rules/*.yml\n", config)
+        self.assertRegex(config, r"- names: \[alertmanager\.alerts\.svc\]\n\s+type: A\n\s+port: 9093\n")
+        svc = one(self.docs["alerts"], "Service", "alertmanager")
+        self.assertIn("\n  namespace: alerts\n", svc)
+        self.assertRegex(svc, r"- name: http\n    port: 9093\n")
+
+    def test_only_the_metrics_store_reaches_alertmanager(self):
+        doc = one(self.docs["alerts"], "NetworkPolicy", "alertmanager")
+        self.assertEqual(doc[doc.index("spec:"):].rstrip(), """spec:
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: metrics
+      podSelector:
+        matchLabels:
+          app: prometheus
+    ports:
+    - port: 9093
+      protocol: TCP
+  podSelector:
+    matchLabels:
+      app: alertmanager
+  policyTypes:
+  - Ingress""")
+
+    def test_the_receivers_addresses_come_only_from_the_users_secret(self):
+        config = one(self.docs["alerts"], "ConfigMap", "alertmanager-config")
+        self.assertNotRegex(config, r"\burl:|https?://|api_url|_key|token|password")
+        self.assertEqual(re.findall(r"url_file: (\S+)", config),
+                         ["/etc/alertmanager/receiver/url", "/etc/alertmanager/receiver/watchdog-url",
+                          "/etc/alertmanager/receiver/url"])
+        self.assertIn("""- matchers: ['alertname="Watchdog"']\n          receiver: watchdog\n""", config)
+        # The acceptance check's alert goes to the user's address under a receiver of its own, and
+        # Alertmanager counts requests per receiver, so the check reads its own.
+        self.assertIn("""- matchers: ['alertname="AlertPathTest"']\n          receiver: acceptance\n""", config)
+        self.assertIn("- --enable-feature=receiver-name-in-metrics\n", one(self.docs["alerts"], "StatefulSet", "alertmanager"))
+        sts = one(self.docs["alerts"], "StatefulSet", "alertmanager")
+        self.assertRegex(sts, r"- name: receiver\n\s+secret:\n\s+items:\n\s+- key: url\n\s+path: url\n"
+                              r"\s+- key: watchdog-url\n\s+path: watchdog-url\n\s+secretName: alertmanager-receiver\n")
+        self.assertNotIn("optional", sts)
+        self.assertRegex(sts, r"- mountPath: /etc/alertmanager/receiver\n\s+name: receiver\n\s+readOnly: true\n")
+
+    def test_alertmanager_runs_locked_down_and_pinned(self):
+        sts = one(self.docs["alerts"], "StatefulSet", "alertmanager")
+        self.assertRegex(sts, r"image: quay\.io/prometheus/alertmanager:v[\d.]+@sha256:[0-9a-f]{64}\n")
+        for line in ("automountServiceAccountToken: false", "runAsNonRoot: true", "readOnlyRootFilesystem: true",
+                     "allowPrivilegeEscalation: false", "- --cluster.listen-address=\n"):
+            self.assertIn(line, sts)
+        self.assertRegex(sts, r"limits:\n\s+memory: 256Mi")
+
+
+if __name__ == "__main__":
+    unittest.main()

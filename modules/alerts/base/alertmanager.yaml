@@ -1,0 +1,120 @@
+# Alertmanager: it takes alerts from the metrics store only (the NetworkPolicy below), groups
+# them and sends them to the receiver in the Secret `alertmanager-receiver`, which the user creates
+# (keys `url` and `watchdog-url`; see the README). One replica; silences and the notification log
+# are kept on its volume across restarts.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: alerts
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: alertmanager
+  namespace: alerts
+  labels:
+    app: alertmanager
+spec:
+  serviceName: alertmanager
+  replicas: 1
+  selector:
+    matchLabels:
+      app: alertmanager
+  template:
+    metadata:
+      labels:
+        app: alertmanager
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: alertmanager
+          image: quay.io/prometheus/alertmanager:v0.35.1@sha256:03d4e362b9948eee910802ddac55f9175b320862a2de1fdef5206c3213875a09
+          args:
+            - --config.file=/etc/alertmanager/config/alertmanager.yml
+            - --storage.path=/alertmanager
+            - --data.retention=120h
+            # One replica: no peers to gossip with.
+            - --cluster.listen-address=
+            # Counts notifications per receiver, so the acceptance check sees its own.
+            - --enable-feature=receiver-name-in-metrics
+          ports:
+            - {name: http, containerPort: 9093}
+          readinessProbe:
+            httpGet: {path: /-/ready, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /-/healthy, port: http}
+            periodSeconds: 30
+            failureThreshold: 5
+          resources:
+            requests: {cpu: 10m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: config, mountPath: /etc/alertmanager/config, readOnly: true}
+            - {name: receiver, mountPath: /etc/alertmanager/receiver, readOnly: true}
+            - {name: data, mountPath: /alertmanager}
+      volumes:
+        - name: config
+          configMap:
+            name: alertmanager-config
+        # Not optional: without the receiver's addresses the pod does not start, and says why.
+        - name: receiver
+          secret:
+            secretName: alertmanager-receiver
+            items:
+              - {key: url, path: url}
+              - {key: watchdog-url, path: watchdog-url}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: alertmanager
+  namespace: alerts
+spec:
+  selector:
+    app: alertmanager
+  ports:
+    - {name: http, port: 9093, targetPort: http}
+---
+# Only the metrics store reaches Alertmanager. Its notifications leave the cluster, so egress is
+# not limited.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: alertmanager
+  namespace: alerts
+spec:
+  podSelector:
+    matchLabels:
+      app: alertmanager
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: metrics
+          podSelector:
+            matchLabels:
+              app: prometheus
+      ports:
+        - {protocol: TCP, port: 9093}
