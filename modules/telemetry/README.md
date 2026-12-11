@@ -89,14 +89,14 @@ It needs the gateway and the three stores. Settings written before the log store
     so calls from two companies can share one trace: the store is for operators only. Letting a
     company read its own traces needs isolation per company first; allowing a whole trace because
     one of its spans names the company would show other companies' spans.
-  - access log: the OTel field set, on the gateway's console and exported over gRPC to the
-    collector; each line gets `company` the same way. It removes `url.query`,
-    `mcp.resource.uri` (a resource URI may hold a query), and `error` and `mcp.error.message`
-    (an error may quote the request's resource or a backend's answer), so neither the console nor
-    the store has them; `reason` and the status stay, and traces keep the resource URI without
-    its query. The gateway honours one
-    access-log policy per Gateway (the first it finds), so no other module may set one; a test
-    checks that.
+- AgentgatewayPolicy `telemetry-access-log` on the gateway's listener `http`: the gateway
+  module's access log (the OTel field set with `company`, without `url.query`,
+  `mcp.resource.uri`, `error` and `mcp.error.message`), on the console and also exported over gRPC
+  to the collector, so neither the console nor the store has those fields; traces keep the
+  resource URI without its query. The gateway uses one access-log policy per request, and one on
+  a listener comes before the gateway module's on the whole Gateway, so this one replaces it
+  (decision 0012). Every listener of the gateway module's Gateway needs one here; a test checks
+  that, and that the fields match the gateway module's.
 - ReferenceGrant `gateway-telemetry`: lets the gateway's policy name the collector's Service, for
   controllers set to require a grant for references from policies to another namespace.
 
@@ -134,8 +134,9 @@ None.
 - every logs pipeline runs the memory limiter, then the same guard's log statements, and its
   exporter batches by bytes in batches that fit the log store's `local` burst; logs come in only over OTLP/gRPC and go only to the log store;
 - the access log uses the OTel field set, drops `url.query`, `mcp.resource.uri`, `error` and
-  `mcp.error.message` for the console and the export alike (in the file and in the rendered
-  policy), and is the only access-log policy in the repository;
+  `mcp.error.message` for the console and the export alike; rendered alone, the gateway module
+  has one access log on the whole Gateway, and this module one per listener of that Gateway with
+  the same fields and the export; no other module sets one;
 - the gateway adds only `company`, sends traces to the collector over gRPC, samples a tenth of new
   calls (every call on `local`), and follows the caller's choice;
 - the collector scrapes only the gateway's metrics port, and sends only to the metrics store;

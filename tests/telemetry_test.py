@@ -7,8 +7,9 @@ import json
 import os
 import re
 import subprocess
-import unittest
 import importlib.util
+import itertools
+import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TELEMETRY = os.path.join(ROOT, "modules", "telemetry")
@@ -349,7 +350,8 @@ class GatewayPolicyTest(unittest.TestCase):
 
     def test_the_access_log_drops_the_query_and_goes_to_the_collector(self):
         text = gateway_policy()
-        log = text[text.index("    accessLog:"):text.index("\n---")]
+        start = text.index("    accessLog:")
+        log = text[start:text.index("\n---", start)]
         self.assertIn("preset: Otel", log)
         # Removed from the shared fields, so neither the console nor the export keeps it; the export
         # sets no fields of its own that could bring it back.
@@ -361,21 +363,11 @@ class GatewayPolicyTest(unittest.TestCase):
         self.assertIn("protocol: GRPC", otlp)
         self.assertNotIn("filter", log)
 
-    def test_one_access_log_policy(self):
-        # The gateway honours the first access-log policy it finds on a Gateway and ignores the rest.
-        found = []
-        for root, _, files in os.walk(os.path.join(ROOT, "modules")):
-            for name in files:
-                if name.endswith((".yaml", ".yml", ".json")):
-                    with open(os.path.join(root, name), encoding="utf-8") as f:
-                        found += [os.path.relpath(os.path.join(root, name), ROOT)
-                                  for _ in re.findall(r"^\s*[\"']?accessLog[\"']?:", f.read(), re.M)]
-        self.assertEqual(found, [os.path.join("modules", "telemetry", "base", "gateway-telemetry.yaml")])
-
     def test_traces_go_to_the_collector_over_grpc_and_a_tenth_are_sampled(self):
         full = gateway_policy()
         # The tracing block alone: the access log's export names the same Service.
-        text = full[full.index("    tracing:"):full.index("    accessLog:")]
+        start = full.index("    tracing:")
+        text = full[start:full.index("\n---", start)]
         self.assertRegex(text, r"backendRef:\n\s+kind: Service\n\s+name: otel-collector\n\s+namespace: telemetry\n\s+port: 4317\n")
         self.assertIn("protocol: GRPC", text)
         self.assertIn('randomSampling: "0.1"', text)
@@ -489,12 +481,96 @@ class RenderTest(unittest.TestCase):
   policyTypes:
   - Ingress""")
 
-    def test_the_rendered_access_log_drops_the_query_and_stays_one(self):
-        doc = self.one("telemetry", "AgentgatewayPolicy", "telemetry")
-        self.assertEqual(len(re.findall(r"^    accessLog:$", doc, re.M)), 1)
-        self.assertRegex(doc, r"    accessLog:\n      attributes:\n(?:.*\n)*?        remove:\n"
-                              r"        - url.query\n        - mcp.resource.uri\n        - mcp.error.message\n        - error\n      otlp:\n")
-        self.assertRegex(doc, r"      preset: Otel\n")
+    @staticmethod
+    def block(doc, key, indent):
+        """The lines of a rendered key's block: the key and everything indented below it."""
+        lines = doc[re.search(rf"\n {{{indent}}}{key}:( |\n)", doc).start() + 1:].split("\n")
+        below = itertools.takewhile(lambda l: l.startswith(" " * (indent + 2)) or l.startswith(" " * indent + "- "), lines[1:])
+        return "\n".join([lines[0], *below])
+
+    def access_logs(self, docs):
+        """Each rendered policy with an access log: (namespace/name, its targets, its access log block)."""
+        out = []
+        for doc in docs:
+            # Only spec.frontend.accessLog, with any value: the gateway reads `accessLog: {}` as its
+            # default log.
+            if not re.search(r"^kind: AgentgatewayPolicy$", doc, re.M) or not re.search(r"^  frontend:", doc, re.M):
+                continue
+            frontend = self.block(doc, "frontend", 2)
+            if not re.search(r"^    accessLog:", frontend, re.M):
+                continue
+            meta = self.block(doc, "metadata", 0)
+            name = re.search(r"^  namespace: (\S+)$", meta, re.M).group(1) + "/" + re.search(r"^  name: (\S+)$", meta, re.M).group(1)
+            out.append((name, self.block(doc, "targetRefs", 2), self.block("\n" + frontend, "accessLog", 4)))
+        return out
+
+    def listeners(self):
+        """The names of the rendered Gateway's listeners, from its own list."""
+        listeners = self.block(self.one("gateway", "Gateway", "agentgateway-proxy"), "listeners", 2)
+        names = []
+        for item in re.split(r"\n  - ", "\n" + listeners.split("\n", 1)[1])[1:]:
+            first, *rest = item.split("\n")
+            keys = [first] + [line[4:] for line in rest if line.startswith("    ") and not line.startswith("     ")]
+            names += [key[len("name: "):] for key in keys if key.startswith("name: ")]
+        return names
+
+    def fields(self, block):
+        """An access log block without its export."""
+        lines, skip = [], False
+        for line in block.split("\n"):
+            if line.startswith("      ") and not line.startswith("       "):
+                skip = line == "      otlp:"
+            if not skip:
+                lines.append(line)
+        return "\n".join(lines)
+
+    def test_the_gateway_alone_logs_without_the_query(self):
+        # Without the telemetry module, its one access log covers the whole Gateway, on the console.
+        (name, refs, block), = self.access_logs(self.docs["gateway"])
+        self.assertEqual(name, "agentgateway-system/access-log")
+        self.assertEqual(refs, "  targetRefs:\n  - group: gateway.networking.k8s.io\n    kind: Gateway\n"
+                               "    name: agentgateway-proxy")
+        self.assertEqual(block, "    accessLog:\n      attributes:\n        add:\n"
+                                '        - expression: coalesce(jwt.company, "unknown")\n          name: company\n'
+                                "        remove:\n        - url.query\n        - mcp.resource.uri\n"
+                                "        - mcp.error.message\n        - error\n      preset: Otel")
+
+    def test_with_telemetry_each_listener_logs_the_same_fields_and_exports_them(self):
+        # The telemetry module's replaces the gateway module's on a listener, never on the whole
+        # Gateway, where two would compete; every listener has one, so no request skips the export.
+        (_, _, gateway), = self.access_logs(self.docs["gateway"])
+        self.assertIn("\n  namespace: agentgateway-system\n", self.one("gateway", "Gateway", "agentgateway-proxy"))
+        listeners = self.listeners()
+        self.assertEqual(listeners, ["http"])
+        found = self.access_logs(self.docs["telemetry"])
+        sections = []
+        for name, refs, block in found:
+            with self.subTest(name=name):
+                self.assertTrue(name.startswith("agentgateway-system/"), name)  # the Gateway's namespace
+                section = re.fullmatch(re.escape("  targetRefs:\n  - group: gateway.networking.k8s.io\n    kind: Gateway\n"
+                                                 "    name: agentgateway-proxy\n    sectionName: ") + r"(\S+)", refs)
+                self.assertTrue(section, refs)
+                sections.append(section.group(1))
+                self.assertEqual(self.fields(block), gateway)
+                # Exactly the export: fields of its own (attributes, filter) would replace the console's.
+                otlp = self.block("\n" + block, "otlp", 6)
+                self.assertEqual(otlp, "      otlp:\n        backendRef:\n          kind: Service\n          name: otel-collector\n"
+                                       "          namespace: telemetry\n          port: 4317\n        protocol: GRPC")
+        self.assertEqual(sorted(sections), sorted(listeners))  # one per listener, none twice
+
+    def test_no_other_module_renders_an_access_log(self):
+        # Any other access log, from a file or a patch, would compete with these two. Each profile
+        # of the gateway module has its one, each of the telemetry module its own, others none.
+        expected = {"gateway": ["agentgateway-system/access-log"],
+                    "telemetry": ["agentgateway-system/telemetry-access-log"]}
+        for module in sorted(os.listdir(os.path.join(ROOT, "modules"))):
+            for profile in sorted(os.listdir(os.path.join(ROOT, "modules", module, "profiles"))):
+                with self.subTest(module=module, profile=profile):
+                    r = subprocess.run(["kubectl", "kustomize", os.path.join(ROOT, "modules", module, "profiles", profile)],
+                                       capture_output=True, text=True, timeout=120)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    found = [name for name, _, _ in self.access_logs(r.stdout.split("\n---\n"))]
+                    self.assertEqual(found, expected.get(module, []))
 
     def local_limit(self):
         sts = self.one("logs", "StatefulSet", "loki")
