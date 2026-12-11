@@ -184,7 +184,7 @@ spec:
   podSelector:
     matchLabels:
       app: keycloak
-  policyTypes: [Ingress]
+  policyTypes: [Ingress, Egress]
   ingress:
     - from:
         - namespaceSelector:
@@ -226,3 +226,47 @@ spec:
               app: otel-collector
       ports:
         - {port: 9000}
+  # What it reaches; anything else is refused.
+  egress:
+    # The cluster's DNS, for the names it connects to.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    # Its peers: the other replicas' sign-in port (a company that is a realm of this Keycloak is read
+    # on the Service) and the cluster's transport.
+    - to:
+        - podSelector:
+            matchLabels:
+              app: keycloak
+      ports:
+        - {protocol: TCP, port: 8080}
+        - {protocol: TCP, port: 7800}
+        - {protocol: TCP, port: 57800}
+    # Its database's instances, not the operator's job pods.
+    - to:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: keycloak-db
+              cnpg.io/podRole: instance
+      ports:
+        - {protocol: TCP, port: 5432}
+    # Each company's OpenID Connect provider, outside the cluster: TCP 443 to any address outside
+    # the private, shared, loopback and link-local ranges, where a cluster's nodes, pods and
+    # Services and a cloud's metadata endpoint usually are; this filters addresses and a port, not
+    # names or protocols (decision 0019).
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16]
+        - ipBlock:
+            cidr: "::/0"
+            except: ["::1/128", "fc00::/8", "fd00::/9", "fd80::/9", "fe80::/10"]
+      ports:
+        - {protocol: TCP, port: 443}

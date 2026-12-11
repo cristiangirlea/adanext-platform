@@ -96,8 +96,8 @@ spec:
   ports:
     - {name: http, port: 9093, targetPort: http}
 ---
-# Only the metrics store reaches Alertmanager. Its notifications leave the cluster, so egress is
-# not limited.
+# Only the metrics store reaches Alertmanager. It reaches only DNS and, for its receivers outside
+# the cluster, TCP 443 on addresses outside the private and special ranges.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -107,7 +107,7 @@ spec:
   podSelector:
     matchLabels:
       app: alertmanager
-  policyTypes: [Ingress]
+  policyTypes: [Ingress, Egress]
   ingress:
     - from:
         - namespaceSelector:
@@ -118,3 +118,29 @@ spec:
               app: prometheus
       ports:
         - {protocol: TCP, port: 9093}
+  # What it reaches; anything else is refused.
+  egress:
+    # The cluster's DNS, for the names it connects to.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    # The receivers in the Secret alertmanager-receiver, outside the cluster: TCP 443 to any address
+    # outside the private, shared, loopback and link-local ranges, where a cluster's nodes, pods and
+    # Services and a cloud's metadata endpoint usually are; this filters addresses and a port, not
+    # names or protocols (decision 0019).
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16]
+        - ipBlock:
+            cidr: "::/0"
+            except: ["::1/128", "fc00::/8", "fd00::/9", "fd80::/9", "fe80::/10"]
+      ports:
+        - {protocol: TCP, port: 443}
