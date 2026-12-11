@@ -122,6 +122,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one that fell too far behind to stream again: it fences the replica, waits until its PostgreSQL
   has stopped, deletes its volume claim and pod only if it is neither the current nor the target
   primary, and lifts only the fence it set.
+- Service-level objectives for the gateway, over 14 days and all companies' requests:
+  availability (requests not answered with a server error) and latency (requests other than GET
+  answered within a threshold). Each has three burn-rate alerts: critical when 2% of the error
+  budget goes in an hour or 5% in six hours, a warning when the budget would not last the window.
+  The health dashboard shows both objectives and the budget left. Decision record 0015.
 
 ### Changed
 
@@ -155,6 +160,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   port (9000) and each database instance's metrics port (9187), and to nothing else.
 - The `telemetry` collector's health guard keeps label keys per job: each job's series carry only
   the keys listed for that job, not the union of every job's.
+- The settings gain a required `[slo]` table: the `availability` and `latency` targets and the
+  `latency_seconds` threshold, one of the gateway's histogram bounds. A settings file without it
+  is refused; copy the table from `config/platform.example.toml`, then apply the values before the
+  install objects.
 
 ### Fixed
 
