@@ -33,8 +33,9 @@ The OAuth 2.1 and OpenID Connect server every token comes from: Keycloak with th
   module), which cert-manager renews.
 - On the `local` profile, a stand-in company to sign in through (below).
 - NetworkPolicies: only Traefik (`kube-system`), the gateway controller, which fetches the
-  signing keys (`agentgateway-system`), and Keycloak itself (for a company whose provider is one of
-  its own realms) reach Keycloak's HTTP port; only the other Keycloak pods
+  signing keys (`agentgateway-system`), the dashboards module's Grafana, which exchanges its
+  sign-in codes and reads keys and user info (`dashboards`), and Keycloak itself (for a company
+  whose provider is one of its own realms) reach Keycloak's HTTP port; only the other Keycloak pods
   reach its cache ports (7800, 57800); only Keycloak, the other database instance and the operator
   (`cnpg-system`) reach PostgreSQL.
 

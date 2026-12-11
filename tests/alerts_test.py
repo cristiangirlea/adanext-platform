@@ -17,9 +17,10 @@ _SPEC = importlib.util.spec_from_file_location(
 HEALTH = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(HEALTH)
 SEVERITIES = {"critical", "warning", "none"}
-# The gateway's metrics the rules read, by their exact names: each seen in the store from the pinned
-# gateway (the telemetry module's acceptance check reads the same one).
-GATEWAY_METRICS = {"agentgateway_requests_total"}
+# The gateway's metrics the rules and dashboards read, by their exact names: each in the pinned
+# gateway's metrics schema and labelled by company (the telemetry module's acceptance check reads the
+# first, its tests' fixtures carry both).
+GATEWAY_METRICS = {"agentgateway_requests_total", "agentgateway_request_duration_seconds_bucket"}
 # Every job a rule may select: the gateway's scrape and the health jobs.
 JOBS = {"gateway", *HEALTH.JOBS}
 WORDS = {"and", "or", "unless", "bool", "offset", "by", "without", "on", "ignoring", "group_left",
@@ -43,11 +44,19 @@ def rules():
 
 
 def names(expr):
-    """The metric names an expression selects: bare names and `__name__` matchers."""
+    """The metric names an expression selects: bare names and `__name__` matchers. Anything that
+    could select other series is a "regex": a `__name__` matcher other than `=`, or a selector with
+    no metric name, which selects by its labels alone."""
     selected = []
-    for m in re.finditer(r'__name__\s*(=~?)\s*"([^"]*)"', expr):
-        selected.append(("regex" if m.group(1) == "=~" else "name", m.group(2)))
+    for m in re.finditer(r'__name__\s*(=~|!~|!=|=)\s*"([^"]*)"', expr):
+        selected.append(("name" if m.group(1) == "=" else "regex", m.group(2)))
     text = re.sub(r'"(\\.|[^"\\])*"', '""', expr)          # strings
+    for m in re.finditer(r"\{[^}]*\}", text):
+        # Named when a metric name, not an operator such as `or`, stands right before it.
+        before = re.search(r"(?<![\w.])([A-Za-z_:][\w:]*)\s*$", text[:m.start()])
+        named = before and before.group(1).lower() not in WORDS
+        if not named and "__name__" not in m.group(0):
+            selected.append(("regex", m.group(0)))
     text = re.sub(r"\{[^}]*\}", "", text)                   # label matchers
     text = re.sub(r"\[[^\]]*\]", "", text)                  # ranges
     text = re.sub(r"\b(by|without|on|ignoring|group_left|group_right)\s*\([^)]*\)", "", text)
@@ -125,6 +134,14 @@ class RulesTest(unittest.TestCase):
         self.assertEqual(names('max_over_time(a[3h]) and on (instance) count_over_time(up[3h]) >= 300'),
                          [("name", "a"), ("name", "up")])
         self.assertEqual(names('{__name__=~"x_.+"}'), [("regex", "x_.+")])
+        self.assertEqual(names('{__name__="up"}'), [("name", "up")])
+        # Beside an allowed name, a negative name matcher or a nameless selector still selects others.
+        self.assertIn(("regex", "^up$"), names('up + {__name__!~"^up$", job=~".+"}'))
+        self.assertIn(("regex", "up"), names('up + {__name__!="up"}'))
+        self.assertIn(("regex", '{job=~""}'), names('up + {job=~".+"}'))
+        self.assertIn(("regex", '{job=~""}'), names('up or {job=~".+"}'))
+        self.assertIn(("regex", '{job=""}'), names('up unless{job="a"}'))
+        self.assertEqual(names('up {job="a"}'), [("name", "up")])
         self.assertEqual(names("vector(1)"), [])
         self.assertFalse(allowed("loki_distributor_lag_ms_total"))
         self.assertFalse(allowed("agentgateway_requests_total{"))

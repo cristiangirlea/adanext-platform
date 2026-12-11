@@ -1,0 +1,134 @@
+# Grafana for the platform's operators (docs/decisions/0014). Users sign in only through the
+# identity module's `mcp` realm, as the client `grafana`, which the administrator's tool creates
+# (admin/client.py). Its secret, Grafana's own encryption key and its local administrator's password
+# come from the Secret `grafana`, which the user creates (README.md). Data sources and dashboards come from files. One replica;
+# users, preferences and sessions are kept on its volume.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: grafana
+  namespace: dashboards
+  labels:
+    app: grafana
+spec:
+  serviceName: grafana
+  replicas: 1
+  selector:
+    matchLabels:
+      app: grafana
+  template:
+    metadata:
+      labels:
+        app: grafana
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 472
+        runAsGroup: 472
+        fsGroup: 472
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: grafana
+          image: grafana/grafana:13.4.0@sha256:0dcf4655bb133fe9f477dadc16c89b28d3da234b4598221ea693c391ac0d68b2
+          env:
+            - name: GF_PATHS_CONFIG
+              value: /etc/grafana/config/grafana.ini
+            - name: GF_PATHS_PROVISIONING
+              value: /etc/grafana/provisioning
+          ports:
+            - {name: http, containerPort: 3000}
+          readinessProbe:
+            httpGet: {path: /api/health, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /api/health, port: http}
+            periodSeconds: 30
+            failureThreshold: 5
+          resources:
+            requests: {cpu: 20m, memory: 128Mi}
+            limits: {memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: config, mountPath: /etc/grafana/config, readOnly: true}
+            - {name: provisioning, mountPath: /etc/grafana/provisioning, readOnly: true}
+            - {name: dashboards, mountPath: /etc/grafana/dashboards/platform, readOnly: true}
+            # Read by grafana.ini as files, never put in the environment.
+            - {name: secrets, mountPath: /etc/grafana/secrets, readOnly: true}
+            - {name: data, mountPath: /var/lib/grafana}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: config
+          configMap:
+            name: grafana-config
+            items:
+              - {key: grafana.ini, path: grafana.ini}
+        - name: provisioning
+          configMap:
+            name: grafana-config
+            items:
+              - {key: datasources.yaml, path: datasources/platform.yaml}
+              - {key: dashboards.yaml, path: dashboards/platform.yaml}
+        # One volume and folder per module that ships dashboards (docs/decisions/0014), so two
+        # modules' files never meet; a later module adds its ConfigMap `dashboards-<module>`, optional,
+        # mounted at /etc/grafana/dashboards/<module>.
+        - name: dashboards
+          configMap:
+            name: dashboards-platform
+        # Not optional: without these the pod does not start, and says why.
+        - name: secrets
+          secret:
+            secretName: grafana
+            items:
+              - {key: client-secret, path: client-secret}
+              - {key: secret-key, path: secret-key}
+              - {key: admin-password, path: admin-password}
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grafana
+  namespace: dashboards
+spec:
+  selector:
+    app: grafana
+  ports:
+    - {name: http, port: 3000, targetPort: http}
+---
+# Only the ingress controller reaches Grafana; the kubelet's probes are not subject to policies.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: grafana
+  namespace: dashboards
+spec:
+  podSelector:
+    matchLabels:
+      app: grafana
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+      ports:
+        - {port: 3000}

@@ -116,3 +116,8 @@ Secrets never go in the configuration. A module that needs one reads a Secret th
   volume, and tests each alert in `tests/rules-test.yml` (`make rules`). Rules name only series the
   store receives, and each has a `severity`, a summary and a description
   ([decision 0013](decisions/0013-alerting-rules-in-the-metrics-store.md)).
+- **Dashboards:** a module that needs `dashboards` ships its dashboards as JSON files in a
+  ConfigMap `dashboards-<module>` in namespace `dashboards`, which Grafana mounts as an optional
+  volume in a folder of its own, `/etc/grafana/dashboards/<module>`. Queries name only series the metrics store receives,
+  like alerting rules, and never write `${` (Flux would read it as a value)
+  ([decision 0014](decisions/0014-dashboards-signed-in-through-the-identity-module.md)).

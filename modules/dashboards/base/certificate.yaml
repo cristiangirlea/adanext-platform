@@ -1,0 +1,19 @@
+# The TLS certificate for grafana.${PLATFORM_DOMAIN}, from the platform issuer (the certificates
+# module); cert-manager renews it before it expires.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: grafana-tls
+  namespace: dashboards
+spec:
+  secretName: grafana-tls
+  dnsNames:
+    - grafana.${PLATFORM_DOMAIN}
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    name: platform
+    kind: ClusterIssuer
+    group: cert-manager.io

@@ -1,0 +1,24 @@
+# k3d's bundled Traefik terminates TLS with the certificate grafana-tls (base/certificate.yaml) and
+# hands plain HTTP to Grafana.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: grafana
+  namespace: dashboards
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts:
+        - grafana.${PLATFORM_DOMAIN}
+      secretName: grafana-tls
+  rules:
+    - host: grafana.${PLATFORM_DOMAIN}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: grafana
+                port:
+                  number: 3000

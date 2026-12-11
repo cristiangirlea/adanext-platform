@@ -1,5 +1,5 @@
-# The trace store. Only the telemetry collector may send to it; queries reach it through a
-# port-forward until a dashboard module comes.
+# The trace store. Only the telemetry collector may send to it; the dashboards module's Grafana
+# queries it.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -112,9 +112,9 @@ spec:
     - {name: metrics, port: 3101, targetPort: metrics}
     - {name: volume-metrics, port: 9100, targetPort: volume-metrics}
 ---
-# Only the telemetry collector reaches the store: its OTLP port to send spans, and the internal
-# listener and the volume's metrics to read the store's health, never the query API. The kubelet's probes are not pod
-# traffic.
+# The telemetry collector reaches the store's OTLP port to send spans, and the internal listener
+# and the volume's metrics to read the store's health, never the query API. The dashboards module's
+# Grafana reaches the query API only. The kubelet's probes are not pod traffic.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -137,3 +137,13 @@ spec:
         - {protocol: TCP, port: 4317}
         - {protocol: TCP, port: 3101}
         - {protocol: TCP, port: 9100}
+    # The dashboards module's Grafana, which queries the store on its query port only.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: dashboards
+          podSelector:
+            matchLabels:
+              app: grafana
+      ports:
+        - {protocol: TCP, port: 3200}

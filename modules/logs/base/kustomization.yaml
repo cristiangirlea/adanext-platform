@@ -7,3 +7,7 @@ configMapGenerator:
     namespace: logs
     files:
       - loki.yaml=loki-config.yaml
+  - name: loki-query
+    namespace: logs
+    files:
+      - nginx.conf=loki-query.conf

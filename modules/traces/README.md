@@ -38,8 +38,9 @@ them. Dashboards read from it in a later layer.
   store's own metrics, readiness and profiles, and the volume's metrics (9100), inside the cluster
   only.
 - NetworkPolicy `tempo`: only the telemetry collector reaches it: on 4317 to send spans, and on
-  3101 and 9100 to read the store's own metrics and its volume's for its health jobs. No pod reaches the query API, which
-  people reach through `kubectl port-forward` until a dashboard module comes.
+  3101 and 9100 to read the store's own metrics and its volume's for its health jobs. Only the
+  dashboards module's Grafana reaches the query API (3200); without it, people reach it through
+  `kubectl port-forward`.
 
 Traces from all companies share one store, for operators only; each call's span carries `company`.
 Letting a company read its own traces needs isolation per company first (see the telemetry module's

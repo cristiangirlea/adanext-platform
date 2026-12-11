@@ -1,0 +1,14 @@
+# Every module's dashboards, from the folder of each one's ConfigMap under this path. The files are
+# the only source: a change made in the browser is not saved, and a dashboard whose file is removed
+# is removed. A dashboard changes through a reviewed commit.
+apiVersion: 1
+providers:
+  - name: platform
+    orgId: 1
+    folder: Platform
+    type: file
+    disableDeletion: false
+    allowUiUpdates: false
+    updateIntervalSeconds: 60
+    options:
+      path: /etc/grafana/dashboards

@@ -1,5 +1,5 @@
-# The log store. Only the telemetry collector may send to it; queries reach it through a
-# port-forward until a dashboard module comes.
+# The log store. Only the telemetry collector may send to it; the dashboards module's Grafana
+# queries it on the query port (3102), which serves Loki's read API only (loki-query.conf).
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -61,10 +61,37 @@ spec:
           volumeMounts:
             - {name: config, mountPath: /conf, readOnly: true}
             - {name: data, mountPath: /loki}
+        # The query port: Loki's read API, GET only; nothing a reader sends there changes the store.
+        - name: query
+          image: nginxinc/nginx-unprivileged:1.30.6-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+          command: [nginx, -c, /etc/nginx/query/nginx.conf]
+          ports:
+            - {name: query, containerPort: 3102}
+          readinessProbe:
+            tcpSocket: {port: query}
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 5m, memory: 16Mi}
+            limits: {memory: 64Mi}
+          securityContext:
+            runAsUser: 101
+            runAsGroup: 101
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: query-config, mountPath: /etc/nginx/query, readOnly: true}
+            - {name: query-tmp, mountPath: /tmp}
       volumes:
         - name: config
           configMap:
             name: loki-config
+        - name: query-config
+          configMap:
+            name: loki-query
+        - name: query-tmp
+          emptyDir: {sizeLimit: 16Mi}
   volumeClaimTemplates:
     - metadata:
         name: data
@@ -84,9 +111,10 @@ spec:
     app: loki
   ports:
     - {name: http, port: 3100, targetPort: http}
+    - {name: query, port: 3102, targetPort: query}
 ---
-# Only the telemetry collector reaches the store. Writes and queries share one port; the kubelet's
-# probes are not pod traffic.
+# Only the telemetry collector (on Loki's own port) and the dashboards module's Grafana (on the
+# query port) reach the store; the kubelet's probes are not pod traffic.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -107,3 +135,13 @@ spec:
               app: otel-collector
       ports:
         - {protocol: TCP, port: 3100}
+    # The dashboards module's Grafana, which only reads.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: dashboards
+          podSelector:
+            matchLabels:
+              app: grafana
+      ports:
+        - {protocol: TCP, port: 3102}

@@ -564,10 +564,10 @@ class RenderTest(unittest.TestCase):
         self.assertRegex(doc, r"from:\n\s+- group: agentgateway.dev\n\s+kind: AgentgatewayPolicy\n\s+namespace: agentgateway-system")
         self.assertRegex(doc, r"to:\n\s+- group: \"\"\n\s+kind: Service\n\s+name: otel-collector\n?$")
 
-    def test_only_the_collector_reaches_the_trace_store_on_its_otlp_and_metrics_ports(self):
+    def test_only_the_collector_and_grafana_reach_the_trace_store_each_on_its_ports(self):
         # The whole spec, so no added rule (an empty one admits everyone) or extra port gets through:
-        # spans in on 4317, on 3101 the store's own metrics and on 9100 its volume's out, never the
-        # query API (3200).
+        # the collector sends spans in on 4317 and reads on 3101 the store's own metrics and on 9100
+        # its volume's, never the query API (3200), which only the dashboards module's Grafana reads.
         doc = self.one("traces", "NetworkPolicy", "tempo")
         self.assertEqual(doc[doc.index("spec:"):].rstrip(), """spec:
   ingress:
@@ -585,14 +585,25 @@ class RenderTest(unittest.TestCase):
       protocol: TCP
     - port: 9100
       protocol: TCP
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: dashboards
+      podSelector:
+        matchLabels:
+          app: grafana
+    ports:
+    - port: 3200
+      protocol: TCP
   podSelector:
     matchLabels:
       app: tempo
   policyTypes:
   - Ingress""")
 
-    def test_only_the_collector_reaches_the_log_store(self):
-        # The whole spec, so no added rule (an empty one admits everyone) or extra port gets through.
+    def test_only_the_collector_and_grafana_reach_the_log_store(self):
+        # The whole spec, so no added rule (an empty one admits everyone) or extra port gets through:
+        # the collector on Loki's own port, Grafana on the read-only query port.
         doc = self.one("logs", "NetworkPolicy", "loki")
         self.assertEqual(doc[doc.index("spec:"):].rstrip(), """spec:
   ingress:
@@ -605,6 +616,16 @@ class RenderTest(unittest.TestCase):
           app: otel-collector
     ports:
     - port: 3100
+      protocol: TCP
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: dashboards
+      podSelector:
+        matchLabels:
+          app: grafana
+    ports:
+    - port: 3102
       protocol: TCP
   podSelector:
     matchLabels:
@@ -838,11 +859,34 @@ class RenderTest(unittest.TestCase):
         self.assertRegex(metrics_rule, r"kubernetes.io/metadata.name: telemetry\n\s+podSelector:\n\s+matchLabels:\n\s+app: otel-collector")
         self.assertEqual(re.findall(r"port: (\d+)", metrics_rule), ["15020"])
 
-    def test_only_the_collector_reaches_the_store(self):
+    def test_only_the_collector_and_grafana_reach_the_store(self):
+        # The whole spec, so no added rule (an empty one admits everyone) or extra port gets through.
         doc = self.one("metrics", "NetworkPolicy", "prometheus")
-        self.assertEqual(doc.count("podSelector:"), 2)  # the store, and its one caller
-        self.assertRegex(doc, r"kubernetes.io/metadata.name: telemetry\n\s+podSelector:\n\s+matchLabels:\n\s+app: otel-collector")
-        self.assertNotIn("ipBlock", doc)
+        self.assertEqual(doc[doc.index("spec:"):].rstrip(), """spec:
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: telemetry
+      podSelector:
+        matchLabels:
+          app: otel-collector
+    ports:
+    - port: 9090
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: dashboards
+      podSelector:
+        matchLabels:
+          app: grafana
+    ports:
+    - port: 9090
+  podSelector:
+    matchLabels:
+      app: prometheus
+  policyTypes:
+  - Ingress""")
 
     def test_nothing_is_exposed_outside_the_cluster(self):
         for module in ("telemetry", "metrics", "traces", "logs"):

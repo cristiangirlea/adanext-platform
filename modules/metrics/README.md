@@ -24,7 +24,8 @@ alerting rules and sends the alerts to the [alerts](../alerts/) module's Alertma
   - It sends alerts to Alertmanager at `alertmanager.alerts.svc:9093`, found by name: no role
     needed, and no target while the alerts module is not installed.
 - Service `prometheus` (port 9090), inside the cluster only.
-- NetworkPolicy `prometheus`: only the telemetry collector reaches it.
+- NetworkPolicy `prometheus`: only the telemetry collector and the dashboards module's Grafana
+  reach it.
 
 Another store that accepts OTLP can take its place later: the collector reaches it by the Service
 name `prometheus.metrics.svc`.

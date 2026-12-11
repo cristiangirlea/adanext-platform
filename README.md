@@ -38,6 +38,7 @@ behind it are in [docs/decisions/](docs/decisions/).
 | [traces](modules/traces/) | The trace store; keeps traces for three days. |
 | [logs](modules/logs/) | The log store; keeps the gateway's access logs for seven days. |
 | [alerts](modules/alerts/) | Sends the platform's alerts to a receiver you choose, with a Watchdog alert that an outside service watches. |
+| [dashboards](modules/dashboards/) | Grafana for the platform's operators, signed in through the identity module: the gateway's use and the platform's health. |
 
 ## Try it
 

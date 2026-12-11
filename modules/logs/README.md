@@ -26,9 +26,17 @@ secrets from them. Dashboards read from it in a later layer.
   - It runs as a non-root user with a read-only root filesystem and no capabilities, with requests
     and a memory limit, and without a service account token. Everything it writes is under
     `/loki`, the volume.
-- Service `loki` (3100): OTLP writes and the query API, inside the cluster only.
-- NetworkPolicy `loki`: only the telemetry collector reaches it. The query API is reached through
-  `kubectl port-forward` until a dashboard module comes.
+- Service `loki`, inside the cluster only:
+  - 3100, Loki's own port: OTLP writes, the query API, and the routes that run the store (flush,
+    stop, its configuration).
+  - 3102, the query port: a small proxy in the pod (`base/loki-query.conf`, nginx, non-root,
+    read-only) that passes only Loki's read API, GET (and HEAD) only, and refuses everything else,
+    including paths with escapes or dot segments. Readers use this one, so nothing they send
+    changes the store. Live tailing is not passed: Grafana's Explore shows logs, but not as they
+    arrive.
+- NetworkPolicy `loki`: the telemetry collector reaches 3100; the dashboards module's Grafana
+  reaches 3102 only. Without the dashboards module, the query API is reached through
+  `kubectl port-forward`.
 
 Each line keeps the gateway's attributes as structured metadata, with `.` written as `_`
 (`url.path` is `url_path`); `service_name` is the stream label. `company` is structured metadata, so
