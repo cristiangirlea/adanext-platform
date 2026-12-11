@@ -31,7 +31,8 @@ behind it are in [docs/decisions/](docs/decisions/).
 | [postgres-operator](modules/postgres-operator/) | The PostgreSQL operator that runs the platform's databases. |
 | [identity](modules/identity/) | The OAuth 2.1 and OpenID Connect server every token comes from. |
 | [gateway-controller](modules/gateway-controller/) | The gateway's controller and its resource definitions. |
-| [gateway](modules/gateway/) | The one MCP endpoint; refuses any call without a valid token. |
+| [ratelimit](modules/ratelimit/) | The shared rate-limit count, so each user's and each company's limits hold across the gateway's replicas. |
+| [gateway](modules/gateway/) | The one MCP endpoint; refuses any call without a valid token, and limits each user and company. |
 | [mcp-test](modules/mcp-test/) | A test MCP server behind the gateway, for the acceptance check. |
 | [metrics](modules/metrics/) | The metrics store; keeps metrics for a bounded time and size. |
 | [telemetry](modules/telemetry/) | The collector every signal passes through; labels metrics, traces and logs by company, keeps users out of metrics and secrets out of traces and logs. |

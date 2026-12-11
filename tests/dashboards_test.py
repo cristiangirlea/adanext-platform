@@ -276,6 +276,17 @@ def panels(dash):
 
 
 class DashboardsTest(Render):
+    def test_the_up_panel_shows_every_job_the_collector_scrapes(self):
+        health = dict(dashboards())["health.json"]
+        (up,) = [p for p in panels(health) if p.get("title") == "Up"]
+        match = re.fullmatch(r'up\{job=~"([a-z|-]+)"\}', up["targets"][0]["expr"])
+        self.assertIsNotNone(match, up["targets"][0]["expr"])
+        with open(os.path.join(MODULES, "telemetry", "base", "collector.json"), encoding="utf-8") as f:
+            c = json.load(f)
+        jobs = [j["job_name"] for r in c["receivers"].values() for j in r.get("config", {}).get("scrape_configs", [])]
+        self.assertGreaterEqual(len(jobs), 9)
+        self.assertEqual(sorted(match.group(1).split("|")), sorted(jobs))
+
     def test_every_file_is_provisioned_and_every_provisioned_file_exists(self):
         cm = rendered.find(self.docs, "ConfigMap", "dashboards-platform", "dashboards")
         files = sorted(os.path.basename(p) for p in glob.glob(os.path.join(DASHBOARDS, "*.json")))

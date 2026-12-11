@@ -8,7 +8,9 @@ Run it against an installed platform with the identity, gateway and mcp-test mod
 
 The domain comes from --domain, else PLATFORM_DOMAIN, else cluster.domain in
 config/platform.local.toml; the limits from --user-requests, --user-burst and --message-bytes, else
-[limits] there. MCP_URL and AUTH_URL override the hosts it derives from it (mcp.DOMAIN,
+[limits] there. It also asks the ratelimit module's service whether the gateway charged the shared
+count: forward its HTTP port first (kubectl -n ratelimit port-forward deployment/ratelimit 8080:8080);
+--ratelimit-url or RATELIMIT_URL changes the address (default http://127.0.0.1:8080). MCP_URL and AUTH_URL override the hosts it derives from it (mcp.DOMAIN,
 auth.DOMAIN); CA_FILE adds a CA bundle for a local certificate authority. Standard library only;
 it changes nothing in the identity provider or the cluster. Exit 0 when every check passes.
 """
@@ -46,6 +48,10 @@ def domain_from(args):
         sys.exit(f"no domain: pass --domain, set PLATFORM_DOMAIN, or set cluster.domain in {path} ({e})")
 
 
+# The longest wait a refusal may ask for: the shared count's window is one minute.
+MAX_RETRY = 60
+# How long the limits check sends calls before it gives up waiting for a refusal: two windows.
+LIMIT_SECONDS = 130
 LIMIT_FLAGS = {"user_requests_per_second": "--user-requests", "user_burst": "--user-burst",
                "message_bytes": "--message-bytes"}
 
@@ -290,10 +296,22 @@ def refuse(g, expiry_wait):
             f"but it was {'not served before the wait' if not served_before else 'not expired yet'}")
 
 
-def limits(g, lim, rounds=None):
+def refusal(status, reply):
+    """The rate-limit refusal a call got, as (retry seconds, limit), or None if it is not one: HTTP
+    200 with JSON-RPC error -32003 and a whole retryAfterSeconds of 0 or more."""
+    error = reply.get("error") if isinstance(reply, dict) else None
+    data = error.get("data") if isinstance(error, dict) else None
+    retry = data.get("retryAfterSeconds") if isinstance(data, dict) else None
+    if status != 200 or type(retry) is not int or retry < 0 or error.get("code") != -32003:
+        return None
+    return retry, data.get("limit")
+
+
+def limits(g, lim, rounds=None, seconds=LIMIT_SECONDS):
     """A body larger than message_bytes is refused with 413. One user's calls past the limit and its
     burst are refused with a JSON-RPC error that says when to retry, and the user is served again
-    once the bucket refills. Each refusal is followed by a call that must be served."""
+    once that time has passed. Each refusal is followed by a call that must be served. Returns the
+    last token, which that served call used."""
     good = g.token("mcp-smoke")
     try:
         status = g.rpc(good, "tools/list", {"pad": "x" * (lim["message_bytes"] + 1)}, msg_id=9)[0]
@@ -302,28 +320,92 @@ def limits(g, lim, rounds=None):
     control = answered(*g.rpc(good, "initialize", INIT)[::2])
     g.check("request larger than message_bytes -> 413", status == 413 and control,
             f"{status}, control {'served' if control else 'not served'}")
-    # One call at a time: the bucket empties only if they come faster than it refills, which is
-    # user_requests_per_second times the number of gateway replicas, each keeping its own bucket.
-    rounds = rounds or 4 * (lim["user_requests_per_second"] + lim["user_burst"]) + 200
-    served, error = 0, None
-    for _ in range(rounds):
+    # One call at a time, for at most `seconds`: a replica's bucket refuses calls that come faster
+    # than it refills, and the shared count those past a minute's calls plus one burst, so a client
+    # faster than user_requests_per_second + user_burst / 60 is refused within two minutes.
+    per_minute = lim["user_requests_per_second"] * 60 + lim["user_burst"]
+    started, served, got, reply = g.clock(), 0, None, None
+    while g.clock() - started < seconds and (rounds is None or served < rounds):
         if claims(good).get("exp", 0) - g.clock() < 3:
             good = g.token("mcp-smoke")
         status, _, reply = g.rpc(good, "initialize", INIT)
         if answered(status, reply):
             served += 1
             continue
-        error = (reply or {}).get("error") if isinstance(reply, dict) else None
+        got = refusal(status, reply)
         break
-    data = (error or {}).get("data") or {}
-    g.check("calls past the user's limit and burst -> rate limit error",
-            isinstance(error, dict) and error.get("code") == -32003 and isinstance(data.get("retryAfterSeconds"), int)
-            and served >= lim["user_burst"],
-            f"served {served} first, then {error if error else f'no refusal in {rounds} calls; they must come faster than user_requests_per_second times the gateway replicas'}")
-    g.sleep(2)
-    control = answered(*g.rpc(g.token("mcp-smoke"), "initialize", INIT)[::2])
-    g.check("served again once the bucket refills", error is not None and control,
-            "served" if control else "not served")
+    if got:
+        which = "the shared count" if got[1] == per_minute else "a replica's bucket"
+        detail = f"served {served} first, then refused by {which}, retry after {got[0]}s"
+    elif reply is None or answered(status, reply):
+        detail = (f"served {served} first, then no refusal; calls must come faster than user_requests_per_second"
+                  " + user_burst / 60 a second")
+    else:
+        detail = f"served {served} first, then {status} {str(reply)[:200]}"
+    g.check("calls past the user's limit and burst -> rate limit error", got is not None and served >= lim["user_burst"],
+            detail)
+    # A replica's bucket refills within seconds; the shared count when its minute turns.
+    g.sleep(min(got[0], MAX_RETRY) + 1 if got else 2)
+    good = g.token("mcp-smoke")
+    control = answered(*g.rpc(good, "initialize", INIT)[::2])
+    g.check("served again after the retry time", got is not None and control,
+            f"{'served' if control else 'not served'}{f' after {got[0]}s' if got else ''}")
+    return good
+
+
+def shared_count(g, lim, url, good):
+    """The gateway charges the user's shared count: the ratelimit service's count for the acceptance
+    client drops by two between two questions with a served call between them (that call and the
+    second question), with the settings' limit. Asking spends that client's own count only."""
+    per_minute = lim["user_requests_per_second"] * 60 + lim["user_burst"]
+    body = json.dumps({"domain": "mcp", "descriptors": [{"entries": [{"key": "user", "value": claims(good).get("sub")}]}]})
+
+    def left():
+        """What remains of the client's window, or why it cannot be read."""
+        try:
+            status, _, text = g.http(url + "/json", body, {"content-type": "application/json"}, "POST")
+            found = json.loads(text)["statuses"][0]
+        except (OSError, ValueError, KeyError, IndexError, TypeError, http.client.HTTPException) as err:
+            return None, f"{url}/json: cannot read it ({type(err).__name__})"
+        limit = found.get("currentLimit") if isinstance(found, dict) else None
+        count = found.get("limitRemaining", 0) if isinstance(found, dict) else None
+        # A spent window answers 429 OVER_LIMIT: nothing left, as for the last call of a window.
+        if status == 429 and isinstance(found, dict) and found.get("code") == "OVER_LIMIT":
+            status = 200
+        if status != 200 or limit != {"requestsPerUnit": per_minute, "unit": "MINUTE"} or type(count) is not int \
+                or not 0 <= count < per_minute:
+            return None, f"HTTP {status}: {str(found)[:160]}"
+        return count, ""
+
+    detail = "no answer"
+    # The window may turn between the questions: then ask again, at most three times.
+    for _ in range(3):
+        before, detail = left()
+        if before is None:
+            break
+        if before < 2:
+            # Too little left for the call and the second question: wait for the next window.
+            detail = f"{before} of {per_minute} left before the call"
+            g.sleep(MAX_RETRY + 1)
+            continue
+        if claims(good).get("exp", 0) - g.clock() < 3:
+            good = g.token("mcp-smoke")
+        if not answered(*g.rpc(good, "initialize", INIT)[::2]):
+            detail = "the call between the questions was not served"
+            continue
+        after, detail = left()
+        if after is None:
+            break
+        if after == before - 2:
+            g.check("the gateway charges the user's shared count", True, f"{before} then {after} of {per_minute} left")
+            return
+        detail = f"{before} then {after} of {per_minute} left around a served call"
+        # A drop of one to a whole window less two is either a window that turned after the first
+        # question (the call charged) or one that began with it (the call did not): ask again.
+        # Any other drop is a wrong count; a rise, a window that turned between call and question.
+        if after < before and after != per_minute - 2:
+            break
+    g.check("the gateway charges the user's shared count", False, detail)
 
 
 def main(argv=None):
@@ -333,6 +415,8 @@ def main(argv=None):
     ap.add_argument("--expiry-wait", type=int, default=75, help="seconds before reusing a 10 s token")
     for key, flag in LIMIT_FLAGS.items():
         ap.add_argument(flag, dest=key, type=int, help=f"limits.{key} (default: the settings)")
+    ap.add_argument("--ratelimit-url", default=os.environ.get("RATELIMIT_URL", "http://127.0.0.1:8080"),
+                    help="the ratelimit service's HTTP port, from a port-forward")
     args = ap.parse_args(argv)
     secret = os.environ.get("MCP_SMOKE_SECRET") or sys.exit("set MCP_SMOKE_SECRET")
     lim = limits_from(args)
@@ -341,7 +425,8 @@ def main(argv=None):
     sign_in(g)
     let_through(g)
     refuse(g, args.expiry_wait)
-    limits(g, lim)
+    good = limits(g, lim)
+    shared_count(g, lim, args.ratelimit_url.rstrip("/"), good)
     print(f"\n{sum(g.results)}/{len(g.results)} passed")
     return 0 if all(g.results) else 1
 

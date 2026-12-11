@@ -1,5 +1,5 @@
 # What one user, and one company with all its users, may send through the gateway, and how large a
-# request may be. It applies to the whole Gateway, so a route added later is limited too.
+# message may be. It applies to the whole Gateway, so a route added later is limited too.
 #
 # The token check runs before these limits, so a call without a valid token is refused (401) before
 # any bucket is charged, and every call counted here has its user and company. The user's limit
@@ -10,7 +10,10 @@
 # exceeded", and retryAfterSeconds), or a tool result marked isError for tools/call; only a request
 # without a JSON-RPC id gets 429. Its metrics say reason="RateLimit" either way.
 #
-# Each gateway replica keeps its own buckets: with two replicas a user may get up to twice these.
+# Each replica keeps its own buckets for bursts, checked first: a call they refuse goes no further.
+# A call they let through is then counted once for all replicas by the ratelimit module's service,
+# per user and per company, in one-minute windows (docs/decisions/0017). If that service does not
+# answer, the call goes on (FailOpen) and the replica's own buckets are the limit.
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy
 metadata:
@@ -32,6 +35,23 @@ spec:
           burst: ${PLATFORM_LIMITS_COMPANY_BURST}
           unit: Seconds
           key: jwt.company
+      global:
+        backendRef:
+          name: ratelimit
+          namespace: ratelimit
+          kind: Service
+          port: 8081
+        domain: mcp
+        failureMode: FailOpen
+        # The keys the ratelimit module's configuration limits. A token without a company claim
+        # skips the company's descriptor and is counted for the user only.
+        descriptors:
+          - entries:
+              - name: user
+                expression: jwt.sub
+          - entries:
+              - name: company
+                expression: jwt.company
   frontend:
     http:
       # The gateway holds an MCP message in memory whole to read it, so this is the largest it takes:

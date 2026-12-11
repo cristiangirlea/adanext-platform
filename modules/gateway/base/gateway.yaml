@@ -30,3 +30,27 @@ spec:
   service:
     spec:
       type: ClusterIP
+  # Two replicas, on different nodes where there are several, so the gateway outlives a pod or a
+  # node. A cordoned or tainted node does not count, so a drain moves its replica to another node;
+  # with one node, both run there. Any replica serves any request: session ids carry their own routing, sealed with a key
+  # the controller gives every replica, and the limits are counted once for all (decision 0017).
+  deployment:
+    spec:
+      replicas: 2
+      template:
+        spec:
+          topologySpreadConstraints:
+            - maxSkew: 1
+              topologyKey: kubernetes.io/hostname
+              whenUnsatisfiable: DoNotSchedule
+              nodeTaintsPolicy: Honor
+              # Each rollout's pods spread among themselves, so a rollout never ends with both
+              # on one node.
+              matchLabelKeys: [pod-template-hash]
+              labelSelector:
+                matchLabels:
+                  gateway.networking.k8s.io/gateway-name: agentgateway-proxy
+  # A drain takes one replica at a time.
+  podDisruptionBudget:
+    spec:
+      maxUnavailable: 1

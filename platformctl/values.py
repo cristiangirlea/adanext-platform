@@ -19,7 +19,14 @@ VALUES = {
     "PLATFORM_LIMITS_COMPANY_REQUESTS": lambda s: str(s["limits"]["company_requests_per_second"]),
     "PLATFORM_LIMITS_COMPANY_BURST": lambda s: str(s["limits"]["company_burst"]),
     "PLATFORM_LIMITS_MESSAGE_BYTES": lambda s: str(s["limits"]["message_bytes"]),
+    # The shared count's windows are whole minutes: a minute's sustained calls plus one burst.
+    "PLATFORM_LIMITS_USER_PER_MINUTE": lambda s: per_minute(s["limits"], "user"),
+    "PLATFORM_LIMITS_COMPANY_PER_MINUTE": lambda s: per_minute(s["limits"], "company"),
 }
+
+
+def per_minute(limits, who):
+    return str(limits[f"{who}_requests_per_second"] * 60 + limits[f"{who}_burst"])
 
 
 def number(value):

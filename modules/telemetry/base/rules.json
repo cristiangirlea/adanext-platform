@@ -721,6 +721,23 @@
           }
         }
       ]
+    },
+    {
+      "name": "ratelimit",
+      "rules": [
+        {
+          "alert": "RateLimitDown",
+          "expr": "(count(up{job=\"ratelimit\"} == 1) or vector(0)) == 0 unless on () absent(up{job=\"collector\"})",
+          "for": "5m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "The shared rate-limit count is not ready.",
+            "description": "For 5 minutes the collector has found no ready rate-limit service that answers it. Its health check fails while its store does not answer. If the service is not ready, the gateway's replicas let calls through on their own buckets only, and each user and each company may send up to the limits once per gateway replica. If the service and its store run, check that the ratelimit module's network policy admits the collector."
+          }
+        }
+      ]
     }
   ]
 }

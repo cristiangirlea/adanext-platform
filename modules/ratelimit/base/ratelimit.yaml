@@ -1,0 +1,269 @@
+# The shared rate-limit count (docs/decisions/0017). The gateway asks this service, over gRPC, before
+# each call it has let through its own buckets; the service counts each user and each company in
+# one-minute windows in the store below, so every gateway replica sees the same count. Only the
+# gateway's pods reach the service, only the service reaches the store, and only the telemetry
+# collector reads the service's metrics.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ratelimit
+---
+# The limits for each window, from the settings' [limits]: a minute of sustained calls plus one
+# burst. The descriptor keys match the gateway's policy (gateway module, base/limits.yaml).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ratelimit-config
+  namespace: ratelimit
+data:
+  config.yaml: |
+    domain: mcp
+    descriptors:
+      - key: user
+        rate_limit:
+          unit: minute
+          requests_per_unit: ${PLATFORM_LIMITS_USER_PER_MINUTE}
+      - key: company
+        rate_limit:
+          unit: minute
+          requests_per_unit: ${PLATFORM_LIMITS_COMPANY_PER_MINUTE}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ratelimit
+  namespace: ratelimit
+  labels:
+    app: ratelimit
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ratelimit
+  template:
+    metadata:
+      labels:
+        app: ratelimit
+      annotations:
+        # A new limit changes the pod template, so the service restarts with it.
+        platform.adanext/limits: "user ${PLATFORM_LIMITS_USER_PER_MINUTE}, company ${PLATFORM_LIMITS_COMPANY_PER_MINUTE}"
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: ratelimit
+          image: docker.io/envoyproxy/ratelimit:154913b3@sha256:528c8a39d76c26e276acdc600681a90c7219106b3b8d8186d456055b3d10215c
+          command: [/bin/ratelimit]
+          env:
+            - {name: REDIS_SOCKET_TYPE, value: tcp}
+            - {name: REDIS_URL, value: "ratelimit-store.ratelimit.svc:6379"}
+            # The health check fails while the store is unreachable, so a service that cannot count
+            # leaves its Service: the gateway then keeps to its own buckets (failOpen).
+            - {name: REDIS_HEALTH_CHECK_ACTIVE_CONNECTION, value: "true"}
+            - {name: USE_STATSD, value: "false"}
+            - {name: USE_PROMETHEUS, value: "true"}
+            - {name: PROMETHEUS_ADDR, value: ":9090"}
+            - {name: LOG_LEVEL, value: warn}
+            - {name: RUNTIME_ROOT, value: /data}
+            - {name: RUNTIME_SUBDIRECTORY, value: ratelimit}
+            - {name: RUNTIME_WATCH_ROOT, value: "false"}
+            # A ConfigMap volume holds each file twice: the name, and the real file in a hidden
+            # folder. Read both and the service refuses the duplicate domain and every check.
+            - {name: RUNTIME_IGNOREDOTFILES, value: "true"}
+          ports:
+            - {name: grpc, containerPort: 8081}
+            - {name: http, containerPort: 8080}
+            - {name: metrics, containerPort: 9090}
+          readinessProbe:
+            httpGet: {path: /healthcheck, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            # The port only: the health check also fails while the store is down, which a restart
+            # does not fix.
+            tcpSocket: {port: grpc}
+            periodSeconds: 30
+            failureThreshold: 5
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: config, mountPath: /data/ratelimit/config, readOnly: true}
+      volumes:
+        - name: config
+          configMap:
+            name: ratelimit-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ratelimit
+  namespace: ratelimit
+spec:
+  selector:
+    app: ratelimit
+  ports:
+    - {name: grpc, port: 8081, targetPort: grpc, appProtocol: kubernetes.io/h2c}
+---
+# The telemetry collector's health job `ratelimit` scrapes every replica through this name. Headless,
+# and a replica that fails its health check (its store is down) leaves it, so the job counts the
+# replicas that can count.
+apiVersion: v1
+kind: Service
+metadata:
+  name: ratelimit-metrics
+  namespace: ratelimit
+spec:
+  clusterIP: None
+  selector:
+    app: ratelimit
+  ports:
+    - {name: metrics, port: 9090, targetPort: metrics}
+---
+# The store: counters only, each kept for its window, so nothing is written to disk and a restart
+# loses at most one window's counts. Reachable by the service alone (below).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ratelimit-store
+  namespace: ratelimit
+  labels:
+    app: ratelimit-store
+spec:
+  replicas: 1
+  # Never two stores at once: each would keep counts of its own, and the service would split its
+  # connections between them. While the one store is replaced, the gateway fails open.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: ratelimit-store
+  template:
+    metadata:
+      labels:
+        app: ratelimit-store
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: valkey
+          image: docker.io/valkey/valkey:9.2.2-alpine3.25@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
+          args: [--save, "", --appendonly, "no", --maxmemory, 64mb, --maxmemory-policy, allkeys-lru]
+          ports:
+            - {name: valkey, containerPort: 6379}
+          readinessProbe:
+            exec:
+              command: [valkey-cli, ping]
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket: {port: valkey}
+            periodSeconds: 30
+            failureThreshold: 5
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: data, mountPath: /data}
+      volumes:
+        - name: data
+          emptyDir:
+            sizeLimit: 16Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ratelimit-store
+  namespace: ratelimit
+spec:
+  selector:
+    app: ratelimit-store
+  ports:
+    - {name: valkey, port: 6379, targetPort: valkey}
+---
+# The gateway's pods ask the service; the telemetry collector reads its metrics.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ratelimit
+  namespace: ratelimit
+spec:
+  podSelector:
+    matchLabels:
+      app: ratelimit
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: agentgateway-system
+          podSelector:
+            matchLabels:
+              gateway.networking.k8s.io/gateway-name: agentgateway-proxy
+      ports:
+        - {protocol: TCP, port: 8081}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: telemetry
+          podSelector:
+            matchLabels:
+              app: otel-collector
+      ports:
+        - {protocol: TCP, port: 9090}
+---
+# Only the service reaches the store: its keys name users and companies.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ratelimit-store
+  namespace: ratelimit
+spec:
+  podSelector:
+    matchLabels:
+      app: ratelimit-store
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: ratelimit
+      ports:
+        - {protocol: TCP, port: 6379}
+---
+# Lets the gateway module's policy name the service in this namespace (its global limit's backendRef).
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: agentgateway-ratelimit
+  namespace: ratelimit
+spec:
+  from:
+    - group: agentgateway.dev
+      kind: AgentgatewayPolicy
+      namespace: agentgateway-system
+  to:
+    - group: ""
+      kind: Service
+      name: ratelimit

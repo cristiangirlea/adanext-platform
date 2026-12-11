@@ -51,6 +51,12 @@ It needs the gateway and the three stores. Settings written before the log store
       method (`UNKNOWN` for a made-up one) and status, so a realm's name or a path a caller chose
       never becomes a label value; the acceptance check fails on a route that is neither. The
       gateway needs the identity module, so these jobs always have targets.
+    - `ratelimit`: each ready replica of the ratelimit module's service
+      (`ratelimit-metrics.ratelimit.svc:9090`, headless): how long its answers to the gateway and
+      its store's commands take, and the store connections it lost. A replica whose store does not
+      answer fails its health check and drops out. Its counts per user or company are not exported,
+      so no user or company becomes a label. The gateway needs the ratelimit module, so this job
+      always has a target once the service is ready.
 
     Each job keeps only the metric families written out in its allow-list (in `collector.json`):
     the component's health, never a prefix that would let a new metric in unseen, and none with
@@ -59,7 +65,8 @@ It needs the gateway and the three stores. Settings written before the log store
     keeps only the scrape target's address in the resource, replaces the scope, keeps only the
     label keys the acceptance check lists for its job (a build, an exporter, a reason, the store's
     one tenant; for `identity` only Keycloak's route, method, status and pool; for
-    `identity-database` only the cluster, a database's name and which WAL value a series is) and
+    `identity-database` only the cluster, a database's name and which WAL value a series is; for
+    `ratelimit` only the gRPC method and the store's pool) and
     removes exemplars. If it fails, the scrape is dropped. The same limits as the gateway's
     scrape apply, with at most 20,000 samples.
 
@@ -186,6 +193,7 @@ It needs the gateway and the three stores. Settings written before the log store
   | `IdentityDatabaseReplicaNotStreaming` | a replica does not stream from the primary for 5 minutes (no WAL receiver, or one waiting or restarting) |
   | `IdentityDatabaseReplicaLagging` | a replica has replayed nothing newer than 2 minutes ago, for 10 minutes |
   | `IdentityDatabaseVolumeNearlyFull` | an instance's databases and write-ahead log take more than four fifths of its 1 GiB volume for 15 minutes (an estimate: PostgreSQL's other files are not counted) |
+  | `RateLimitDown` | the collector finds no ready, answering rate-limit service for 5 minutes (none counts as 0): its store does not answer, the service is down, or the collector does not reach it. If the service is not ready, the gateway limits each replica on its own buckets only. Silent while the collector itself is missing |
 
   A block older than the retention is not measured directly: the store reports no block's age.
   Each hourly retention run marks every block past the retention and deletes the ones marked an
@@ -374,7 +382,8 @@ It fails unless each health job has a current `up` of 1 on every replica it shou
 each for `identity` and `identity-database`, one for the others), each replica sends its own
 required health series now (the collector's accepted, refused and sent points, queue size and
 uptime; each store's readiness and storage; Keycloak's requests and pool; each database instance's
-state, role, streaming, sizes and WAL, with PostgreSQL up), a job sends only the families the check
+state, role, streaming, sizes and WAL, with PostgreSQL up; the rate-limit service's answer and store
+command times, present once the gateway has asked it for a count), a job sends only the families the check
 itself lists, and carries only the label keys it lists for that job. The lists are the check's own,
 not read from `collector.json`, so a widened allow-list there fails it, and the unit tests hold the
 two equal. `tests/telemetry_health_acceptance_test.py` runs it against a fake store.

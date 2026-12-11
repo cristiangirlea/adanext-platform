@@ -1,6 +1,6 @@
 # 0016: The gateway limits each user and each company, counted in each replica
 
-**Status:** Accepted.
+**Status:** Accepted; superseded in part by [0017](0017-one-shared-count-for-every-gateway-replica.md)
 
 ## Context
 
