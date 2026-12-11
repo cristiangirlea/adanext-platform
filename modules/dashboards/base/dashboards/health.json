@@ -39,7 +39,7 @@
       "id": 1,
       "type": "stat",
       "title": "Up",
-      "description": "1 while the collector reads the component's metrics; 0 or missing means the ComponentDown or ComponentMissing alert.",
+      "description": "1 while the collector reads the component's metrics; 0 or missing means the ComponentDown or ComponentMissing alert, or for the identity module IdentityReplicaDown, IdentityUnavailable, IdentityDatabaseInstanceDown or IdentityMetricsMissing. PostgreSQL is 0 when its instance answers but the database does not.",
       "datasource": {
         "type": "prometheus",
         "uid": "metrics"
@@ -64,8 +64,17 @@
             "type": "prometheus",
             "uid": "metrics"
           },
-          "expr": "up{job=~\"gateway|collector|metrics-store|log-store|trace-store|trace-store-volume\"}",
-          "legendFormat": "{{job}}"
+          "expr": "up{job=~\"gateway|collector|metrics-store|log-store|trace-store|trace-store-volume|identity|identity-database\"}",
+          "legendFormat": "{{job}} {{instance}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "metrics"
+          },
+          "expr": "cnpg_collector_up{job=\"identity-database\"}",
+          "legendFormat": "PostgreSQL {{instance}}"
         }
       ]
     },
@@ -776,6 +785,256 @@
           },
           "expr": "increase(tempodb_retention_duration_seconds_count[3h])",
           "legendFormat": "runs"
+        }
+      ]
+    },
+    {
+      "id": 105,
+      "type": "row",
+      "title": "Identity",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 57,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 19,
+      "type": "timeseries",
+      "title": "Keycloak requests by status",
+      "description": "Its health and metrics paths aside. The IdentityServerErrors alert fires when 5xx answers pass 5%.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "metrics"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 58,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "metrics"
+          },
+          "expr": "sum by (status) (rate(http_server_requests_seconds_count{job=\"identity\",uri!~\"/metrics|/health.*\"}[$__rate_interval]))",
+          "legendFormat": "{{status}}"
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "type": "timeseries",
+      "title": "Database connections",
+      "description": "Each replica's pool holds 20. The IdentityDatabaseConnectionsExhausted alert fires when requests wait for 5 minutes.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "metrics"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 58,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "metrics"
+          },
+          "expr": "agroal_active_count{job=\"identity\"}",
+          "legendFormat": "in use {{instance}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "metrics"
+          },
+          "expr": "agroal_awaiting_count{job=\"identity\"}",
+          "legendFormat": "waiting {{instance}}"
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "Ready replicas",
+      "description": "Replicas ready and answering the collector, per job; the module runs 2 of each. Empty while the collector itself reports nothing. IdentityReplicasMissing fires below 2 for 10 minutes, IdentityUnavailable when the collector finds no ready, answering Keycloak replica.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "metrics"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 58,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "metrics"
+          },
+          "expr": "(count by (job) (up{job=~\"identity|identity-database\"} == 1) or label_replace(vector(0), \"job\", \"identity\", \"\", \"\") or label_replace(vector(0), \"job\", \"identity-database\", \"\", \"\")) unless on () absent(up{job=\"collector\"})",
+          "legendFormat": "{{job}}"
+        }
+      ]
+    },
+    {
+      "id": 106,
+      "type": "row",
+      "title": "Identity database",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 66,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 22,
+      "type": "timeseries",
+      "title": "Role",
+      "description": "0 is the primary, 1 a replica. The IdentityDatabaseNoPrimary alert fires when no ready instance is 0.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "metrics"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 67,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "metrics"
+          },
+          "expr": "cnpg_pg_replication_in_recovery{job=\"identity-database\"}",
+          "legendFormat": "{{instance}}"
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "type": "timeseries",
+      "title": "Replication",
+      "description": "A replica's lag in seconds, and 1 while it streams from the primary (always 1 on the primary). The IdentityDatabaseReplicaLagging alert fires past 2 minutes, IdentityDatabaseReplicaNotStreaming at 0.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "metrics"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 67,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "metrics"
+          },
+          "expr": "cnpg_pg_replication_lag{job=\"identity-database\"}",
+          "legendFormat": "lag {{instance}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "metrics"
+          },
+          "expr": "cnpg_pg_wal_receiver_streaming{job=\"identity-database\"}",
+          "legendFormat": "streaming {{instance}}"
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "type": "timeseries",
+      "title": "Volume used (estimate)",
+      "description": "Databases and write-ahead log against the 1 GiB volume; PostgreSQL's other files are not counted. The IdentityDatabaseVolumeNearlyFull alert fires above 80%.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "metrics"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 67,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "metrics"
+          },
+          "expr": "(sum by (instance) (cnpg_pg_database_size_bytes{job=\"identity-database\"}) + sum by (instance) (cnpg_collector_pg_wal{job=\"identity-database\",value=\"size\"})) / 1073741824",
+          "legendFormat": "{{instance}}"
         }
       ]
     }

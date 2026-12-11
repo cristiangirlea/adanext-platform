@@ -37,7 +37,16 @@ The OAuth 2.1 and OpenID Connect server every token comes from: Keycloak with th
   sign-in codes and reads keys and user info (`dashboards`), and Keycloak itself (for a company
   whose provider is one of its own realms) reach Keycloak's HTTP port; only the other Keycloak pods
   reach its cache ports (7800, 57800); only Keycloak, the other database instance and the operator
-  (`cnpg-system`) reach PostgreSQL.
+  (`cnpg-system`) reach PostgreSQL. Only the telemetry module's collector reaches the metrics ports
+  (Keycloak's management port 9000, each database instance's 9187).
+- Headless Services `keycloak-metrics` (9000) and `keycloak-db-metrics` (9187) that name every
+  ready Keycloak replica and every ready database instance, for the telemetry module's health jobs
+  `identity` and `identity-database`. A replica that loses its database, or an instance that is
+  stopped or fenced, fails its readiness check and leaves the name, so the alerts count ready
+  replicas. Its README lists the alerts on them.
+- `keycloak-db-monitoring`, a monitoring query the operator runs in each instance:
+  `cnpg_pg_wal_receiver_streaming` is 1 while a replica streams from the primary (always 1 on the
+  primary) and 0 when its WAL receiver is missing, waiting or restarting.
 
 ## Administration
 

@@ -41,15 +41,26 @@ It needs the gateway and the three stores. Settings written before the log store
       Service exists, a store that is not ready or stops answering is scraped as `up 0`;
     - `trace-store-volume`: the free and total space of the filesystem under the trace store's
       volume (`tempo.traces.svc:9100`), from a sidecar in the trace store's pod that reads only that
-      mount, read-only; the store itself reports no use of its volume.
+      mount, read-only; the store itself reports no use of its volume;
+    - `identity` and `identity-database`: each replica of the identity module's Keycloak (its
+      management port, `keycloak-metrics.keycloak.svc:9000`) and each instance of its PostgreSQL
+      (`keycloak-db-metrics.keycloak.svc:9187`, served by the operator's instance manager). Those
+      Services are headless and list ready pods only, so each ready replica is scraped (not one at
+      random) and a replica that is not ready drops out. Keycloak's requests are counted by route
+      (a template such as `/realms/{realm}/...`, or `NOT_FOUND` for a path no route matched),
+      method (`UNKNOWN` for a made-up one) and status, so a realm's name or a path a caller chose
+      never becomes a label value; the acceptance check fails on a route that is neither. The
+      gateway needs the identity module, so these jobs always have targets.
 
     Each job keeps only the metric families written out in its allow-list (in `collector.json`):
     the component's health, never a prefix that would let a new metric in unseen, and none with
     request routes, queries or client details. These metrics never pass the gateway's label
     guard, and the gateway's metrics never pass this receiver. Their own guard (`transform/health`)
     keeps only the scrape target's address in the resource, replaces the scope, keeps only the
-    label keys the acceptance check lists (a build, an exporter, a reason, the store's one tenant)
-    and removes exemplars. If it fails, the scrape is dropped. The same limits as the gateway's
+    label keys the acceptance check lists for its job (a build, an exporter, a reason, the store's
+    one tenant; for `identity` only Keycloak's route, method, status and pool; for
+    `identity-database` only the cluster, a database's name and which WAL value a series is) and
+    removes exemplars. If it fails, the scrape is dropped. The same limits as the gateway's
     scrape apply, with at most 20,000 samples.
 
     A stopped collector stops these series, its own included: `ComponentMissing` then fires for
@@ -158,6 +169,16 @@ It needs the gateway and the three stores. Settings written before the log store
   | `TraceStoreRetentionStalled` | no retention run (hourly) for 3 hours while the store holds blocks, live or marked for deletion, and has answered that long |
   | `TraceStoreStorageErrors` | retention or compaction failed in the last hour |
   | `TraceStoreVolumeNearlyFull` | the filesystem under the trace store's volume is more than four fifths full for 10 minutes (on k3d, the node's disk) |
+  | `IdentityMetricsMissing` | no Keycloak replica or no database instance is scraped for 10 minutes |
+  | `IdentityReplicaDown`, `IdentityUnavailable` (critical) | a Keycloak replica does not answer for 5 minutes; the collector finds no ready, answering replica for 2 (if none is ready, nobody can sign in; if they are, the collector does not reach them; silent while the collector itself is missing, which `ComponentMissing` reports) |
+  | `IdentityReplicasMissing` | fewer than the module's 2 Keycloak replicas or database instances are ready and answering for 10 minutes (none counts as 0) |
+  | `IdentityServerErrors` | more than 5% of Keycloak's requests (its health and metrics paths aside) end with a 5xx status for 10 minutes, and at least 5 did in the last 10 minutes |
+  | `IdentityDatabaseConnectionsExhausted` | requests on a Keycloak replica wait for a database connection for 5 minutes |
+  | `IdentityDatabaseInstanceDown` | a database instance does not answer, or reports PostgreSQL down, for 5 minutes |
+  | `IdentityDatabaseNoPrimary` (critical) | no ready instance the collector reaches reports being the primary for 2 minutes (nothing accepts writes, or the collector does not reach them; silent while the collector itself is missing) |
+  | `IdentityDatabaseReplicaNotStreaming` | a replica does not stream from the primary for 5 minutes (no WAL receiver, or one waiting or restarting) |
+  | `IdentityDatabaseReplicaLagging` | a replica has replayed nothing newer than 2 minutes ago, for 10 minutes |
+  | `IdentityDatabaseVolumeNearlyFull` | an instance's databases and write-ahead log take more than four fifths of its 1 GiB volume for 15 minutes (an estimate: PostgreSQL's other files are not counted) |
 
   A block older than the retention is not measured directly: the store reports no block's age.
   Each hourly retention run marks every block past the retention and deletes the ones marked an
@@ -290,12 +311,31 @@ kubectl -n metrics port-forward statefulset/prometheus 9090:9090 &
 python modules/telemetry/tests/health_acceptance.py --prometheus http://127.0.0.1:9090
 ```
 
-It fails unless each of the four jobs has a current `up` of 1, sends its required health series
-now (the collector's accepted, refused and sent points, queue size and uptime; each store's
-readiness and storage), sends only the families the check itself lists, and carries only the label
-keys it lists. The lists are the check's own, not read from `collector.json`, so a widened
-allow-list there fails it, and the unit tests hold the two equal.
-`tests/telemetry_health_acceptance_test.py` runs it against a fake store.
+It fails unless each health job has a current `up` of 1 on every replica it should have (two
+each for `identity` and `identity-database`, one for the others), each replica sends its own
+required health series now (the collector's accepted, refused and sent points, queue size and
+uptime; each store's readiness and storage; Keycloak's requests and pool; each database instance's
+state, role, streaming, sizes and WAL, with PostgreSQL up), a job sends only the families the check
+itself lists, and carries only the label keys it lists for that job. The lists are the check's own,
+not read from `collector.json`, so a widened allow-list there fails it, and the unit tests hold the
+two equal. `tests/telemetry_health_acceptance_test.py` runs it against a fake store.
+
+Keycloak's `uri` label must be a fallback (`NOT_FOUND`, `REDIRECTION`, `UNKNOWN`, `root`), a
+management route (`/metrics`, `/health/...`), or a route whose parts are templates (`{realm}`,
+`{path:.*}`) or the static words of the pinned Keycloak's routes, with `{realm}` where a realm
+goes. The words are in `tests/keycloak-route-words.txt`, written from the `@Path` values in the
+image's own jars; the check prints how many routes failed, never their values. When the identity
+module's Keycloak image changes, a unit test fails until the words are written again from the new
+image (its jars are read as data, never run):
+
+```bash
+docker create --name kc-words quay.io/keycloak/keycloak:<version>@sha256:<digest>
+mkdir -p kc-jars && for f in $(docker run --rm --entrypoint ls quay.io/keycloak/keycloak:<version>@sha256:<digest> /opt/keycloak/lib/lib/main | grep '^org.keycloak\.'); do
+  docker cp "kc-words:/opt/keycloak/lib/lib/main/$f" kc-jars/; done
+docker rm kc-words
+python -I modules/telemetry/tests/route_words.py kc-jars quay.io/keycloak/keycloak:<version> \
+  > modules/telemetry/tests/keycloak-route-words.txt
+```
 
 For traces, within 15 minutes of some calls:
 
