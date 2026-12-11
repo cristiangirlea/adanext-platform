@@ -17,3 +17,4 @@ it. A decision is changed by a new record that supersedes the old one, never by 
 | [0010](0010-cloud-profile-when-testable.md) | A module gets its cloud profile once it can be tested on a managed cluster | Accepted |
 | [0011](0011-signing-keys-refreshed-on-a-timer.md) | The gateway refreshes signing keys on a timer; a new key is published before it signs | Accepted |
 | [0012](0012-access-log-in-the-gateway-module.md) | The gateway module owns the access log; the telemetry module replaces it per listener | Accepted |
+| [0013](0013-alerting-rules-in-the-metrics-store.md) | The metrics store evaluates the alerting rules; each module ships its own | Accepted |

@@ -56,6 +56,11 @@ GOOD = [
     dict(target("trace-store", "10.43.0.12:3101"), __name__="tempo_build_info", version="3.1.2"),
     dict(target("trace-store", "10.43.0.12:3101"), __name__="tempo_live_store_ready"),
     dict(target("trace-store", "10.43.0.12:3101"), __name__="tempo_live_store_complete_queue_length"),
+    dict(target("trace-store-volume", "10.43.0.12:9100"), __name__="up"),
+    dict(target("trace-store-volume", "10.43.0.12:9100"), __name__="node_filesystem_avail_bytes",
+         device="/dev/sde", device_error="", fstype="ext4", mountpoint="/var/tempo"),
+    dict(target("trace-store-volume", "10.43.0.12:9100"), __name__="node_filesystem_size_bytes",
+         device="/dev/sde", device_error="", fstype="ext4", mountpoint="/var/tempo"),
     dict(target("trace-store", "10.43.0.12:3101"), __name__="target_info", server_address="10.43.0.12",
          server_port="3101", url_scheme="http"),
 ]
@@ -118,7 +123,7 @@ class HealthAcceptanceTest(unittest.TestCase):
     def test_good_data_passes(self):
         code, text = self.run_against(GOOD)
         self.assertEqual(code, 0, text)
-        self.assertIn("PASS collector, metrics-store, log-store, trace-store", text)
+        self.assertIn("PASS collector, metrics-store, log-store, trace-store, trace-store-volume", text)
 
     def test_a_component_with_no_current_sample_fails(self):
         code, text = self.run_against([s for s in GOOD if s["job"] != "log-store"])

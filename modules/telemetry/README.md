@@ -38,7 +38,10 @@ It needs the gateway and the three stores. Settings written before the log store
       `tempo.traces.svc:3101`, the trace store's internal listener, which has no query API).
       Discovery by name needs no role. This module needs the three stores; until a store's Service
       exists, its name does not resolve, so there is no target, no series and no error. Once the
-      Service exists, a store that is not ready or stops answering is scraped as `up 0`.
+      Service exists, a store that is not ready or stops answering is scraped as `up 0`;
+    - `trace-store-volume`: the free and total space of the filesystem under the trace store's
+      volume (`tempo.traces.svc:9100`), from a sidecar in the trace store's pod that reads only that
+      mount, read-only; the store itself reports no use of its volume.
 
     Each job keeps only the metric families written out in its allow-list (in `collector.json`):
     the component's health, never a prefix that would let a new metric in unseen, and none with
@@ -49,9 +52,10 @@ It needs the gateway and the three stores. Settings written before the log store
     and removes exemplars. If it fails, the scrape is dropped. The same limits as the gateway's
     scrape apply, with at most 20,000 samples.
 
-    These metrics cannot report an outage of the collector or of the metrics store themselves:
-    each is both scraped and stored there. That needs a signal from outside, which is the alerts'
-    work.
+    A stopped collector stops these series, its own included: `ComponentMissing` then fires for
+    it through the metrics store and Alertmanager, which still run. An outage of the metrics store
+    or Alertmanager cannot report itself; the [alerts](../alerts/) module's Watchdog, watched from
+    outside the platform, covers that.
 
   - A memory limiter (below the container's 512 Mi limit, with `GOMEMLIMIT`) refuses data before
     the collector runs out of memory. Metric batches hold at most 8,192 items and are sent at
@@ -124,6 +128,42 @@ It needs the gateway and the three stores. Settings written before the log store
   that, and that the fields match the gateway module's.
 - ReferenceGrant `gateway-telemetry`: lets the gateway's policy name the collector's Service, for
   controllers set to require a grant for references from policies to another namespace.
+- ConfigMap `rules-telemetry` in namespace `metrics`: the alerting rules for what this module
+  watches (`base/rules.json`), which the metrics store loads and sends to Alertmanager
+  ([decision 0013](../../docs/decisions/0013-alerting-rules-in-the-metrics-store.md)). Severity
+  `critical` means data is being lost or a part is down; `warning`, that it will be if nothing
+  changes:
+
+  | Alert | Fires when |
+  |---|---|
+  | `GatewayMetricsMissing`, `GatewayDown` (critical) | no gateway is scraped for 10 minutes; a gateway pod does not answer for 5 |
+  | `GatewaySendsNoMetrics` | a gateway pod answers its scrape with none of the metrics the collector keeps, for 10 minutes |
+  | `GatewayErrors` | more than 5% of requests end with a 5xx status for 10 minutes, with some traffic |
+  | `ComponentMissing`, `ComponentDown` (critical) | a health job has no series for 10 minutes; a component does not answer for 5 |
+  | `CollectorRefusingData` | a receiver refuses data for 10 minutes (the memory limit) |
+  | `CollectorDroppingData` (critical) | an exporter fails to send or queue data for 5 minutes |
+  | `CollectorQueueNearlyFull` | an exporter's queue is more than four fifths full for 10 minutes |
+  | `MetricsStoreNearSizeLimit` | the store holds more than 90% of its size limit for an hour |
+  | `MetricsStoreStorageFailing` (critical) | a compaction, head truncation or the write-ahead log failed in the last hour |
+  | `MetricsStoreConfigReloadFailed`, `MetricsStoreRulesFailing` | the configuration or rules did not load; rules fail to evaluate |
+  | `MetricsStoreNotificationsFailing`, `AlertManagerNotFound` (critical) | alerts fail to reach Alertmanager; none is found for 10 minutes |
+  | `LogStoreDiskNearlyFull` | the disk under the log store's write-ahead log is more than four fifths full (on k3d, the node's disk) |
+  | `LogStoreWritesFailing`, `LogStorePanics` (critical) | its disk was full or chunks failed to flush; a part panicked |
+  | `LogStoreDiscarding`, `TraceStoreDiscarding` | a store refuses data for 15 minutes |
+  | `LogStoreRetentionStalled` | no retention pass for 3 hours on a store that has answered for 3 hours |
+  | `TraceStoreFlushFailing` (critical) | a block's flush to storage failed again on its retry, or a block failed to complete, in the last 30 minutes |
+  | `TraceStoreFlushRetrying` | a flush to storage failed in the last 30 minutes (it is retried until it succeeds) |
+  | `TraceStoreBlocksNotCompleted` | write-ahead blocks wait for completion and none completed for 45 minutes |
+  | `TraceStoreBlocksNotCleared` | blocks were flushed one to two hours ago and none was cleared from the live store in two hours, for 15 minutes |
+  | `TraceStoreRetentionStalled` | no retention run (hourly) for 3 hours while the store holds blocks, live or marked for deletion, and has answered that long |
+  | `TraceStoreStorageErrors` | retention or compaction failed in the last hour |
+  | `TraceStoreVolumeNearlyFull` | the filesystem under the trace store's volume is more than four fifths full for 10 minutes (on k3d, the node's disk) |
+
+  A block older than the retention is not measured directly: the store reports no block's age.
+  Each hourly retention run marks every block past the retention and deletes the ones marked an
+  hour before, so a block that outlives the retention by more than about 3 hours means runs did
+  not happen (`TraceStoreRetentionStalled`) or failed (`TraceStoreStorageErrors`). "Answered for 3 hours" counts successful scrapes (at least
+  340 of the last 360), so a store that restarted or was down is not reported as stalled.
 
 When a new gateway version adds a label, the guard drops it until the label is added to the list
 in `collector.json` and to `GATEWAY_LABELS` in `tests/telemetry_test.py`. Never add a label that
@@ -173,6 +213,15 @@ None.
 - the network policies of the collector, the gateway and the three stores, and the reference grant;
 - the rendered ConfigMap is the file the tests read.
 
+`tests/alerts_test.py` checks that every alerting rule names only series the metrics store
+receives (a health job's listed families, `up`, the gateway's metrics) and only jobs that exist,
+has a severity, a summary and a description, and fires in a unit test. `make rules` runs those unit
+tests, `tests/rules-test.yml`, with the metrics store's pinned promtool: each alert fires on series
+in its state, and the ones that could be noisy stay silent where they should (a client's errors, a
+store that just started or mostly did not answer, a retention pass every hour, blocks that wait
+while others complete, a failed flush that a retry wrote, a healthy gateway). The gateway's metrics are named exactly
+(`GATEWAY_METRICS` in that test), so a misspelt name fails even when the unit test repeats it.
+
 The pipeline was checked at the pinned versions outside a cluster:
 - a gateway with this label setting counted a signed token's call as `company="acme"`, and a call
   without the claim or without a valid token as `unknown`;
@@ -190,8 +239,8 @@ The pipeline was checked at the pinned versions outside a cluster:
   and its lines reached the pinned log store with `company` (`acme`, or `unknown`). A gateway that
   kept `url.query` still left no query in the store: the collector's guard removed it;
 - the collector with this configuration, in containers with the pinned stores under their
-  Services' names, stored all four health jobs as `up 1` with only allowed names and checked
-  labels; a paused store showed as down, and a store that was not there produced no series and
+  Services' names, stored the collector's and the stores' health jobs as `up 1` with only allowed
+  names and checked labels; a paused store showed as down, and a store that was not there produced no series and
   no error. A guard without the summary condition dropped the metrics and log stores' scrapes
   whole. Logs pushed to the log store with a marked `User-Agent`, one of them refused as too old,
   left no trace of the marker in the metrics store, and the refusal arrived as
@@ -199,7 +248,20 @@ The pipeline was checked at the pinned versions outside a cluster:
 - records sent straight to the pinned collector with a nested `authorization` key, a nested
   credential in a resource attribute, a token in a list, a list under `token` and under
   `url.query`, a query in `url.path` and in the text, an error quoting a URI with a key, a body
-  that was not text and `mcp.error.message` reached the store with none of those values.
+  that was not text and `mcp.error.message` reached the store with none of those values;
+- the pinned metrics store loaded these rules and evaluated each without error, and reloaded a
+  changed rule file without a restart. The collector, scraping a target whose metrics its keep
+  filter dropped, sent `scrape_samples_post_metric_relabeling 0` with `up 1`, which
+  `GatewaySendsNoMetrics` reads;
+- the pinned trace store, with its flush target made read-only, failed a block's flush and its
+  retry; `TraceStoreFlushFailing` and `TraceStoreFlushRetrying` fired on its own counters and
+  reached Alertmanager. Once the folder was writable, the retry wrote the block, and the live
+  store cleared it 20 minutes later as `blocks_cleared_total{block_type="complete"}`, the series
+  `TraceStoreBlocksNotCleared` reads, and reported `tempodb_blocklist_length`, which it keeps
+  (at 0 when only blocks marked for deletion are left) while it holds any block;
+- the volume sidecar on a volume filled to 90% reported it, and `TraceStoreVolumeNearlyFull`
+  fired (the test volume was tmpfs, which the sidecar skips by default, so that run alone did not
+  skip it).
 
 ### Acceptance check
 

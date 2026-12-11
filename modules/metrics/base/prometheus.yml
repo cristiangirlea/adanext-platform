@@ -5,3 +5,17 @@ storage:
   tsdb:
     # OTLP senders batch, so samples can arrive slightly out of order.
     out_of_order_time_window: 30m
+# Each module's alerting rules, from its ConfigMap `rules-<module>` in this namespace
+# (docs/decisions/0013). The store reloads them when they change.
+rule_files:
+  - /etc/prometheus-rules/*.yml
+# The alerts module's Alertmanager, found by its Service's name: no role needed, and no target
+# (and no error) while the module is not installed.
+alerting:
+  alertmanagers:
+    - api_version: v2
+      dns_sd_configs:
+        - names: [alertmanager.alerts.svc]
+          type: A
+          port: 9093
+          refresh_interval: 30s

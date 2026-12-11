@@ -1,0 +1,363 @@
+{
+  "groups": [
+    {
+      "name": "gateway",
+      "rules": [
+        {
+          "alert": "GatewayMetricsMissing",
+          "expr": "absent(up{job=\"gateway\"})",
+          "for": "10m",
+          "labels": {
+            "severity": "critical"
+          },
+          "annotations": {
+            "summary": "The collector finds no gateway to scrape.",
+            "description": "No gateway pod's metrics reached the metrics store for 10 minutes: the gateway is not running, or the collector cannot find or reach it."
+          }
+        },
+        {
+          "alert": "GatewayDown",
+          "expr": "up{job=\"gateway\"} == 0",
+          "for": "5m",
+          "labels": {
+            "severity": "critical"
+          },
+          "annotations": {
+            "summary": "A gateway pod does not answer its metrics scrape.",
+            "description": "The collector could not scrape the gateway at {{ $labels.instance }} for 5 minutes."
+          }
+        },
+        {
+          "alert": "GatewaySendsNoMetrics",
+          "expr": "scrape_samples_post_metric_relabeling{job=\"gateway\"} == 0 and on (instance) up{job=\"gateway\"} == 1",
+          "for": "10m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "A gateway pod answers its scrape with none of its metrics.",
+            "description": "The gateway at {{ $labels.instance }} has answered for 10 minutes without a metric the collector keeps: its metric names may have changed."
+          }
+        },
+        {
+          "alert": "GatewayErrors",
+          "expr": "sum(rate(agentgateway_requests_total{status=~\"5..\"}[5m])) / sum(rate(agentgateway_requests_total[5m])) > 0.05 and sum(rate(agentgateway_requests_total[5m])) > 0.1",
+          "for": "10m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "More than 5% of the gateway's requests fail with a server error.",
+            "description": "{{ $value | humanizePercentage }} of requests through the gateway ended with a 5xx status over the last 5 minutes."
+          }
+        }
+      ]
+    },
+    {
+      "name": "components",
+      "rules": [
+        {
+          "alert": "ComponentMissing",
+          "expr": "absent(up{job=\"collector\"}) or absent(up{job=\"metrics-store\"}) or absent(up{job=\"log-store\"}) or absent(up{job=\"trace-store\"}) or absent(up{job=\"trace-store-volume\"})",
+          "for": "10m",
+          "labels": {
+            "severity": "critical"
+          },
+          "annotations": {
+            "summary": "An observability component reports no health.",
+            "description": "No {{ $labels.job }} health series reached the metrics store for 10 minutes: the collector is not running, or the component's Service does not exist."
+          }
+        },
+        {
+          "alert": "ComponentDown",
+          "expr": "up{job=~\"collector|metrics-store|log-store|trace-store|trace-store-volume\"} == 0",
+          "for": "5m",
+          "labels": {
+            "severity": "critical"
+          },
+          "annotations": {
+            "summary": "An observability component does not answer.",
+            "description": "The collector could not scrape {{ $labels.job }} at {{ $labels.instance }} for 5 minutes."
+          }
+        }
+      ]
+    },
+    {
+      "name": "collector",
+      "rules": [
+        {
+          "alert": "CollectorRefusingData",
+          "expr": "sum by (receiver) (rate(otelcol_receiver_refused_spans_total[5m])) > 0 or sum by (receiver) (rate(otelcol_receiver_refused_metric_points_total[5m])) > 0 or sum by (receiver) (rate(otelcol_receiver_refused_log_records_total[5m])) > 0",
+          "for": "10m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "The collector refuses data it receives.",
+            "description": "Receiver {{ $labels.receiver }} refused data for 10 minutes, usually because the collector is near its memory limit."
+          }
+        },
+        {
+          "alert": "CollectorDroppingData",
+          "expr": "sum by (exporter) (rate(otelcol_exporter_send_failed_spans_total[5m])) > 0 or sum by (exporter) (rate(otelcol_exporter_send_failed_metric_points_total[5m])) > 0 or sum by (exporter) (rate(otelcol_exporter_send_failed_log_records_total[5m])) > 0 or sum by (exporter) (rate(otelcol_exporter_enqueue_failed_spans_total[5m])) > 0 or sum by (exporter) (rate(otelcol_exporter_enqueue_failed_metric_points_total[5m])) > 0 or sum by (exporter) (rate(otelcol_exporter_enqueue_failed_log_records_total[5m])) > 0",
+          "for": "5m",
+          "labels": {
+            "severity": "critical"
+          },
+          "annotations": {
+            "summary": "The collector drops data it could not send.",
+            "description": "Exporter {{ $labels.exporter }} failed to send or queue data for 5 minutes; that data is lost."
+          }
+        },
+        {
+          "alert": "CollectorQueueNearlyFull",
+          "expr": "max by (exporter) (otelcol_exporter_queue_size / otelcol_exporter_queue_capacity) > 0.8",
+          "for": "10m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "An exporter's queue is more than four fifths full.",
+            "description": "Exporter {{ $labels.exporter }}'s queue is {{ $value | humanizePercentage }} full: its store is slow or refusing data, and a full queue drops data."
+          }
+        }
+      ]
+    },
+    {
+      "name": "metrics-store",
+      "rules": [
+        {
+          "alert": "MetricsStoreNearSizeLimit",
+          "expr": "(prometheus_tsdb_storage_blocks_bytes + prometheus_tsdb_wal_storage_size_bytes) / prometheus_tsdb_retention_limit_bytes > 0.9 and prometheus_tsdb_retention_limit_bytes > 0",
+          "for": "1h",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "The metrics store is close to its size limit.",
+            "description": "The metrics store holds {{ $value | humanizePercentage }} of its size limit; past it, the oldest data is deleted before its retention time."
+          }
+        },
+        {
+          "alert": "MetricsStoreStorageFailing",
+          "expr": "increase(prometheus_tsdb_compactions_failed_total[1h]) > 0 or increase(prometheus_tsdb_head_truncations_failed_total[1h]) > 0 or increase(prometheus_tsdb_wal_corruptions_total[1h]) > 0",
+          "labels": {
+            "severity": "critical"
+          },
+          "annotations": {
+            "summary": "The metrics store fails to compact or write its storage.",
+            "description": "Compactions, head truncations or the write-ahead log failed in the last hour; the volume may fill or data may be lost."
+          }
+        },
+        {
+          "alert": "MetricsStoreConfigReloadFailed",
+          "expr": "prometheus_config_last_reload_successful == 0",
+          "for": "10m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "The metrics store could not load its configuration or rules.",
+            "description": "The last configuration reload failed, so the store runs an older configuration and rule set."
+          }
+        },
+        {
+          "alert": "MetricsStoreRulesFailing",
+          "expr": "increase(prometheus_rule_evaluation_failures_total[10m]) > 0",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "Alerting rules fail to evaluate.",
+            "description": "Rules failed to evaluate in the last 10 minutes; the alerts they hold cannot fire."
+          }
+        },
+        {
+          "alert": "MetricsStoreNotificationsFailing",
+          "expr": "increase(prometheus_notifications_errors_total[10m]) > 0 or increase(prometheus_notifications_dropped_total[10m]) > 0",
+          "for": "10m",
+          "labels": {
+            "severity": "critical"
+          },
+          "annotations": {
+            "summary": "The metrics store cannot send alerts.",
+            "description": "Alerts failed to reach the alert manager or were dropped in the last 10 minutes."
+          }
+        },
+        {
+          "alert": "AlertManagerNotFound",
+          "expr": "max(prometheus_notifications_alertmanagers_discovered) < 1",
+          "for": "10m",
+          "labels": {
+            "severity": "critical"
+          },
+          "annotations": {
+            "summary": "The metrics store finds no alert manager.",
+            "description": "No alert manager was discovered for 10 minutes, so alerts go nowhere: the alerts module is not installed or not running."
+          }
+        }
+      ]
+    },
+    {
+      "name": "log-store",
+      "rules": [
+        {
+          "alert": "LogStoreDiskNearlyFull",
+          "expr": "loki_ingester_wal_disk_usage_percent > 0.8",
+          "for": "10m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "The log store's disk is more than four fifths full.",
+            "description": "The disk under the log store's write-ahead log is {{ $value | humanizePercentage }} full. Where the storage class does not hold a volume's size (k3d), this is the node's disk, which every store shares."
+          }
+        },
+        {
+          "alert": "LogStoreWritesFailing",
+          "expr": "increase(loki_ingester_wal_disk_full_failures_total[10m]) > 0 or increase(loki_ingester_chunks_flush_failures_total[15m]) > 0",
+          "labels": {
+            "severity": "critical"
+          },
+          "annotations": {
+            "summary": "The log store fails to write.",
+            "description": "The log store's write-ahead log found its disk full, or chunks failed to flush, in the last minutes."
+          }
+        },
+        {
+          "alert": "LogStoreDiscarding",
+          "expr": "sum by (reason) (rate(loki_discarded_samples_total[5m])) > 0",
+          "for": "15m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "The log store refuses log lines.",
+            "description": "Lines are refused for {{ $labels.reason }} for 15 minutes; they are lost after the collector's retries."
+          }
+        },
+        {
+          "alert": "LogStorePanics",
+          "expr": "increase(loki_panic_total[10m]) > 0",
+          "labels": {
+            "severity": "critical"
+          },
+          "annotations": {
+            "summary": "The log store recovered from a panic.",
+            "description": "A part of the log store panicked in the last 10 minutes."
+          }
+        },
+        {
+          "alert": "LogStoreRetentionStalled",
+          "expr": "(time() - loki_compactor_apply_retention_last_successful_run_timestamp_seconds > 10800) and on (instance) sum_over_time(up{job=\"log-store\"}[3h]) >= 340",
+          "for": "15m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "The log store has not applied its retention for 3 hours.",
+            "description": "Without retention passes, old logs are not deleted and the volume fills."
+          }
+        }
+      ]
+    },
+    {
+      "name": "trace-store",
+      "rules": [
+        {
+          "alert": "TraceStoreFlushFailing",
+          "expr": "increase(tempo_live_store_local_flush_failed_retries_total[30m]) > 0 or increase(tempo_live_store_failed_completions_total[30m]) > 0",
+          "labels": {
+            "severity": "critical"
+          },
+          "annotations": {
+            "summary": "The trace store fails to write its blocks.",
+            "description": "A block's flush to storage failed again on its retry, or a block failed to complete, in the last 30 minutes; a block that is not flushed stays on the volume, and is retried until it is."
+          }
+        },
+        {
+          "alert": "TraceStoreFlushRetrying",
+          "expr": "increase(tempo_live_store_local_failed_flushes_total[30m]) > 0",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "A trace store flush failed and is retried.",
+            "description": "A flush from the live store to storage failed in the last 30 minutes; the block is retried until it is written."
+          }
+        },
+        {
+          "alert": "TraceStoreBlocksNotCompleted",
+          "expr": "tempo_live_store_complete_queue_length > 0 and on (instance) increase(tempo_live_store_blocks_completed_total[30m]) == 0",
+          "for": "15m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "The trace store's live store does not complete its write-ahead blocks.",
+            "description": "{{ $value }} write-ahead blocks wait for completion, and none has completed for 45 minutes."
+          }
+        },
+        {
+          "alert": "TraceStoreBlocksNotCleared",
+          "expr": "increase(tempo_live_store_local_blocks_flushed_total[1h] offset 1h) > 0 unless on (instance) (sum by (instance) (increase(tempo_live_store_blocks_cleared_total{block_type=\"complete\"}[2h])) > 0 or count by (instance) (tempo_live_store_blocks_cleared_total{block_type=\"complete\"}) unless on (instance) count by (instance) (tempo_live_store_blocks_cleared_total{block_type=\"complete\"} offset 2h))",
+          "for": "15m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "The trace store's live store does not clear its flushed blocks.",
+            "description": "Blocks were flushed to storage one to two hours ago, and none has been cleared from the live store in the last two hours; they are cleared about 30 minutes after their flush, and stay on the volume until then."
+          }
+        },
+        {
+          "alert": "TraceStoreRetentionStalled",
+          "expr": "(increase(tempodb_retention_duration_seconds_count[3h]) < 1 and on (instance) count by (instance) (tempodb_blocklist_length) > 0) and on (instance) sum_over_time(up{job=\"trace-store\"}[3h]) >= 340",
+          "for": "15m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "The trace store has not run retention for 3 hours while it holds blocks.",
+            "description": "Retention runs every hour, marking blocks past the retention and deleting marked ones; without it, those blocks stay and the volume fills."
+          }
+        },
+        {
+          "alert": "TraceStoreStorageErrors",
+          "expr": "increase(tempodb_retention_errors_total[1h]) > 0 or increase(tempodb_compaction_errors_total[1h]) > 0",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "The trace store's retention or compaction fails.",
+            "description": "Retention or compaction failed in the last hour; old blocks may not be deleted."
+          }
+        },
+        {
+          "alert": "TraceStoreVolumeNearlyFull",
+          "expr": "1 - node_filesystem_avail_bytes{job=\"trace-store-volume\", mountpoint=\"/var/tempo\"} / node_filesystem_size_bytes{job=\"trace-store-volume\", mountpoint=\"/var/tempo\"} > 0.8",
+          "for": "10m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "The trace store's volume is more than four fifths full.",
+            "description": "The filesystem under the trace store's volume is {{ $value | humanizePercentage }} full. Where the storage class does not hold a volume's size (k3d), this is the node's disk."
+          }
+        },
+        {
+          "alert": "TraceStoreDiscarding",
+          "expr": "sum by (reason) (rate(tempo_discarded_spans_total[5m])) > 0",
+          "for": "15m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "The trace store refuses spans.",
+            "description": "Spans are refused for {{ $labels.reason }} for 15 minutes; they are lost after the collector's retries."
+          }
+        }
+      ]
+    }
+  ]
+}

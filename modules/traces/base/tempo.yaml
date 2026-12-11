@@ -63,6 +63,28 @@ spec:
           volumeMounts:
             - {name: config, mountPath: /conf, readOnly: true}
             - {name: data, mountPath: /var/tempo}
+        # The store reports no use of its volume, so this reports the volume's filesystem (on k3d,
+        # the node's disk under it) and nothing else, read-only.
+        - name: volume-metrics
+          image: quay.io/prometheus/node-exporter:v1.13.1@sha256:011e2d12c5bff759b90804bda642664775d7b4b127bf5148539bb82d3f590bb7
+          args:
+            - --collector.disable-defaults
+            - --collector.filesystem
+            - --collector.filesystem.mount-points-include=^/var/tempo$
+            - --web.disable-exporter-metrics
+            - --web.listen-address=:9100
+          ports:
+            - {name: volume-metrics, containerPort: 9100}
+          resources:
+            requests: {cpu: 5m, memory: 16Mi}
+            limits: {memory: 64Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: data, mountPath: /var/tempo, readOnly: true}
       volumes:
         - name: config
           configMap:
@@ -88,9 +110,10 @@ spec:
     - {name: otlp-grpc, port: 4317, targetPort: otlp-grpc}
     - {name: http, port: 3200, targetPort: http}
     - {name: metrics, port: 3101, targetPort: metrics}
+    - {name: volume-metrics, port: 9100, targetPort: volume-metrics}
 ---
 # Only the telemetry collector reaches the store: its OTLP port to send spans, and the internal
-# listener to read the store's own metrics, never the query API. The kubelet's probes are not pod
+# listener and the volume's metrics to read the store's health, never the query API. The kubelet's probes are not pod
 # traffic.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -113,3 +136,4 @@ spec:
       ports:
         - {protocol: TCP, port: 4317}
         - {protocol: TCP, port: 3101}
+        - {protocol: TCP, port: 9100}

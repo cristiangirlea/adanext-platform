@@ -1,0 +1,713 @@
+# Unit tests for the telemetry module's alerting rules (base/rules.json), run by `make rules`:
+# each alert fires on series in its state, and stays silent where a mistake would make it noisy.
+# Series names are the ones the metrics store holds (OTLP adds `_total` to counters).
+rule_files:
+  - ../base/rules.json
+evaluation_interval: 1m
+tests:
+  # The gateway.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="127.0.0.1:8888"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: GatewayMetricsMissing
+        exp_alerts:
+          - exp_labels: {severity: critical, job: gateway}
+            exp_annotations:
+              summary: "The collector finds no gateway to scrape."
+              description: "No gateway pod's metrics reached the metrics store for 10 minutes: the gateway is not running, or the collector cannot find or reach it."
+  - interval: 1m
+    input_series:
+      - series: 'up{job="gateway", instance="10.0.0.1:15020"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: GatewayMetricsMissing
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: GatewayDown
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'up{job="gateway", instance="10.0.0.1:15020"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: GatewayDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: gateway, instance: "10.0.0.1:15020"}
+            exp_annotations:
+              summary: "A gateway pod does not answer its metrics scrape."
+              description: "The collector could not scrape the gateway at 10.0.0.1:15020 for 5 minutes."
+  - interval: 1m
+    input_series:
+      - series: 'up{job="gateway", instance="10.0.0.1:15020"}'
+        values: '1x20'
+      - series: 'scrape_samples_post_metric_relabeling{job="gateway", instance="10.0.0.1:15020"}'
+        values: '0x20'
+      - series: 'up{job="gateway", instance="10.0.0.2:15020"}'
+        values: '1x20'
+      - series: 'scrape_samples_post_metric_relabeling{job="gateway", instance="10.0.0.2:15020"}'
+        values: '120x20'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: GatewaySendsNoMetrics
+        exp_alerts:
+          - exp_labels: {severity: warning, job: gateway, instance: "10.0.0.1:15020"}
+            exp_annotations:
+              summary: "A gateway pod answers its scrape with none of its metrics."
+              description: "The gateway at 10.0.0.1:15020 has answered for 10 minutes without a metric the collector keeps: its metric names may have changed."
+      - eval_time: 11m
+        alertname: GatewayDown
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", status="200"}'
+        values: '0+60x20'
+      - series: 'agentgateway_requests_total{job="gateway", status="500"}'
+        values: '0+10x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: GatewayErrors
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "More than 5% of the gateway's requests fail with a server error."
+              description: "14.29% of requests through the gateway ended with a 5xx status over the last 5 minutes."
+  # A client's errors (4xx) and a quiet gateway are not the gateway's errors.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", status="200"}'
+        values: '0+60x20'
+      - series: 'agentgateway_requests_total{job="gateway", status="401"}'
+        values: '0+60x20'
+      - series: 'agentgateway_requests_total{job="gateway", status="503"}'
+        values: '0+1x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: GatewayErrors
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", status="500"}'
+        values: '0+1x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: GatewayErrors
+        exp_alerts: []
+
+  # The components' health jobs.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="127.0.0.1:8888"}'
+        values: '1x15'
+      - series: 'up{job="metrics-store", instance="10.0.0.3:9090"}'
+        values: '1x15'
+      - series: 'up{job="log-store", instance="10.0.0.4:3100"}'
+        values: '1x15'
+      - series: 'up{job="trace-store-volume", instance="10.0.0.5:9100"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: ComponentMissing
+        exp_alerts:
+          - exp_labels: {severity: critical, job: trace-store}
+            exp_annotations:
+              summary: "An observability component reports no health."
+              description: "No trace-store health series reached the metrics store for 10 minutes: the collector is not running, or the component's Service does not exist."
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="127.0.0.1:8888"}'
+        values: '1x15'
+      - series: 'up{job="metrics-store", instance="10.0.0.3:9090"}'
+        values: '1x15'
+      - series: 'up{job="log-store", instance="10.0.0.4:3100"}'
+        values: '0x15'
+      - series: 'up{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '1x15'
+      - series: 'up{job="trace-store-volume", instance="10.0.0.5:9100"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: ComponentMissing
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: ComponentDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: log-store, instance: "10.0.0.4:3100"}
+            exp_annotations:
+              summary: "An observability component does not answer."
+              description: "The collector could not scrape log-store at 10.0.0.4:3100 for 5 minutes."
+
+  # A stopped collector stops every health series, its own too: each job is reported missing.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="127.0.0.1:8888"}'
+        values: '1x5'
+      - series: 'up{job="metrics-store", instance="10.0.0.3:9090"}'
+        values: '1x5'
+      - series: 'up{job="log-store", instance="10.0.0.4:3100"}'
+        values: '1x5'
+      - series: 'up{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '1x5'
+      - series: 'up{job="trace-store-volume", instance="10.0.0.5:9100"}'
+        values: '1x5'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: ComponentMissing
+        exp_alerts:
+          - exp_labels: {severity: critical, job: collector}
+            exp_annotations:
+              summary: "An observability component reports no health."
+              description: "No collector health series reached the metrics store for 10 minutes: the collector is not running, or the component's Service does not exist."
+          - exp_labels: {severity: critical, job: metrics-store}
+            exp_annotations:
+              summary: "An observability component reports no health."
+              description: "No metrics-store health series reached the metrics store for 10 minutes: the collector is not running, or the component's Service does not exist."
+          - exp_labels: {severity: critical, job: log-store}
+            exp_annotations:
+              summary: "An observability component reports no health."
+              description: "No log-store health series reached the metrics store for 10 minutes: the collector is not running, or the component's Service does not exist."
+          - exp_labels: {severity: critical, job: trace-store}
+            exp_annotations:
+              summary: "An observability component reports no health."
+              description: "No trace-store health series reached the metrics store for 10 minutes: the collector is not running, or the component's Service does not exist."
+          - exp_labels: {severity: critical, job: trace-store-volume}
+            exp_annotations:
+              summary: "An observability component reports no health."
+              description: "No trace-store-volume health series reached the metrics store for 10 minutes: the collector is not running, or the component's Service does not exist."
+
+  # The collector.
+  - interval: 1m
+    input_series:
+      - series: 'otelcol_receiver_refused_log_records_total{job="collector", receiver="otlp", transport="grpc"}'
+        values: '0+10x20'
+      - series: 'otelcol_receiver_refused_spans_total{job="collector", receiver="otlp", transport="grpc"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: CollectorRefusingData
+        exp_alerts:
+          - exp_labels: {severity: warning, receiver: otlp}
+            exp_annotations:
+              summary: "The collector refuses data it receives."
+              description: "Receiver otlp refused data for 10 minutes, usually because the collector is near its memory limit."
+  - interval: 1m
+    input_series:
+      # A failure in a later signal of the same exporter is not hidden by a quiet earlier one.
+      - series: 'otelcol_exporter_send_failed_metric_points_total{job="collector", exporter="otlp_http/logs"}'
+        values: '0x10'
+      - series: 'otelcol_exporter_send_failed_log_records_total{job="collector", exporter="otlp_http/logs"}'
+        values: '0+5x10'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: CollectorDroppingData
+        exp_alerts:
+          - exp_labels: {severity: critical, exporter: otlp_http/logs}
+            exp_annotations:
+              summary: "The collector drops data it could not send."
+              description: "Exporter otlp_http/logs failed to send or queue data for 5 minutes; that data is lost."
+  - interval: 1m
+    input_series:
+      - series: 'otelcol_exporter_queue_size{job="collector", exporter="otlp_http/logs", data_type="logs"}'
+        values: '900x15'
+      - series: 'otelcol_exporter_queue_capacity{job="collector", exporter="otlp_http/logs", data_type="logs"}'
+        values: '1000x15'
+      - series: 'otelcol_exporter_queue_size{job="collector", exporter="otlp/traces", data_type="traces"}'
+        values: '10x15'
+      - series: 'otelcol_exporter_queue_capacity{job="collector", exporter="otlp/traces", data_type="traces"}'
+        values: '1000x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: CollectorQueueNearlyFull
+        exp_alerts:
+          - exp_labels: {severity: warning, exporter: otlp_http/logs}
+            exp_annotations:
+              summary: "An exporter's queue is more than four fifths full."
+              description: "Exporter otlp_http/logs's queue is 90% full: its store is slow or refusing data, and a full queue drops data."
+
+  # The metrics store.
+  - interval: 1m
+    input_series:
+      - series: 'prometheus_tsdb_storage_blocks_bytes{job="metrics-store", instance="10.0.0.3:9090"}'
+        values: '7500000000x70'
+      - series: 'prometheus_tsdb_wal_storage_size_bytes{job="metrics-store", instance="10.0.0.3:9090"}'
+        values: '300000000x70'
+      - series: 'prometheus_tsdb_retention_limit_bytes{job="metrics-store", instance="10.0.0.3:9090"}'
+        values: '8000000000x70'
+    alert_rule_test:
+      - eval_time: 61m
+        alertname: MetricsStoreNearSizeLimit
+        exp_alerts:
+          - exp_labels: {severity: warning, job: metrics-store, instance: "10.0.0.3:9090"}
+            exp_annotations:
+              summary: "The metrics store is close to its size limit."
+              description: "The metrics store holds 97.5% of its size limit; past it, the oldest data is deleted before its retention time."
+  - interval: 1m
+    input_series:
+      - series: 'prometheus_tsdb_compactions_failed_total{job="metrics-store", instance="10.0.0.3:9090"}'
+        values: '0 0 1 1 1'
+      - series: 'prometheus_config_last_reload_successful{job="metrics-store", instance="10.0.0.3:9090"}'
+        values: '0x15'
+      - series: 'prometheus_rule_evaluation_failures_total{job="metrics-store", instance="10.0.0.3:9090", rule_group="/etc/prometheus-rules/telemetry.yml;gateway"}'
+        values: '0 0 2 2 2'
+      - series: 'prometheus_notifications_errors_total{job="metrics-store", instance="10.0.0.3:9090", alertmanager="http://10.0.0.9:9093/api/v2/alerts"}'
+        values: '0+1x15'
+      - series: 'prometheus_notifications_alertmanagers_discovered{job="metrics-store", instance="10.0.0.3:9090"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: MetricsStoreStorageFailing
+        exp_alerts:
+          - exp_labels: {severity: critical, job: metrics-store, instance: "10.0.0.3:9090"}
+            exp_annotations:
+              summary: "The metrics store fails to compact or write its storage."
+              description: "Compactions, head truncations or the write-ahead log failed in the last hour; the volume may fill or data may be lost."
+      - eval_time: 11m
+        alertname: MetricsStoreConfigReloadFailed
+        exp_alerts:
+          - exp_labels: {severity: warning, job: metrics-store, instance: "10.0.0.3:9090"}
+            exp_annotations:
+              summary: "The metrics store could not load its configuration or rules."
+              description: "The last configuration reload failed, so the store runs an older configuration and rule set."
+      - eval_time: 4m
+        alertname: MetricsStoreRulesFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, job: metrics-store, instance: "10.0.0.3:9090", rule_group: "/etc/prometheus-rules/telemetry.yml;gateway"}
+            exp_annotations:
+              summary: "Alerting rules fail to evaluate."
+              description: "Rules failed to evaluate in the last 10 minutes; the alerts they hold cannot fire."
+      - eval_time: 12m
+        alertname: MetricsStoreNotificationsFailing
+        exp_alerts:
+          - exp_labels: {severity: critical, job: metrics-store, instance: "10.0.0.3:9090", alertmanager: "http://10.0.0.9:9093/api/v2/alerts"}
+            exp_annotations:
+              summary: "The metrics store cannot send alerts."
+              description: "Alerts failed to reach the alert manager or were dropped in the last 10 minutes."
+      - eval_time: 11m
+        alertname: AlertManagerNotFound
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "The metrics store finds no alert manager."
+              description: "No alert manager was discovered for 10 minutes, so alerts go nowhere: the alerts module is not installed or not running."
+  - interval: 1m
+    input_series:
+      - series: 'prometheus_tsdb_compactions_failed_total{job="metrics-store", instance="10.0.0.3:9090"}'
+        values: '0x15'
+      - series: 'prometheus_tsdb_head_truncations_failed_total{job="metrics-store", instance="10.0.0.3:9090"}'
+        values: '0x15'
+      - series: 'prometheus_tsdb_wal_corruptions_total{job="metrics-store", instance="10.0.0.3:9090"}'
+        values: '0x15'
+      - series: 'prometheus_notifications_alertmanagers_discovered{job="metrics-store", instance="10.0.0.3:9090"}'
+        values: '1x15'
+      - series: 'prometheus_tsdb_storage_blocks_bytes{job="metrics-store", instance="10.0.0.3:9090"}'
+        values: '1000000000x15'
+      - series: 'prometheus_tsdb_wal_storage_size_bytes{job="metrics-store", instance="10.0.0.3:9090"}'
+        values: '100000000x15'
+      - series: 'prometheus_tsdb_retention_limit_bytes{job="metrics-store", instance="10.0.0.3:9090"}'
+        values: '8000000000x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: MetricsStoreStorageFailing
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: AlertManagerNotFound
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: MetricsStoreNearSizeLimit
+        exp_alerts: []
+
+  # The log store.
+  - interval: 1m
+    input_series:
+      - series: 'loki_ingester_wal_disk_usage_percent{job="log-store", instance="10.0.0.4:3100"}'
+        values: '0.85x15'
+      - series: 'loki_ingester_wal_disk_full_failures_total{job="log-store", instance="10.0.0.4:3100"}'
+        values: '0 0 3 3 3'
+      - series: 'loki_discarded_samples_total{job="log-store", instance="10.0.0.4:3100", reason="rate_limited", tenant="fake", format="otlp", policy="", retention_hours="168"}'
+        values: '0+20x20'
+      - series: 'loki_panic_total{job="log-store", instance="10.0.0.4:3100"}'
+        values: '0 0 1 1 1'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: LogStoreDiskNearlyFull
+        exp_alerts:
+          - exp_labels: {severity: warning, job: log-store, instance: "10.0.0.4:3100"}
+            exp_annotations:
+              summary: "The log store's disk is more than four fifths full."
+              description: "The disk under the log store's write-ahead log is 85% full. Where the storage class does not hold a volume's size (k3d), this is the node's disk, which every store shares."
+      - eval_time: 4m
+        alertname: LogStoreWritesFailing
+        exp_alerts:
+          - exp_labels: {severity: critical, job: log-store, instance: "10.0.0.4:3100"}
+            exp_annotations:
+              summary: "The log store fails to write."
+              description: "The log store's write-ahead log found its disk full, or chunks failed to flush, in the last minutes."
+      - eval_time: 17m
+        alertname: LogStoreDiscarding
+        exp_alerts:
+          - exp_labels: {severity: warning, reason: rate_limited}
+            exp_annotations:
+              summary: "The log store refuses log lines."
+              description: "Lines are refused for rate_limited for 15 minutes; they are lost after the collector's retries."
+      - eval_time: 4m
+        alertname: LogStorePanics
+        exp_alerts:
+          - exp_labels: {severity: critical, job: log-store, instance: "10.0.0.4:3100"}
+            exp_annotations:
+              summary: "The log store recovered from a panic."
+              description: "A part of the log store panicked in the last 10 minutes."
+  - interval: 1m
+    input_series:
+      - series: 'loki_ingester_chunks_flush_failures_total{job="log-store", instance="10.0.0.4:3100"}'
+        values: '0 0 1 1 1'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: LogStoreWritesFailing
+        exp_alerts:
+          - exp_labels: {severity: critical, job: log-store, instance: "10.0.0.4:3100"}
+            exp_annotations:
+              summary: "The log store fails to write."
+              description: "The log store's write-ahead log found its disk full, or chunks failed to flush, in the last minutes."
+  # Retention: the scrape runs every 30 seconds, so 3 hours hold 360 samples of `up`; the rule
+  # waits for 340 answered ones.
+  - interval: 30s
+    input_series:
+      - series: 'up{job="log-store", instance="10.0.0.4:3100"}'
+        values: '1x500'
+      - series: 'loki_compactor_apply_retention_last_successful_run_timestamp_seconds{job="log-store", instance="10.0.0.4:3100"}'
+        values: '600x500'
+    alert_rule_test:
+      - eval_time: 4h
+        alertname: LogStoreRetentionStalled
+        exp_alerts:
+          - exp_labels: {severity: warning, job: log-store, instance: "10.0.0.4:3100"}
+            exp_annotations:
+              summary: "The log store has not applied its retention for 3 hours."
+              description: "Without retention passes, old logs are not deleted and the volume fills."
+  # Retention that never ran yet, on a store that has run for 3 hours, is stalled too; on a store
+  # that started an hour ago it is not.
+  - interval: 30s
+    input_series:
+      - series: 'up{job="log-store", instance="10.0.0.4:3100"}'
+        values: '1x500'
+      - series: 'loki_compactor_apply_retention_last_successful_run_timestamp_seconds{job="log-store", instance="10.0.0.4:3100"}'
+        values: '0x500'
+    alert_rule_test:
+      - eval_time: 4h
+        alertname: LogStoreRetentionStalled
+        exp_alerts:
+          - exp_labels: {severity: warning, job: log-store, instance: "10.0.0.4:3100"}
+            exp_annotations:
+              summary: "The log store has not applied its retention for 3 hours."
+              description: "Without retention passes, old logs are not deleted and the volume fills."
+  - interval: 30s
+    input_series:
+      - series: 'up{job="log-store", instance="10.0.0.4:3100"}'
+        values: '_x360 1x140'
+      - series: 'loki_compactor_apply_retention_last_successful_run_timestamp_seconds{job="log-store", instance="10.0.0.4:3100"}'
+        values: '_x360 0x140'
+    alert_rule_test:
+      - eval_time: 4h
+        alertname: LogStoreRetentionStalled
+        exp_alerts: []
+  # Failed scrapes do not count towards the 3 hours: half of the last 3 hours answered.
+  - interval: 30s
+    input_series:
+      - series: 'up{job="log-store", instance="10.0.0.4:3100"}'
+        values: '0x300 1x200'
+      - series: 'loki_compactor_apply_retention_last_successful_run_timestamp_seconds{job="log-store", instance="10.0.0.4:3100"}'
+        values: '0x500'
+    alert_rule_test:
+      - eval_time: 4h
+        alertname: LogStoreRetentionStalled
+        exp_alerts: []
+  # A retention pass every 10 minutes keeps it quiet.
+  - interval: 30s
+    input_series:
+      - series: 'up{job="log-store", instance="10.0.0.4:3100"}'
+        values: '1x500'
+      - series: 'loki_compactor_apply_retention_last_successful_run_timestamp_seconds{job="log-store", instance="10.0.0.4:3100"}'
+        values: '0x19 600x20 1200x20 1800x20 2400x20 3000x20 3600x20 4200x20 4800x20 5400x20 6000x20 6600x20 7200x20 7800x20 8400x20 9000x20 9600x20 10200x20 10800x20 11400x20 12000x20 12600x20 13200x20 13800x20 14400x20'
+    alert_rule_test:
+      - eval_time: 4h
+        alertname: LogStoreRetentionStalled
+        exp_alerts: []
+
+
+  # The trace store (the store falling behind on writing or deleting).
+  # A retry that failed again, 2 minutes in: an alert at once, gone once out of the window.
+  - interval: 1m
+    input_series:
+      - series: 'tempo_live_store_local_flush_failed_retries_total{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '0 0 1x60'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: TraceStoreFlushFailing
+        exp_alerts:
+          - exp_labels: {severity: critical, job: trace-store, instance: "10.0.0.5:3101"}
+            exp_annotations:
+              summary: "The trace store fails to write its blocks."
+              description: "A block's flush to storage failed again on its retry, or a block failed to complete, in the last 30 minutes; a block that is not flushed stays on the volume, and is retried until it is."
+      - eval_time: 40m
+        alertname: TraceStoreFlushFailing
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'tempo_live_store_failed_completions_total{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '0 0 1x60'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: TraceStoreFlushFailing
+        exp_alerts:
+          - exp_labels: {severity: critical, job: trace-store, instance: "10.0.0.5:3101"}
+            exp_annotations:
+              summary: "The trace store fails to write its blocks."
+              description: "A block's flush to storage failed again on its retry, or a block failed to complete, in the last 30 minutes; a block that is not flushed stays on the volume, and is retried until it is."
+  # A first failure, retried with success: a warning while in the window, never the critical alert.
+  - interval: 1m
+    input_series:
+      - series: 'tempo_live_store_local_failed_flushes_total{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '0 0 1x60'
+      - series: 'tempo_live_store_local_flush_failed_retries_total{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: TraceStoreFlushRetrying
+        exp_alerts:
+          - exp_labels: {severity: warning, job: trace-store, instance: "10.0.0.5:3101"}
+            exp_annotations:
+              summary: "A trace store flush failed and is retried."
+              description: "A flush from the live store to storage failed in the last 30 minutes; the block is retried until it is written."
+      - eval_time: 3m
+        alertname: TraceStoreFlushFailing
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: TraceStoreFlushRetrying
+        exp_alerts: []
+  # Write-ahead blocks wait and none completes: stuck. Blocks wait while others complete: turnover.
+  - interval: 1m
+    input_series:
+      - series: 'tempo_live_store_complete_queue_length{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '2x60'
+      - series: 'tempo_live_store_blocks_completed_total{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '5x60'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: TraceStoreBlocksNotCompleted
+        exp_alerts:
+          - exp_labels: {severity: warning, job: trace-store, instance: "10.0.0.5:3101"}
+            exp_annotations:
+              summary: "The trace store's live store does not complete its write-ahead blocks."
+              description: "2 write-ahead blocks wait for completion, and none has completed for 45 minutes."
+  - interval: 1m
+    input_series:
+      - series: 'tempo_live_store_complete_queue_length{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '2x60'
+      - series: 'tempo_live_store_blocks_completed_total{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '0+1x60'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: TraceStoreBlocksNotCompleted
+        exp_alerts: []
+  # Blocks flushed and none ever cleared, the cleared series never created (a fresh store whose
+  # first reclaim fails): stuck.
+  - interval: 1m
+    input_series:
+      - series: 'tempo_live_store_local_blocks_flushed_total{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '0+1x200'
+      - series: 'tempo_live_store_blocks_cleared_total{job="trace-store", instance="10.0.0.5:3101", block_type="wal"}'
+        values: '0+1x200'
+    alert_rule_test:
+      - eval_time: 140m
+        alertname: TraceStoreBlocksNotCleared
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: "10.0.0.5:3101", job: trace-store}
+            exp_annotations:
+              summary: "The trace store's live store does not clear its flushed blocks."
+              description: "Blocks were flushed to storage one to two hours ago, and none has been cleared from the live store in the last two hours; they are cleared about 30 minutes after their flush, and stay on the volume until then."
+  # Cleared before, then stuck for over 2 hours: stuck too. A labelled counter is born at 1 on its
+  # first increment, as here.
+  - interval: 1m
+    input_series:
+      - series: 'tempo_live_store_local_blocks_flushed_total{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '0+1x300'
+      - series: 'tempo_live_store_blocks_cleared_total{job="trace-store", instance="10.0.0.5:3101", block_type="complete"}'
+        values: '_x5 1+1x55 56x240'
+    alert_rule_test:
+      - eval_time: 200m
+        alertname: TraceStoreBlocksNotCleared
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: "10.0.0.5:3101", job: trace-store}
+            exp_annotations:
+              summary: "The trace store's live store does not clear its flushed blocks."
+              description: "Blocks were flushed to storage one to two hours ago, and none has been cleared from the live store in the last two hours; they are cleared about 30 minutes after their flush, and stay on the volume until then."
+  # One flush at minute 10, cleared at minute 30 (the cleared series is born then, at 1), then idle:
+  # quiet at every time after.
+  - interval: 1m
+    input_series:
+      - series: 'tempo_live_store_local_blocks_flushed_total{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '0x10 1x200'
+      - series: 'tempo_live_store_blocks_cleared_total{job="trace-store", instance="10.0.0.5:3101", block_type="complete"}'
+        values: '_x30 1x180'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: TraceStoreBlocksNotCleared
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: TraceStoreBlocksNotCleared
+        exp_alerts: []
+      - eval_time: 105m
+        alertname: TraceStoreBlocksNotCleared
+        exp_alerts: []
+      - eval_time: 120m
+        alertname: TraceStoreBlocksNotCleared
+        exp_alerts: []
+      - eval_time: 150m
+        alertname: TraceStoreBlocksNotCleared
+        exp_alerts: []
+      - eval_time: 200m
+        alertname: TraceStoreBlocksNotCleared
+        exp_alerts: []
+  # Flushed and cleared all along: quiet.
+  - interval: 1m
+    input_series:
+      - series: 'tempo_live_store_local_blocks_flushed_total{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '0+1x200'
+      - series: 'tempo_live_store_blocks_cleared_total{job="trace-store", instance="10.0.0.5:3101", block_type="complete"}'
+        values: '_x30 1+1x170'
+    alert_rule_test:
+      - eval_time: 140m
+        alertname: TraceStoreBlocksNotCleared
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'tempodb_retention_errors_total{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '0 0 1 1 1'
+      - series: 'tempo_discarded_spans_total{job="trace-store", instance="10.0.0.5:3101", reason="rate_limited", tenant="single-tenant"}'
+        values: '0+20x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: TraceStoreStorageErrors
+        exp_alerts:
+          - exp_labels: {severity: warning, job: trace-store, instance: "10.0.0.5:3101"}
+            exp_annotations:
+              summary: "The trace store's retention or compaction fails."
+              description: "Retention or compaction failed in the last hour; old blocks may not be deleted."
+      - eval_time: 17m
+        alertname: TraceStoreDiscarding
+        exp_alerts:
+          - exp_labels: {severity: warning, reason: rate_limited}
+            exp_annotations:
+              summary: "The trace store refuses spans."
+              description: "Spans are refused for rate_limited for 15 minutes; they are lost after the collector's retries."
+  # The volume, from the sidecar's filesystem series.
+  - interval: 1m
+    input_series:
+      - series: 'node_filesystem_avail_bytes{job="trace-store-volume", instance="10.0.0.5:9100", device="/dev/sde", device_error="", fstype="ext4", mountpoint="/var/tempo"}'
+        values: '1500000000x15'
+      - series: 'node_filesystem_size_bytes{job="trace-store-volume", instance="10.0.0.5:9100", device="/dev/sde", device_error="", fstype="ext4", mountpoint="/var/tempo"}'
+        values: '10000000000x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: TraceStoreVolumeNearlyFull
+        exp_alerts:
+          - exp_labels: {severity: warning, job: trace-store-volume, instance: "10.0.0.5:9100", device: /dev/sde, fstype: ext4, mountpoint: /var/tempo}
+            exp_annotations:
+              summary: "The trace store's volume is more than four fifths full."
+              description: "The filesystem under the trace store's volume is 85% full. Where the storage class does not hold a volume's size (k3d), this is the node's disk."
+  - interval: 1m
+    input_series:
+      - series: 'node_filesystem_avail_bytes{job="trace-store-volume", instance="10.0.0.5:9100", device="/dev/sde", device_error="", fstype="ext4", mountpoint="/var/tempo"}'
+        values: '5000000000x15'
+      - series: 'node_filesystem_size_bytes{job="trace-store-volume", instance="10.0.0.5:9100", device="/dev/sde", device_error="", fstype="ext4", mountpoint="/var/tempo"}'
+        values: '10000000000x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: TraceStoreVolumeNearlyFull
+        exp_alerts: []
+  # Retention: none in 3 hours while the store holds blocks and has answered for 3 hours.
+  - interval: 30s
+    input_series:
+      - series: 'up{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '1x500'
+      - series: 'tempodb_retention_duration_seconds_count{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '4x500'
+      - series: 'tempodb_blocklist_length{job="trace-store", instance="10.0.0.5:3101", tenant="single-tenant"}'
+        values: '10x500'
+    alert_rule_test:
+      - eval_time: 4h
+        alertname: TraceStoreRetentionStalled
+        exp_alerts:
+          - exp_labels: {severity: warning, job: trace-store, instance: "10.0.0.5:3101"}
+            exp_annotations:
+              summary: "The trace store has not run retention for 3 hours while it holds blocks."
+              description: "Retention runs every hour, marking blocks past the retention and deleting marked ones; without it, those blocks stay and the volume fills."
+  # Only blocks marked for deletion left: the store reports a blocklist of 0, still held, still reported.
+  - interval: 30s
+    input_series:
+      - series: 'up{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '1x500'
+      - series: 'tempodb_retention_duration_seconds_count{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '4x500'
+      - series: 'tempodb_blocklist_length{job="trace-store", instance="10.0.0.5:3101", tenant="single-tenant"}'
+        values: '0x500'
+    alert_rule_test:
+      - eval_time: 4h
+        alertname: TraceStoreRetentionStalled
+        exp_alerts:
+          - exp_labels: {severity: warning, job: trace-store, instance: "10.0.0.5:3101"}
+            exp_annotations:
+              summary: "The trace store has not run retention for 3 hours while it holds blocks."
+              description: "Retention runs every hour, marking blocks past the retention and deleting marked ones; without it, those blocks stay and the volume fills."
+  # Hourly retention passes, an empty store, a fresh start and a store that mostly did not answer
+  # keep it quiet.
+  - interval: 30s
+    input_series:
+      - series: 'up{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '1x500'
+      - series: 'tempodb_retention_duration_seconds_count{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '0x119 1x120 2x120 3x120 4x20'
+      - series: 'tempodb_blocklist_length{job="trace-store", instance="10.0.0.5:3101", tenant="single-tenant"}'
+        values: '10x500'
+    alert_rule_test:
+      - eval_time: 4h
+        alertname: TraceStoreRetentionStalled
+        exp_alerts: []
+  - interval: 30s
+    input_series:
+      - series: 'up{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '1x500'
+      - series: 'tempodb_retention_duration_seconds_count{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '0x500'
+    alert_rule_test:
+      - eval_time: 4h
+        alertname: TraceStoreRetentionStalled
+        exp_alerts: []
+  - interval: 30s
+    input_series:
+      - series: 'up{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '_x360 1x140'
+      - series: 'tempodb_retention_duration_seconds_count{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '_x360 0x140'
+      - series: 'tempodb_blocklist_length{job="trace-store", instance="10.0.0.5:3101", tenant="single-tenant"}'
+        values: '_x360 10x140'
+    alert_rule_test:
+      - eval_time: 4h
+        alertname: TraceStoreRetentionStalled
+        exp_alerts: []
+  - interval: 30s
+    input_series:
+      - series: 'up{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '0x300 1x200'
+      - series: 'tempodb_retention_duration_seconds_count{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '0x500'
+      - series: 'tempodb_blocklist_length{job="trace-store", instance="10.0.0.5:3101", tenant="single-tenant"}'
+        values: '10x500'
+    alert_rule_test:
+      - eval_time: 4h
+        alertname: TraceStoreRetentionStalled
+        exp_alerts: []

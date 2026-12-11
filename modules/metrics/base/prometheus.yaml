@@ -41,6 +41,9 @@ spec:
             # Below the volume's 10 Gi, so the disk never fills before old data is dropped.
             - --storage.tsdb.retention.size=8GB
             - --web.enable-otlp-receiver
+            # Rule files change without a restart (their ConfigMaps have fixed names).
+            - --config.auto-reload
+            - --config.auto-reload-interval=30s
           ports:
             - {name: http, containerPort: 9090}
           readinessProbe:
@@ -60,11 +63,19 @@ spec:
               drop: [ALL]
           volumeMounts:
             - {name: config, mountPath: /etc/prometheus, readOnly: true}
+            - {name: rules, mountPath: /etc/prometheus-rules, readOnly: true}
             - {name: data, mountPath: /prometheus}
       volumes:
         - name: config
           configMap:
             name: prometheus-config
+        # One ConfigMap per module that has alerting rules, each optional so the store starts
+        # without that module (docs/decisions/0013).
+        - name: rules
+          projected:
+            sources:
+              - configMap: {name: rules-alerts, optional: true}
+              - configMap: {name: rules-telemetry, optional: true}
   volumeClaimTemplates:
     - metadata:
         name: data

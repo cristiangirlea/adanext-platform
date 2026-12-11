@@ -102,7 +102,7 @@
                 "source_labels": [
                   "__name__"
                 ],
-                "regex": "(prometheus_ready|prometheus_build_info|prometheus_config_last_reload_successful|prometheus_tsdb_head_series|prometheus_tsdb_storage_blocks_bytes|prometheus_tsdb_wal_storage_size_bytes|prometheus_tsdb_retention_limit_bytes|prometheus_tsdb_compactions_failed|prometheus_tsdb_head_truncations_failed|prometheus_tsdb_wal_corruptions|prometheus_tsdb_size_retentions|prometheus_tsdb_time_retentions|prometheus_tsdb_out_of_order_samples|prometheus_notifications_dropped|prometheus_notifications_errors|prometheus_notifications_queue_length|prometheus_notifications_queue_capacity|prometheus_notifications_alertmanagers_discovered|process_resident_memory_bytes)(_total|_bucket|_count|_sum)?",
+                "regex": "(prometheus_ready|prometheus_build_info|prometheus_config_last_reload_successful|prometheus_tsdb_head_series|prometheus_tsdb_storage_blocks_bytes|prometheus_tsdb_wal_storage_size_bytes|prometheus_tsdb_retention_limit_bytes|prometheus_tsdb_compactions_failed|prometheus_tsdb_head_truncations_failed|prometheus_tsdb_wal_corruptions|prometheus_tsdb_size_retentions|prometheus_tsdb_time_retentions|prometheus_tsdb_out_of_order_samples|prometheus_rule_evaluation_failures|prometheus_notifications_dropped|prometheus_notifications_errors|prometheus_notifications_queue_length|prometheus_notifications_queue_capacity|prometheus_notifications_alertmanagers_discovered|process_resident_memory_bytes)(_total|_bucket|_count|_sum)?",
                 "action": "keep"
               }
             ]
@@ -156,7 +156,34 @@
                 "source_labels": [
                   "__name__"
                 ],
-                "regex": "(tempo_build_info|tempo_live_store_ready|tempo_live_store_local_failed_flushes|tempo_live_store_failed_completions|tempo_live_store_complete_queue_length|tempo_live_store_blocks_completed|tempo_live_store_local_blocks_flushed|tempo_distributor_spans_received|tempo_discarded_spans|tempodb_retention_deleted|tempodb_retention_errors|tempodb_retention_marked_for_deletion|tempodb_compaction_errors|tempodb_blocklist_length|process_resident_memory_bytes)(_total|_bucket|_count|_sum)?",
+                "regex": "(tempo_build_info|tempo_live_store_ready|tempo_live_store_local_failed_flushes|tempo_live_store_failed_completions|tempo_live_store_complete_queue_length|tempo_live_store_local_flush_failed_retries|tempo_live_store_blocks_completed|tempo_live_store_local_blocks_flushed|tempo_live_store_blocks_cleared|tempo_distributor_spans_received|tempo_discarded_spans|tempodb_retention_deleted|tempodb_retention_errors|tempodb_retention_marked_for_deletion|tempodb_retention_duration_seconds|tempodb_compaction_errors|tempodb_blocklist_length|process_resident_memory_bytes)(_total|_bucket|_count|_sum)?",
+                "action": "keep"
+              }
+            ]
+          },
+          {
+            "job_name": "trace-store-volume",
+            "scrape_interval": "30s",
+            "dns_sd_configs": [
+              {
+                "names": [
+                  "tempo.traces.svc"
+                ],
+                "type": "A",
+                "port": 9100,
+                "refresh_interval": "30s"
+              }
+            ],
+            "follow_redirects": false,
+            "body_size_limit": "10MB",
+            "sample_limit": 20000,
+            "label_limit": 32,
+            "metric_relabel_configs": [
+              {
+                "source_labels": [
+                  "__name__"
+                ],
+                "regex": "(node_filesystem_avail_bytes|node_filesystem_size_bytes|node_filesystem_device_error)(_total|_bucket|_count|_sum)?",
                 "action": "keep"
               }
             ]
@@ -225,7 +252,7 @@
         {
           "context": "datapoint",
           "statements": [
-            "keep_matching_keys(datapoint.attributes, \"^(alertmanager|branch|data_type|exporter|format|goarch|goos|goversion|is_internal_stream|otel_signal|policy|processor|reason|receiver|retention_hours|revision|server_address|server_port|tags|tenant|transport|type|url_path|version)$\")",
+            "keep_matching_keys(datapoint.attributes, \"^(alertmanager|block_type|branch|data_type|device|device_error|exporter|format|fstype|goarch|goos|goversion|is_internal_stream|mountpoint|otel_signal|policy|processor|reason|receiver|retention_hours|revision|rule_group|server_address|server_port|tags|tenant|transport|type|url_path|version)$\")",
             "set(datapoint.exemplars, nil) where metric.type != METRIC_DATA_TYPE_SUMMARY"
           ]
         }
