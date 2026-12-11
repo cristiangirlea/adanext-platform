@@ -1,6 +1,7 @@
-# The OpenTelemetry Collector. It reads the gateway's metrics from its pods, keeps only the labels
-# collector.json allows (company, never a user), and sends them to the metrics store over OTLP. It
-# may list pods in the gateway's namespace and nothing else.
+# The OpenTelemetry Collector. It reads the gateway's metrics from its pods and keeps only the labels
+# collector.json allows (company, never a user); it receives the gateway's traces over OTLP and
+# removes secrets from them. Metrics go to the metrics store, traces to the trace store. It may list
+# pods in the gateway's namespace and nothing else.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -44,7 +45,8 @@ metadata:
   labels:
     app: otel-collector
 spec:
-  # One replica: two would scrape every gateway pod twice.
+  # One replica: two would scrape every gateway pod twice. While it restarts, the gateway's traces
+  # for that moment are lost; metrics are read again on the next scrape.
   replicas: 1
   selector:
     matchLabels:
@@ -72,6 +74,7 @@ spec:
               value: 400MiB
           ports:
             - {name: health, containerPort: 13133}
+            - {name: otlp-grpc, containerPort: 4317}
           readinessProbe:
             httpGet: {path: /, port: health}
             periodSeconds: 10
@@ -94,7 +97,18 @@ spec:
           configMap:
             name: otel-collector-config
 ---
-# The collector takes no data in: no pod may connect to it. The kubelet's probes are not pod
+apiVersion: v1
+kind: Service
+metadata:
+  name: otel-collector
+  namespace: telemetry
+spec:
+  selector:
+    app: otel-collector
+  ports:
+    - {name: otlp-grpc, port: 4317, targetPort: otlp-grpc}
+---
+# Only the gateway's pods may connect, and only to send traces. The kubelet's probes are not pod
 # traffic.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -106,4 +120,13 @@ spec:
     matchLabels:
       app: otel-collector
   policyTypes: [Ingress]
-  ingress: []
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: agentgateway-system
+          podSelector:
+            matchLabels:
+              gateway.networking.k8s.io/gateway-name: agentgateway-proxy
+      ports:
+        - {protocol: TCP, port: 4317}

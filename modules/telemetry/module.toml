@@ -1,6 +1,6 @@
 name = "telemetry"
-description = "The OpenTelemetry Collector every signal passes through: it reads the gateway's metrics, labels them by company, removes anything that names a user, and sends them to the metrics store."
-needs = ["gateway", "metrics"]
+description = "The OpenTelemetry Collector every signal passes through: it reads the gateway's metrics and receives its traces, labels both by company, removes user labels from metrics and secrets from traces, and sends them to the metrics and trace stores."
+needs = ["gateway", "metrics", "traces"]
 provides = ["telemetry-pipeline"]
 values = []
 profiles = ["local"]

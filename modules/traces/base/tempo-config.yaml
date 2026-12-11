@@ -1,0 +1,30 @@
+# Tempo as one process: it receives, stores, compacts and answers queries. Everything it writes is
+# under /var/tempo, which is the volume.
+server:
+  http_listen_port: 3200
+  grpc_listen_port: 9095
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+          max_recv_msg_size_mib: 4
+storage:
+  trace:
+    backend: local
+    local:
+      path: /var/tempo/traces
+    wal:
+      path: /var/tempo/wal
+# Retention is planned by the scheduler and carried out by the worker; both read it.
+backend_scheduler:
+  provider:
+    compaction:
+      compaction:
+        block_retention: 72h
+backend_worker:
+  compaction:
+    block_retention: 72h
+usage_report:
+  reporting_enabled: false

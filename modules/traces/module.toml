@@ -1,0 +1,6 @@
+name = "traces"
+description = "The trace store: Tempo, which takes traces over OTLP from the telemetry collector and keeps them for three days."
+needs = []
+provides = ["trace-store"]
+values = []
+profiles = ["local"]
