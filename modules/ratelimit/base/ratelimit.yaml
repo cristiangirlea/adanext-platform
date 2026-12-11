@@ -212,7 +212,7 @@ spec:
   podSelector:
     matchLabels:
       app: ratelimit
-  policyTypes: [Ingress]
+  policyTypes: [Ingress, Egress]
   ingress:
     - from:
         - namespaceSelector:
@@ -232,6 +232,26 @@ spec:
               app: otel-collector
       ports:
         - {protocol: TCP, port: 9090}
+  # What it reaches; anything else is refused.
+  egress:
+    # The cluster's DNS.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    # Its store.
+    - to:
+        - podSelector:
+            matchLabels:
+              app: ratelimit-store
+      ports:
+        - {protocol: TCP, port: 6379}
 ---
 # Only the service reaches the store: its keys name users and companies.
 apiVersion: networking.k8s.io/v1
@@ -243,7 +263,7 @@ spec:
   podSelector:
     matchLabels:
       app: ratelimit-store
-  policyTypes: [Ingress]
+  policyTypes: [Ingress, Egress]
   ingress:
     - from:
         - podSelector:
@@ -251,6 +271,8 @@ spec:
               app: ratelimit
       ports:
         - {protocol: TCP, port: 6379}
+  # It reaches nothing.
+  egress: []
 ---
 # Lets the gateway module's policy name the service in this namespace (its global limit's backendRef).
 apiVersion: gateway.networking.k8s.io/v1beta1

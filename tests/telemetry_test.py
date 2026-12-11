@@ -596,6 +596,7 @@ class RenderTest(unittest.TestCase):
         # its volume's, never the query API (3200), which only the dashboards module's Grafana reads.
         doc = self.one("traces", "NetworkPolicy", "tempo")
         self.assertEqual(doc[doc.index("spec:"):].rstrip(), """spec:
+  egress: []
   ingress:
   - from:
     - namespaceSelector:
@@ -625,13 +626,15 @@ class RenderTest(unittest.TestCase):
     matchLabels:
       app: tempo
   policyTypes:
-  - Ingress""")
+  - Ingress
+  - Egress""")
 
     def test_only_the_collector_and_grafana_reach_the_log_store(self):
         # The whole spec, so no added rule (an empty one admits everyone) or extra port gets through:
         # the collector on Loki's own port, Grafana on the read-only query port.
         doc = self.one("logs", "NetworkPolicy", "loki")
         self.assertEqual(doc[doc.index("spec:"):].rstrip(), """spec:
+  egress: []
   ingress:
   - from:
     - namespaceSelector:
@@ -657,7 +660,8 @@ class RenderTest(unittest.TestCase):
     matchLabels:
       app: loki
   policyTypes:
-  - Ingress""")
+  - Ingress
+  - Egress""")
 
     @staticmethod
     def block(doc, key, indent):
@@ -889,6 +893,29 @@ class RenderTest(unittest.TestCase):
         # The whole spec, so no added rule (an empty one admits everyone) or extra port gets through.
         doc = self.one("metrics", "NetworkPolicy", "prometheus")
         self.assertEqual(doc[doc.index("spec:"):].rstrip(), """spec:
+  egress:
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  - ports:
+    - port: 9093
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: alerts
+      podSelector:
+        matchLabels:
+          app: alertmanager
   ingress:
   - from:
     - namespaceSelector:
@@ -912,7 +939,8 @@ class RenderTest(unittest.TestCase):
     matchLabels:
       app: prometheus
   policyTypes:
-  - Ingress""")
+  - Ingress
+  - Egress""")
 
     def test_nothing_is_exposed_outside_the_cluster(self):
         for module in ("telemetry", "metrics", "traces", "logs"):

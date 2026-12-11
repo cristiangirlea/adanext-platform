@@ -25,7 +25,8 @@ alerting rules and sends the alerts to the [alerts](../alerts/) module's Alertma
     needed, and no target while the alerts module is not installed.
 - Service `prometheus` (port 9090), inside the cluster only.
 - NetworkPolicy `prometheus`: only the telemetry collector and the dashboards module's Grafana
-  reach it.
+  reach it. It reaches only the cluster's DNS and the alerts module's Alertmanager (9093); any
+  other connection it opens is refused (decision 0018).
 
 Another store that accepts OTLP can take its place later: the collector reaches it by the Service
 name `prometheus.metrics.svc`.
