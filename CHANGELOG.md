@@ -67,12 +67,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   span carries the caller's company. The collector removes query strings, credential-like
   attributes and token-like values before anything is stored, and
   `modules/telemetry/tests/traces_acceptance.py` checks the stored traces on a cluster.
+- Logs: the `logs` module (a Loki store that takes the gateway's access logs over OTLP and keeps
+  them for seven days; on the `local` profile it limits what it takes in, so the logs fit its
+  volume) and a logs pipeline in the `telemetry` module. Each access log line carries the caller's
+  company; the collector removes query strings, error texts, credential-like attributes and
+  token-like values before anything is stored. `modules/telemetry/tests/logs_acceptance.py` checks
+  the stored lines on a cluster, and `modules/logs/tests/store_acceptance.py` the store itself.
 
 ### Changed
 
 - The `telemetry` module needs the `traces` module: settings that enable `telemetry` must enable
   `traces` too. Its gateway policy `metrics-labels` is replaced by `telemetry`, which holds both
   the metrics label and the tracing settings.
+- The `telemetry` module also needs the `logs` module: settings that enable `telemetry` must
+  enable `logs` too.
 
 - The `identity` module runs Keycloak in production mode: two replicas on a two-instance
   PostgreSQL database, with a disruption budget and network policies per workload. It now needs
@@ -92,5 +100,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   until the command in the identity module's README ("Changes to an existing realm") is run.
 - A network policy on the gateway's pods lets only the telemetry collector read their metrics
   port; the listener and the readiness port stay open inside the cluster as before.
+- With the `telemetry` module, the gateway's console access log no longer records a request's
+  query string, the MCP resource URI or error texts, any of which may hold a token or key.
 
 [Unreleased]: https://github.com/cristiangirlea/adanext-platform/commits/main
