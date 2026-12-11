@@ -73,6 +73,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   company; the collector removes query strings, error texts, credential-like attributes and
   token-like values before anything is stored. `modules/telemetry/tests/logs_acceptance.py` checks
   the stored lines on a cluster, and `modules/logs/tests/store_acceptance.py` the store itself.
+- `modules/traces/tests/store_acceptance.py`, which checks a running trace store: the retention
+  and the times its `local` limit is computed from are in effect and not overridden, usage
+  reporting is off, everything it writes is under its volume, the `local` limits are in effect,
+  and it has one tenant.
 
 ### Changed
 
@@ -81,6 +85,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the metrics label and the tracing settings.
 - The `telemetry` module also needs the `logs` module: settings that enable `telemetry` must
   enable `logs` too.
+- The `traces` module's `local` profile limits what the trace store takes in (7,500 bytes a
+  second, a 4 MiB burst) and compacts each block at most twice, so 72 hours of traces fit its
+  volume on storage that does not enforce a claim's size; spans past the limit are refused. The
+  trace store cuts blocks every 5 minutes instead of every 30 seconds.
 
 - The `identity` module runs Keycloak in production mode: two replicas on a two-instance
   PostgreSQL database, with a disruption budget and network policies per workload. It now needs
@@ -92,6 +100,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   certificates module's README, "Upgrading from a hand-made certificate").
 - The install objects wait until cert-manager resources and Helm releases report ready for their
   current spec before starting the modules that need them. This needs Flux 2.5 or later.
+
+### Fixed
+
+- The `telemetry` collector batches traces by size (at most 3 MiB) instead of by count, so a batch
+  always fits the trace store's 4 MiB message limit. A larger batch was refused and its spans lost.
 
 ### Security
 
