@@ -1,0 +1,7 @@
+# Metrics arrive over OTLP from the telemetry collector; Prometheus scrapes nothing itself.
+global:
+  evaluation_interval: 1m
+storage:
+  tsdb:
+    # OTLP senders batch, so samples can arrive slightly out of order.
+    out_of_order_time_window: 30m

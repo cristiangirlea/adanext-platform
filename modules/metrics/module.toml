@@ -1,0 +1,6 @@
+name = "metrics"
+description = "The metrics store: Prometheus, which takes metrics over OTLP from the telemetry collector and keeps them for a bounded time and size."
+needs = []
+provides = ["metrics-store"]
+values = []
+profiles = ["local"]

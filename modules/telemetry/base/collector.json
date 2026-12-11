@@ -1,0 +1,120 @@
+{
+  "extensions": {
+    "health_check": {
+      "endpoint": "0.0.0.0:13133"
+    }
+  },
+  "receivers": {
+    "prometheus": {
+      "config": {
+        "scrape_configs": [
+          {
+            "job_name": "gateway",
+            "scrape_interval": "30s",
+            "kubernetes_sd_configs": [
+              {
+                "role": "pod",
+                "namespaces": {
+                  "names": [
+                    "agentgateway-system"
+                  ]
+                },
+                "selectors": [
+                  {
+                    "role": "pod",
+                    "label": "gateway.networking.k8s.io/gateway-name=agentgateway-proxy"
+                  }
+                ]
+              }
+            ],
+            "relabel_configs": [
+              {
+                "source_labels": [
+                  "__meta_kubernetes_pod_container_port_name"
+                ],
+                "regex": "metrics",
+                "action": "keep"
+              }
+            ],
+            "follow_redirects": false,
+            "body_size_limit": "10MB",
+            "sample_limit": 50000,
+            "label_limit": 32,
+            "metric_relabel_configs": [
+              {
+                "source_labels": [
+                  "__name__"
+                ],
+                "regex": "agentgateway_.+",
+                "action": "keep"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "processors": {
+    "memory_limiter": {
+      "check_interval": "1s",
+      "limit_percentage": 80,
+      "spike_limit_percentage": 20
+    },
+    "transform/labels": {
+      "error_mode": "propagate",
+      "metric_statements": [
+        {
+          "context": "resource",
+          "statements": [
+            "keep_matching_keys(resource.attributes, \"^(service\\\\.name|service\\\\.instance\\\\.id|server\\\\.address|server\\\\.port|url\\\\.scheme)$\")"
+          ]
+        },
+        {
+          "context": "scope",
+          "statements": [
+            "keep_matching_keys(scope.attributes, \"^$\")",
+            "set(scope.name, \"gateway\")",
+            "set(scope.version, \"\")"
+          ]
+        },
+        {
+          "context": "datapoint",
+          "statements": [
+            "keep_matching_keys(datapoint.attributes, \"^(action|ate_router_outcome|ate_router_resume|backend|bind|company|error_type|gateway|gen_ai_operation_name|gen_ai_request_model|gen_ai_response_model|gen_ai_system|gen_ai_token_type|kind|listener|method|outcome|phase|protocol|reason|resource|resource_type|route|route_rule|server|status|subtype|tag|transport)$\")",
+            "set(datapoint.exemplars, nil)"
+          ]
+        }
+      ]
+    },
+    "batch": {
+      "send_batch_size": 8192,
+      "send_batch_max_size": 8192,
+      "timeout": "5s"
+    }
+  },
+  "exporters": {
+    "otlp_http/metrics": {
+      "metrics_endpoint": "http://prometheus.metrics.svc:9090/api/v1/otlp/v1/metrics"
+    }
+  },
+  "service": {
+    "extensions": [
+      "health_check"
+    ],
+    "pipelines": {
+      "metrics": {
+        "receivers": [
+          "prometheus"
+        ],
+        "processors": [
+          "memory_limiter",
+          "transform/labels",
+          "batch"
+        ],
+        "exporters": [
+          "otlp_http/metrics"
+        ]
+      }
+    }
+  }
+}

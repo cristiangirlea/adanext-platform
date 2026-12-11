@@ -33,6 +33,8 @@ behind it are in [docs/decisions/](docs/decisions/).
 | [gateway-controller](modules/gateway-controller/) | The gateway's controller and its resource definitions. |
 | [gateway](modules/gateway/) | The one MCP endpoint; refuses any call without a valid token. |
 | [mcp-test](modules/mcp-test/) | A test MCP server behind the gateway, for the acceptance check. |
+| [metrics](modules/metrics/) | The metrics store; keeps metrics for a bounded time and size. |
+| [telemetry](modules/telemetry/) | The collector every signal passes through; labels metrics by company, never by user. |
 
 ## Try it
 

@@ -4,3 +4,4 @@ resources:
   - gateway.yaml
   - policy.yaml
   - certificate.yaml
+  - network-policy.yaml
