@@ -121,7 +121,7 @@ spec:
   podSelector:
     matchLabels:
       app: grafana
-  policyTypes: [Ingress]
+  policyTypes: [Ingress, Egress]
   ingress:
     - from:
         - namespaceSelector:
@@ -132,3 +132,54 @@ spec:
               app.kubernetes.io/name: traefik
       ports:
         - {port: 3000}
+  # What it reaches; anything else is refused.
+  egress:
+    # The cluster's DNS.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    # Keycloak, for the sign-in's token, user information and keys.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: keycloak
+          podSelector:
+            matchLabels:
+              app: keycloak
+      ports:
+        - {protocol: TCP, port: 8080}
+    # The stores' query ports.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: metrics
+          podSelector:
+            matchLabels:
+              app: prometheus
+      ports:
+        - {protocol: TCP, port: 9090}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: logs
+          podSelector:
+            matchLabels:
+              app: loki
+      ports:
+        - {protocol: TCP, port: 3102}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traces
+          podSelector:
+            matchLabels:
+              app: tempo
+      ports:
+        - {protocol: TCP, port: 3200}

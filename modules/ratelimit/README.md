@@ -36,8 +36,9 @@ by commit and digest). It keeps its counts in an in-memory store (Valkey `9.2.2`
   - It runs as a non-root user with a read-only root filesystem and no capabilities.
 - NetworkPolicies:
   - `ratelimit`: only the gateway's pods reach the service, and only the telemetry collector
-    reads its metrics.
-  - `ratelimit-store`: only the service reaches the store. Its keys name users and companies.
+    reads its metrics. The service reaches only the cluster's DNS and its store.
+  - `ratelimit-store`: only the service reaches the store, and the store reaches nothing. Its
+    keys name users and companies.
 
 ## How the counts work
 

@@ -52,8 +52,11 @@ per company wait for isolation per company in the stores.
   platform issuer.
 - NetworkPolicies:
   - Only the ingress controller reaches Grafana.
-  - Grafana reaches each store on its query port only, and Keycloak on its HTTP port. Those rules
-    are in the stores' and the identity module's policies.
+  - Grafana reaches the cluster's DNS, each store on its query port only, and Keycloak on its HTTP
+    port, and nothing else (decision 0018). The stores' and the identity module's policies admit
+    it on those ports.
+  - Grafana does not fetch plugin signing keys from outside; it uses the ones built in. Importing a
+    dashboard by its grafana.com number or address does not work: paste its JSON instead.
 
 Alerts are the alerts module's; Grafana's own alerting is off.
 

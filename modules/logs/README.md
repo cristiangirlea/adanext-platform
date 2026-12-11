@@ -36,7 +36,8 @@ secrets from them. Dashboards read from it in a later layer.
     arrive.
 - NetworkPolicy `loki`: the telemetry collector reaches 3100; the dashboards module's Grafana
   reaches 3102 only. Without the dashboards module, the query API is reached through
-  `kubectl port-forward`.
+  `kubectl port-forward`. Loki itself reaches nothing: it needs no other service, so any
+  connection it opens is refused (decision 0018).
 
 Each line keeps the gateway's attributes as structured metadata, with `.` written as `_`
 (`url.path` is `url_path`); `service_name` is the stream label. `company` is structured metadata, so

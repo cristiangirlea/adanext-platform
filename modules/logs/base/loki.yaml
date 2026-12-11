@@ -124,7 +124,7 @@ spec:
   podSelector:
     matchLabels:
       app: loki
-  policyTypes: [Ingress]
+  policyTypes: [Ingress, Egress]
   ingress:
     - from:
         - namespaceSelector:
@@ -145,3 +145,5 @@ spec:
               app: grafana
       ports:
         - {protocol: TCP, port: 3102}
+  # What it reaches; anything else is refused.
+  egress: []

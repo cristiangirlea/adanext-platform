@@ -126,10 +126,17 @@ class RateLimitModuleTest(unittest.TestCase):
     def test_only_the_gateway_asks_and_only_the_collector_reads_metrics(self):
         policy = rendered.find(self.docs, "NetworkPolicy", "ratelimit", "ratelimit")["spec"]
         self.assertEqual(policy["podSelector"], {"matchLabels": {"app": "ratelimit"}})
-        self.assertEqual(policy["policyTypes"], ["Ingress"])
+        self.assertEqual(policy["policyTypes"], ["Ingress", "Egress"])
         self.assertEqual(policy["ingress"], [
             {"from": [GATEWAY_PODS], "ports": [{"protocol": "TCP", "port": 8081}]},
             {"from": [COLLECTOR], "ports": [{"protocol": "TCP", "port": 9090}]}])
+        # It reaches the cluster's DNS and its store, and nothing else.
+        self.assertEqual(policy["egress"], [
+            {"to": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}},
+                     "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}}}],
+             "ports": [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}]},
+            {"to": [{"podSelector": {"matchLabels": {"app": "ratelimit-store"}}}],
+             "ports": [{"protocol": "TCP", "port": 6379}]}])
         # The selector is the gateway module's own for its pods.
         gateway_policy = rendered.find(self.gateway, "NetworkPolicy", "agentgateway-proxy", "agentgateway-system")
         self.assertEqual(gateway_policy["spec"]["podSelector"], GATEWAY_PODS["podSelector"])
@@ -139,6 +146,9 @@ class RateLimitModuleTest(unittest.TestCase):
         self.assertEqual(policy["podSelector"], {"matchLabels": {"app": "ratelimit-store"}})
         self.assertEqual(policy["ingress"], [{"from": [{"podSelector": {"matchLabels": {"app": "ratelimit"}}}],
                                               "ports": [{"protocol": "TCP", "port": 6379}]}])
+        # The store reaches nothing.
+        self.assertEqual(policy["policyTypes"], ["Ingress", "Egress"])
+        self.assertEqual(policy["egress"], [])
         svc = rendered.find(self.docs, "Service", "ratelimit-store", "ratelimit")["spec"]
         self.assertEqual(svc, {"selector": {"app": "ratelimit-store"},
                                "ports": [{"name": "valkey", "port": 6379, "targetPort": "valkey"}]})

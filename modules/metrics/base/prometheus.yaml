@@ -107,7 +107,7 @@ spec:
   podSelector:
     matchLabels:
       app: prometheus
-  policyTypes: [Ingress]
+  policyTypes: [Ingress, Egress]
   ingress:
     - from:
         - namespaceSelector:
@@ -128,3 +128,26 @@ spec:
               app: grafana
       ports:
         - {port: 9090}
+  # What it reaches; anything else is refused.
+  egress:
+    # The cluster's DNS.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    # The alerts module's Alertmanager, which it sends alerts to.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: alerts
+          podSelector:
+            matchLabels:
+              app: alertmanager
+      ports:
+        - {protocol: TCP, port: 9093}

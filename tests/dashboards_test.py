@@ -207,6 +207,7 @@ class SignInTest(Render):
             self.assertEqual(a[key], "false", key)
         self.assertEqual(self.ini["news"]["news_feed_enabled"], "false")
         self.assertEqual(self.ini["plugins"]["preinstall_disabled"], "true")
+        self.assertEqual(self.ini["plugins"]["public_key_retrieval_disabled"], "true")
         self.assertEqual(self.ini["snapshots"]["enabled"], "false")
         self.assertEqual(self.ini["snapshots"]["external_enabled"], "false")
         self.assertEqual(self.ini["public_dashboards"]["enabled"], "false")
