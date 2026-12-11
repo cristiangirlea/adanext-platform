@@ -227,7 +227,7 @@
           "context": "datapoint",
           "statements": [
             "keep_matching_keys(datapoint.attributes, \"^(action|ate_router_outcome|ate_router_resume|backend|bind|company|error_type|gateway|gen_ai_operation_name|gen_ai_request_model|gen_ai_response_model|gen_ai_system|gen_ai_token_type|kind|listener|method|outcome|phase|protocol|reason|resource|resource_type|route|route_rule|server|status|subtype|tag|transport)$\")",
-            "set(datapoint.exemplars, nil)"
+            "set(datapoint.exemplars, nil) where metric.type != METRIC_DATA_TYPE_SUMMARY"
           ]
         }
       ]
