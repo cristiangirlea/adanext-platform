@@ -7,13 +7,15 @@ Run it against an installed platform with the identity, gateway and mcp-test mod
     python modules/gateway/tests/acceptance.py [--domain DOMAIN]
 
 The domain comes from --domain, else PLATFORM_DOMAIN, else cluster.domain in
-config/platform.local.toml. MCP_URL and AUTH_URL override the hosts it derives from it (mcp.DOMAIN,
+config/platform.local.toml; the limits from --user-requests, --user-burst and --message-bytes, else
+[limits] there. MCP_URL and AUTH_URL override the hosts it derives from it (mcp.DOMAIN,
 auth.DOMAIN); CA_FILE adds a CA bundle for a local certificate authority. Standard library only;
 it changes nothing in the identity provider or the cluster. Exit 0 when every check passes.
 """
 import argparse
 import base64
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -42,6 +44,30 @@ def domain_from(args):
             return tomllib.load(f)["cluster"]["domain"]
     except (OSError, KeyError, tomllib.TOMLDecodeError) as e:
         sys.exit(f"no domain: pass --domain, set PLATFORM_DOMAIN, or set cluster.domain in {path} ({e})")
+
+
+LIMIT_FLAGS = {"user_requests_per_second": "--user-requests", "user_burst": "--user-burst",
+               "message_bytes": "--message-bytes"}
+
+
+def limits_from(args):
+    """The user limit and the largest message: each from its flag, else [limits] in the settings."""
+    path = os.path.join(ROOT, "config", "platform.local.toml")
+    try:
+        with open(path, "rb") as f:
+            settings = tomllib.load(f).get("limits", {})
+    except (OSError, tomllib.TOMLDecodeError):
+        settings = {}
+    if not isinstance(settings, dict):
+        settings = {}
+    found = {}
+    for key, flag in LIMIT_FLAGS.items():
+        value = getattr(args, key)
+        value = settings.get(key) if value is None else value
+        if not isinstance(value, int) or isinstance(value, bool):
+            sys.exit(f"no limits.{key}: pass {flag} or set it in {path}")
+        found[key] = value
+    return found
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -264,18 +290,58 @@ def refuse(g, expiry_wait):
             f"but it was {'not served before the wait' if not served_before else 'not expired yet'}")
 
 
+def limits(g, lim, rounds=None):
+    """A body larger than message_bytes is refused with 413. One user's calls past the limit and its
+    burst are refused with a JSON-RPC error that says when to retry, and the user is served again
+    once the bucket refills. Each refusal is followed by a call that must be served."""
+    good = g.token("mcp-smoke")
+    try:
+        status = g.rpc(good, "tools/list", {"pad": "x" * (lim["message_bytes"] + 1)}, msg_id=9)[0]
+    except (OSError, http.client.HTTPException) as err:
+        status = f"connection closed before an answer ({type(err).__name__})"
+    control = answered(*g.rpc(good, "initialize", INIT)[::2])
+    g.check("request larger than message_bytes -> 413", status == 413 and control,
+            f"{status}, control {'served' if control else 'not served'}")
+    # One call at a time: the bucket empties only if they come faster than it refills, which is
+    # user_requests_per_second times the number of gateway replicas, each keeping its own bucket.
+    rounds = rounds or 4 * (lim["user_requests_per_second"] + lim["user_burst"]) + 200
+    served, error = 0, None
+    for _ in range(rounds):
+        if claims(good).get("exp", 0) - g.clock() < 3:
+            good = g.token("mcp-smoke")
+        status, _, reply = g.rpc(good, "initialize", INIT)
+        if answered(status, reply):
+            served += 1
+            continue
+        error = (reply or {}).get("error") if isinstance(reply, dict) else None
+        break
+    data = (error or {}).get("data") or {}
+    g.check("calls past the user's limit and burst -> rate limit error",
+            isinstance(error, dict) and error.get("code") == -32003 and isinstance(data.get("retryAfterSeconds"), int)
+            and served >= lim["user_burst"],
+            f"served {served} first, then {error if error else f'no refusal in {rounds} calls; they must come faster than user_requests_per_second times the gateway replicas'}")
+    g.sleep(2)
+    control = answered(*g.rpc(g.token("mcp-smoke"), "initialize", INIT)[::2])
+    g.check("served again once the bucket refills", error is not None and control,
+            "served" if control else "not served")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
     ap.add_argument("--domain", help="the platform's domain (default: the settings)")
     # Tokens of mcp-smoke live 10 s; the gateway allows some clock skew past that.
     ap.add_argument("--expiry-wait", type=int, default=75, help="seconds before reusing a 10 s token")
+    for key, flag in LIMIT_FLAGS.items():
+        ap.add_argument(flag, dest=key, type=int, help=f"limits.{key} (default: the settings)")
     args = ap.parse_args(argv)
     secret = os.environ.get("MCP_SMOKE_SECRET") or sys.exit("set MCP_SMOKE_SECRET")
+    lim = limits_from(args)
     g = Gateway(domain_from(args), secret, os.environ.get("CA_FILE"))
     discovery(g)
     sign_in(g)
     let_through(g)
     refuse(g, args.expiry_wait)
+    limits(g, lim)
     print(f"\n{sum(g.results)}/{len(g.results)} passed")
     return 0 if all(g.results) else 1
 

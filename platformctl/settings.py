@@ -17,11 +17,17 @@ GATEWAY_BOUNDS = (0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0
 # An objective's bounds: below 0.9 the fastest burn-rate alert could never fire (its error ratio
 # would pass 1); above 0.9999 the error budget is too small to measure in 14 days.
 OBJECTIVE = (0.9, 0.9999)
+# The gateway's limits: requests a second and a burst fit the policy's 32-bit fields with room; a
+# message between 1 MiB and 32 MiB: the gateway holds each MCP request, and each tool answer sent as
+# one JSON reply, in memory whole, so a smaller cap would cut off ordinary tool answers.
+RATE = (1, 100_000)
+BURST = (0, 1_000_000)
+MESSAGE_BYTES = (1_048_576, 33_554_432)
 
 
 def check(settings, modules_dir, where="settings"):
     """Raise Invalid unless the settings match the schema and name modules that can be enabled."""
-    exact_keys(settings, ("profile", "cluster", "source", "slo", "modules"), where)
+    exact_keys(settings, ("profile", "cluster", "source", "slo", "limits", "modules"), where)
     if settings["profile"] not in PROFILES:
         raise Invalid(f"{where}: profile must be one of {', '.join(PROFILES)}")
 
@@ -34,6 +40,7 @@ def check(settings, modules_dir, where="settings"):
 
     check_source(settings["source"], where)
     check_slo(settings["slo"], where)
+    check_limits(settings["limits"], where)
 
     modules = settings["modules"]
     if not isinstance(modules, dict):
@@ -95,6 +102,31 @@ def check_slo(slo, where):
     if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or float(seconds) not in GATEWAY_BOUNDS:
         raise Invalid(f"{where}: slo.latency_seconds must be one of the gateway's histogram bounds: "
                       + ", ".join(f"{b:g}" for b in GATEWAY_BOUNDS))
+
+
+def check_limits(limits, where):
+    """The gateway's limits: each user's and each company's requests a second with a burst on top,
+    and the largest MCP message. A company may not be held tighter than one of its users."""
+    if not isinstance(limits, dict):
+        raise Invalid(f"{where}: [limits] must be a table")
+    exact_keys(limits, ("user_requests_per_second", "user_burst", "company_requests_per_second",
+                        "company_burst", "message_bytes"), f"{where} [limits]")
+
+    def whole(key, bounds, example):
+        value = limits[key]
+        low, high = bounds
+        if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+            raise Invalid(f"{where}: limits.{key} must be a whole number from {low} to {high}, such as {example}")
+
+    whole("user_requests_per_second", RATE, 5)
+    whole("user_burst", BURST, 50)
+    whole("company_requests_per_second", RATE, 100)
+    whole("company_burst", BURST, 500)
+    whole("message_bytes", MESSAGE_BYTES, 2_097_152)
+    for kind in ("requests_per_second", "burst"):
+        if limits[f"company_{kind}"] < limits[f"user_{kind}"]:
+            raise Invalid(f"{where}: limits.company_{kind} must be at least limits.user_{kind}: "
+                          "a company's limit covers all its users")
 
 
 def good_url(url):

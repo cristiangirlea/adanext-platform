@@ -16,15 +16,19 @@ FIXTURES = os.path.join(HERE, "fixtures", "modules")
 EXAMPLE = os.path.join(ROOT, "config", "platform.example.toml")
 
 
-# The [source] and [slo] tables every settings file needs.
+# The [source], [slo] and [limits] tables every settings file needs.
+LIMITS = ('[limits]\nuser_requests_per_second = 5\nuser_burst = 50\ncompany_requests_per_second = 100\n'
+          'company_burst = 500\nmessage_bytes = 2097152\n')
 SOURCE = ('[source]\nurl = "https://git.example.invalid/platform.git"\nref = "v0.1.0"\n'
-          '[slo]\navailability = 0.995\nlatency_seconds = 2.5\nlatency = 0.95\n')
+          '[slo]\navailability = 0.995\nlatency_seconds = 2.5\nlatency = 0.95\n' + LIMITS)
 
 
 def config(profile="local", domain="lab.example.invalid", enabled=None, ref="v0.1.0",
            url="https://git.example.invalid/platform.git"):
     return {"profile": profile, "cluster": {"domain": domain}, "source": {"url": url, "ref": ref},
             "slo": {"availability": 0.995, "latency_seconds": 2.5, "latency": 0.95},
+            "limits": {"user_requests_per_second": 5, "user_burst": 50, "company_requests_per_second": 100,
+                       "company_burst": 500, "message_bytes": 2097152},
             "modules": {"enabled": enabled or []}}
 
 
@@ -154,7 +158,12 @@ class ValuesTest(unittest.TestCase):
             '  PLATFORM_MODULES: "a,b"\n'
             '  PLATFORM_SLO_AVAILABILITY: "0.995"\n'
             '  PLATFORM_SLO_LATENCY_SECONDS: "2.5"\n'
-            '  PLATFORM_SLO_LATENCY: "0.95"\n'))
+            '  PLATFORM_SLO_LATENCY: "0.95"\n'
+            '  PLATFORM_LIMITS_USER_REQUESTS: "5"\n'
+            '  PLATFORM_LIMITS_USER_BURST: "50"\n'
+            '  PLATFORM_LIMITS_COMPANY_REQUESTS: "100"\n'
+            '  PLATFORM_LIMITS_COMPANY_BURST: "500"\n'
+            '  PLATFORM_LIMITS_MESSAGE_BYTES: "2097152"\n'))
 
 
 class LintTest(Workspace):
@@ -339,6 +348,69 @@ class SloTest(Workspace):
         self.assertInvalid(cfg, "missing setting slo")
 
 
+class LimitsTest(Workspace):
+    def assertInvalid(self, cfg, words):
+        with self.assertRaises(common.Invalid) as e:
+            settings.check(cfg, self.modules)
+        self.assertIn(words, str(e.exception))
+
+    def limits(self, **change):
+        cfg = config()
+        cfg["limits"].update(change)
+        return cfg
+
+    def test_limits_within_their_bounds_are_accepted(self):
+        for change in ({}, {"user_requests_per_second": 1, "user_burst": 0, "company_requests_per_second": 1,
+                            "company_burst": 0, "message_bytes": 1048576},
+                       {"user_requests_per_second": 100000, "user_burst": 1000000,
+                        "company_requests_per_second": 100000, "company_burst": 1000000,
+                        "message_bytes": 33554432}):
+            with self.subTest(change):
+                settings.check(self.limits(**change), self.modules)
+
+    def test_a_limit_outside_its_bounds_or_not_a_whole_number_is_refused(self):
+        cases = {"user_requests_per_second": ("1 to 100000", 5, (0, 100001, 2.5, "5", True, None)),
+                 "user_burst": ("0 to 1000000", 50, (-1, 1000001, 1.0, "50", False)),
+                 "company_requests_per_second": ("1 to 100000", 100, (0, 100001, 100.0, True)),
+                 "company_burst": ("0 to 1000000", 500, (-1, 1000001, "500")),
+                 "message_bytes": ("1048576 to 33554432", 2097152, (1048575, 33554433, 2097152.0, True))}
+        for key, (bounds, example, bads) in cases.items():
+            for bad in bads:
+                with self.subTest(key=key, value=bad):
+                    change = {key: bad}
+                    if key.startswith("user_") and isinstance(bad, int) and not isinstance(bad, bool) and bad > 100:
+                        change["company_" + key[5:]] = bad  # keep the company at least the user
+                    self.assertInvalid(self.limits(**change),
+                                       f"limits.{key} must be a whole number from {bounds}, such as {example}")
+
+    def test_a_company_is_never_held_tighter_than_one_of_its_users(self):
+        self.assertInvalid(self.limits(user_requests_per_second=101),
+                           "limits.company_requests_per_second must be at least limits.user_requests_per_second")
+        self.assertInvalid(self.limits(user_burst=501), "limits.company_burst must be at least limits.user_burst")
+        settings.check(self.limits(user_requests_per_second=100, user_burst=500), self.modules)
+
+    def test_the_limits_table_is_exact(self):
+        cfg = config()
+        cfg["limits"] = 5
+        self.assertInvalid(cfg, "[limits] must be a table")
+        cfg = config()
+        del cfg["limits"]["message_bytes"]
+        self.assertInvalid(cfg, "missing setting message_bytes")
+        cfg = config()
+        cfg["limits"]["tool_requests_per_second"] = 1
+        self.assertInvalid(cfg, "unknown setting tool_requests_per_second")
+        cfg = config()
+        del cfg["limits"]
+        self.assertInvalid(cfg, "missing setting limits")
+
+    def test_the_limits_render_as_whole_numbers(self):
+        rendered = {name: fn(self.limits(user_requests_per_second=7, message_bytes=1048576))
+                    for name, fn in values.VALUES.items() if name.startswith("PLATFORM_LIMITS_")}
+        self.assertEqual(rendered, {"PLATFORM_LIMITS_USER_REQUESTS": "7", "PLATFORM_LIMITS_USER_BURST": "50",
+                                    "PLATFORM_LIMITS_COMPANY_REQUESTS": "100", "PLATFORM_LIMITS_COMPANY_BURST": "500",
+                                    "PLATFORM_LIMITS_MESSAGE_BYTES": "1048576"})
+
+
 class InstallTest(Workspace):
     def setUp(self):
         super().setUp()
@@ -480,7 +552,7 @@ class CliTest(CliWorkspace):
         self.assertIn("name: platform-sample\n", out)
         bad = self.cfg_file('profile = "local"\n[cluster]\ndomain = "lab.example.invalid"\n'
                             '[source]\nurl = "https://git.example.invalid/p.git"\nref = "refs/heads/main"\n'
-                            '[slo]\navailability = 0.995\nlatency_seconds = 2.5\nlatency = 0.95\n'
+                            '[slo]\navailability = 0.995\nlatency_seconds = 2.5\nlatency = 0.95\n' + LIMITS +
                             '[modules]\nenabled = ["sample"]\n')
         code, out, err = self.run_main("flux", "--settings", bad, "--modules", self.modules)
         self.assertEqual((code, out), (1, ""))
@@ -510,7 +582,7 @@ class CliTest(CliWorkspace):
         bad = self.cfg_file('profile = "local"\n[cluster]\ndomain = "lab.example.invalid"\n[modules]\nenabled = []\n')
         code, out, err = self.run_main("flux", "--settings", bad, "--modules", self.modules, "--out", target)
         self.assertEqual((code, out), (1, ""))
-        self.assertIn("missing setting slo, source", err)
+        self.assertIn("missing setting limits, slo, source", err)
         with open(target, encoding="utf-8") as f:
             self.assertEqual(f.read(), "earlier output\n")
 

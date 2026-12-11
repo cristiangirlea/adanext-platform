@@ -31,6 +31,19 @@ latency_seconds = 2.5
 # The share of requests, other than long-lived GET streams, answered within latency_seconds.
 latency = 0.95
 
+[limits]
+# What one user, and one company with all its users, may send through the gateway. Each gateway
+# replica counts on its own, so with two replicas a user may get up to twice these.
+# A user's sustained requests a second (1 to 100000), and how many more may come at once.
+user_requests_per_second = 5
+user_burst = 50
+# A company's, for all its users together: at least a user's.
+company_requests_per_second = 100
+company_burst = 500
+# The largest MCP message in bytes (1048576 to 33554432): a larger request is refused with 413,
+# and a tool answer sent as one JSON reply that is larger fails with 500.
+message_bytes = 2097152
+
 [modules]
 # The modules to install, by folder name under modules/. A module's needs must be listed too.
 enabled = []

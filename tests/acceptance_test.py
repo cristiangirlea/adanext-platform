@@ -39,6 +39,7 @@ class Fake(acceptance.Gateway):
         self.now += seconds
 
     def http(self, url, data=None, headers=None, method=None):
+        self.data = data
         return self.answer(self, url, headers or {})
 
     def token(self, client_id):
@@ -67,7 +68,9 @@ def refusals(g, wait=75):
     return g.results, out.getvalue()
 
 
-class DomainTest(unittest.TestCase):
+class SettingsFile(unittest.TestCase):
+    """A scratch checkout whose config/platform.local.toml each test writes."""
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -81,6 +84,8 @@ class DomainTest(unittest.TestCase):
         with open(os.path.join(self.root, "config", "platform.local.toml"), "w") as f:
             f.write(text)
 
+
+class DomainTest(SettingsFile):
     def domain(self, flag, env):
         with mock.patch.dict(os.environ, env, clear=True):
             return acceptance.domain_from(mock.Mock(domain=flag))
@@ -206,6 +211,113 @@ class VerdictTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             acceptance.let_through(g)
         self.assertIn("FAIL  valid token -> tools/call echo", out.getvalue())
+
+
+
+LIMITS = {"user_requests_per_second": 5, "user_burst": 10, "message_bytes": 1000}
+REFUSED = ('{"jsonrpc":"2.0","id":1,"error":{"code":-32003,"message":"rate limit exceeded",'
+           '"data":{"limit":15,"remaining":0,"retryAfterSeconds":1}}}')
+
+
+def limited(size=True, refill=True, allowance=15, refuse_with=REFUSED):
+    """A gateway with one bucket of `allowance` calls that refills fully after a second, refusing a
+    body larger than LIMITS' message_bytes with 413."""
+    state = {"left": allowance, "since": None}
+
+    def answer(g, url, headers):
+        if size and len(g.data or "") > LIMITS["message_bytes"]:
+            return 413, {}, "request body too large"
+        if refill and state["since"] is not None and g.clock() - state["since"] >= 1:
+            state["left"], state["since"] = allowance, None
+        if state["left"] > 0:
+            state["left"] -= 1
+            return 200, {}, SERVED
+        state["since"] = state["since"] or g.clock()
+        return 200, {}, refuse_with
+    return answer
+
+
+def run_limits(answer, rounds=None):
+    g = Fake(answer)
+    with contextlib.redirect_stdout(io.StringIO()) as out:
+        acceptance.limits(g, LIMITS, rounds)
+    return g.results, out.getvalue()
+
+
+class LimitsTest(unittest.TestCase):
+    def test_an_honest_limited_gateway_passes(self):
+        results, out = run_limits(limited())
+        self.assertEqual(results, [True, True, True], out)
+
+    def test_a_connection_closed_on_a_large_body_fails_without_stopping_the_run(self):
+        inner = limited()
+
+        def answer(g, url, headers):
+            if len(g.data or "") > LIMITS["message_bytes"]:
+                raise ConnectionResetError("closed")
+            return inner(g, url, headers)
+        results, out = run_limits(answer)
+        self.assertEqual(results, [False, True, True], out)
+        self.assertIn("connection closed", out)
+
+    def test_a_gateway_without_a_size_limit_fails_the_size_check(self):
+        self.assertEqual(run_limits(limited(size=False))[0][0], False)
+
+    def test_a_gateway_without_a_rate_limit_fails_after_a_bounded_number_of_calls(self):
+        results, out = run_limits(lambda g, url, headers: (200, {}, SERVED), rounds=50)
+        self.assertEqual(results[1:], [False, False], out)
+        self.assertIn("no refusal in 50 calls", out)
+
+    def test_refusing_before_the_burst_is_used_fails(self):
+        self.assertEqual(run_limits(limited(allowance=3))[0][1], False)
+
+    def test_a_refusal_without_a_retry_time_fails(self):
+        plain = '{"jsonrpc":"2.0","id":1,"error":{"code":-32003,"message":"rate limit exceeded"}}'
+        self.assertEqual(run_limits(limited(refuse_with=plain))[0][1], False)
+
+    def test_another_error_is_not_a_rate_limit(self):
+        other = '{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"failed to send message"}}'
+        self.assertEqual(run_limits(limited(refuse_with=other))[0][1], False)
+
+    def test_a_bucket_that_never_refills_fails_the_last_check(self):
+        self.assertEqual(run_limits(limited(refill=False))[0][2], False)
+
+    def test_an_expiring_token_is_renewed_while_the_bucket_empties(self):
+        g = Fake(limited(allowance=40))
+        g.answer = (lambda inner: lambda gw, url, headers: (gw.advance(0.5), inner(gw, url, headers))[1])(g.answer)
+        with contextlib.redirect_stdout(io.StringIO()):
+            acceptance.limits(g, dict(LIMITS, user_burst=30))
+        self.assertEqual(g.results[1], True)
+        self.assertGreater(g.minted, 3)
+
+
+class LimitsFromTest(SettingsFile):
+    def limits(self, **flags):
+        args = mock.Mock(**{key: flags.get(key) for key in acceptance.LIMIT_FLAGS})
+        return acceptance.limits_from(args)
+
+    def test_flags_then_settings(self):
+        self.settings("[limits]\nuser_requests_per_second = 5\nuser_burst = 50\nmessage_bytes = 2097152\n")
+        self.assertEqual(self.limits(), {"user_requests_per_second": 5, "user_burst": 50, "message_bytes": 2097152})
+        self.assertEqual(self.limits(user_burst=7)["user_burst"], 7)
+
+    def test_limits_that_are_not_a_table_count_as_missing(self):
+        self.settings('limits = "fast"\n')
+        with self.assertRaises(SystemExit) as stop:
+            self.limits()
+        self.assertIn("no limits.user_requests_per_second", str(stop.exception))
+
+    def test_a_missing_limit_stops_with_its_flag(self):
+        self.settings("[limits]\nuser_requests_per_second = 5\nuser_burst = 50\n")
+        with self.assertRaises(SystemExit) as stop:
+            self.limits()
+        self.assertIn("pass --message-bytes", str(stop.exception))
+
+    def test_a_flag_is_read_by_main(self):
+        with mock.patch.dict(os.environ, {"MCP_SMOKE_SECRET": "x"}, clear=True), \
+                self.assertRaises(SystemExit) as stop:
+            acceptance.main(["--domain", DOMAIN, "--user-requests", "5", "--user-burst", "50"])
+        self.assertIn("no limits.message_bytes", str(stop.exception))
 
 
 if __name__ == "__main__":

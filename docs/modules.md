@@ -52,6 +52,11 @@ every value it lists. Each value comes from the configuration:
 | `PLATFORM_SLO_AVAILABILITY` | `slo.availability`, such as `0.995` |
 | `PLATFORM_SLO_LATENCY_SECONDS` | `slo.latency_seconds`, written as the metrics store writes a histogram bound (`1`, `2.5`) |
 | `PLATFORM_SLO_LATENCY` | `slo.latency`, such as `0.95` |
+| `PLATFORM_LIMITS_USER_REQUESTS` | `limits.user_requests_per_second`, such as `5` |
+| `PLATFORM_LIMITS_USER_BURST` | `limits.user_burst`, such as `50` |
+| `PLATFORM_LIMITS_COMPANY_REQUESTS` | `limits.company_requests_per_second`, such as `100` |
+| `PLATFORM_LIMITS_COMPANY_BURST` | `limits.company_burst`, such as `500` |
+| `PLATFORM_LIMITS_MESSAGE_BYTES` | `limits.message_bytes`, such as `2097152` |
 
 A module that needs a new setting adds it to the configuration schema, to
 `config/platform.example.toml` and to this table in the same change.
@@ -90,7 +95,7 @@ Gateway API resource definitions for `gateway-controller`.
    ```
 
    Both files are git-ignored, since they hold the user's settings. A settings file written before
-   `[source]` or `[slo]` existed is refused until the table is added (copy it from the example). A module
+   `[source]`, `[slo]` or `[limits]` existed is refused until the table is added (copy it from the example). A module
    removed from `modules.enabled` leaves its Kustomization behind on the cluster until the user
    deletes it (`kubectl -n flux-system delete kustomization platform-<module>`), which removes what
    it applied.

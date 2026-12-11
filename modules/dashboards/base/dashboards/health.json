@@ -1055,7 +1055,7 @@
       "id": 25,
       "type": "timeseries",
       "title": "Availability",
-      "description": "The share of the gateway's requests answered without a server error over the last hour, against the objective in the settings' [slo] table. The GatewayAvailabilityBudget alerts fire when errors spend the 14-day error budget too fast.",
+      "description": "The share of the gateway's requests, calls its rate limits refused aside, answered without a server error over the last hour, against the objective in the settings' [slo] table. The GatewayAvailabilityBudget alerts fire when errors spend the 14-day error budget too fast.",
       "datasource": {
         "type": "prometheus",
         "uid": "metrics"
@@ -1098,7 +1098,7 @@
       "id": 26,
       "type": "timeseries",
       "title": "Latency",
-      "description": "The share of the gateway's requests, other than long-lived GET streams, answered within the settings' latency threshold over the last hour, against the objective. The GatewayLatencyBudget alerts fire when slow requests spend the 14-day error budget too fast.",
+      "description": "The share of the gateway's requests, other than long-lived GET streams and calls its rate limits refused, answered within the settings' latency threshold over the last hour, against the objective. The GatewayLatencyBudget alerts fire when slow requests spend the 14-day error budget too fast.",
       "datasource": {
         "type": "prometheus",
         "uid": "metrics"

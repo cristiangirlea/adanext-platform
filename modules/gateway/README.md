@@ -31,11 +31,59 @@ in (RFC 9728 protected resource metadata).
   the same fields plus an export to its collector (decision 0012). No other module may set an
   access log.
 
+- AgentgatewayPolicy `mcp-limits` on the whole Gateway: what one user, and one company with all
+  its users, may send, and how large a request may be (the settings' `[limits]`, decision 0016).
+  See "Limits" below.
+
 Routes come from the modules that serve something (`mcp-test` now, the server catalog later).
+
+## Limits
+
+Each user (`jwt.sub`) has a bucket of `user_burst` plus `user_requests_per_second` calls, refilled
+by `user_requests_per_second` every second; each company (`jwt.company`) has one of its own for all
+its users together. A call counts against both, the user's first. A call refused by the company's
+limit is given back to the user's, and a user over their own limit never spends their company's.
+The token check runs before the limits, so a call without a valid token is refused (401) without
+charging any bucket.
+
+What the pinned gateway does, measured against a test server:
+
+| Case | Answer | Metrics (`agentgateway_requests_total`) |
+|---|---|---|
+| Over a limit: a request with a JSON-RPC id, such as `initialize` or `tools/list` (measured) | 200 with a JSON-RPC error: code `-32003`, "rate limit exceeded", `retryAfterSeconds` in its data; `x-ratelimit-limit`, `-remaining` and `-reset` headers | `status="200"`, `reason="RateLimit"`, `backend="unknown"` |
+| Over a limit: a `tools/call` (measured) | 200 with a tool result marked `isError`, its text "rate limit exceeded (retry after Ns; ...)" | the same |
+| Over a limit: a request without a JSON-RPC id, such as a notification (measured), the GET event stream or a body too large to read | 429 | `status="429"`, `reason="RateLimit"` |
+| A request body larger than `message_bytes` | 413, "request body too large" | `status="413"`, `reason="MCP"` |
+| A tool answer sent as one JSON reply larger than `message_bytes` (an answer sent as an event stream is not held, and passes) | 500 with a JSON-RPC error `-32603`, "failed to send message" | `status="500"`, `reason="MCP"`, the backend's label |
+| No valid token | 401, no bucket charged | `status="401"`, `reason="JwtAuth"` |
+
+So a refused call is visible by its reason, not its status: the telemetry module's
+`GatewayCompanyLimited` and the gateway dashboard's "Calls refused by rate limits, by company" read it.
+The service-level objectives leave refused calls out: the platform did not fail them, and a client
+retrying in a loop must not hide real failures among thousands of refusals, nor spend the latency
+budget when a slow upload is refused late (decision 0016).
+
+Limits to know:
+
+- Each gateway replica keeps its own buckets, so with two replicas a user may get up to twice the
+  limits. A shared count needs a rate-limit service; it comes with high availability.
+- A replica keeps at most 65,536 buckets per limit. With more users than that active on one
+  replica it drops the least used buckets, and those users start again with a full one.
+- Calls whose token has no `company` claim (an operator, the acceptance client) all share one
+  company bucket, as the gateway puts every call without a key in one.
+- An MCP session opens with a few calls (initialize, its notification, a tool list) before the first
+  tool call, and a client's event stream is one call while it stays open: a user's burst should
+  allow a client to start.
 
 ## Values
 
-`PLATFORM_DOMAIN`: the endpoint, the expected issuer and the expected audience.
+- `PLATFORM_DOMAIN`: the endpoint, the expected issuer and the expected audience.
+- `PLATFORM_LIMITS_USER_REQUESTS`, `PLATFORM_LIMITS_USER_BURST`, `PLATFORM_LIMITS_COMPANY_REQUESTS`,
+  `PLATFORM_LIMITS_COMPANY_BURST`: the limits above, from the settings' `[limits]`.
+- `PLATFORM_LIMITS_MESSAGE_BYTES`: the largest MCP message. The gateway holds a request, and a
+  tool answer sent as one JSON reply, in memory whole to read it: it refuses a larger request with
+  413, and a larger answer fails with 500 and counts as that backend's failure. The settings allow
+  no less than 1 MiB, so ordinary tool answers fit.
 
 ## Secrets
 
@@ -53,13 +101,22 @@ None.
 [tests/acceptance.py](tests/acceptance.py) checks a running platform with the `identity`, `gateway`
 and `mcp-test` modules from the outside, like a client: what it must let through and what it must
 refuse (no token, a token without the gateway's audience, a broken signature, `alg: none`, an expired
-token), the discovery and sign-in metadata, PKCE and the redirect rules.
+token), the discovery and sign-in metadata, PKCE and the redirect rules, and the limits: a body
+larger than `message_bytes` is refused with 413, and one user's calls past the limit and burst get
+the rate-limit error with a retry time, then are served again once the bucket refills.
 
 - Each refusal is made with a token that has exactly the fault it names (the audience is checked
   missing, the expired token is served before the wait), and is followed by a good call that must
   be served, so an outage cannot pass as a refusal.
 - A call counts as served only with HTTP 200 and a JSON-RPC result; a tool call only when the tool
   reports no error.
+- The limits check spends the acceptance client's own allowance for a few seconds. Its token has no
+  `company`, so it shares a company bucket with operators' tokens; the user limit, smaller than the
+  company's, stops it first. It sends one call at a time, so it trips the limit only when those calls
+  come faster than `user_requests_per_second` times the number of gateway replicas (each keeps its
+  own bucket); with a higher limit or more replicas it reports no refusal. It reads `user_requests_per_second`, `user_burst` and `message_bytes`
+  from `--user-requests`, `--user-burst` and `--message-bytes`, else `[limits]` in
+  `config/platform.local.toml`.
 - The registration probe uses a redirect URI no client may have, so even an open registration
   would leave no client behind. It needs Python 3.11+ and nothing else, changes
 nothing, and takes about 90 seconds (it waits for a token to expire):

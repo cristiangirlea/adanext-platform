@@ -1,0 +1,40 @@
+# What one user, and one company with all its users, may send through the gateway, and how large a
+# request may be. It applies to the whole Gateway, so a route added later is limited too.
+#
+# The token check runs before these limits, so a call without a valid token is refused (401) before
+# any bucket is charged, and every call counted here has its user and company. The user's limit
+# comes first: a call refused by a later limit is given back to the earlier ones, so a user over
+# their own limit never spends their company's.
+#
+# On an MCP route a refused call is answered 200 with a JSON-RPC error (code -32003, "rate limit
+# exceeded", and retryAfterSeconds), or a tool result marked isError for tools/call; only a request
+# without a JSON-RPC id gets 429. Its metrics say reason="RateLimit" either way.
+#
+# Each gateway replica keeps its own buckets: with two replicas a user may get up to twice these.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: mcp-limits
+  namespace: agentgateway-system
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: agentgateway-proxy
+  traffic:
+    rateLimit:
+      local:
+        - requests: ${PLATFORM_LIMITS_USER_REQUESTS}
+          burst: ${PLATFORM_LIMITS_USER_BURST}
+          unit: Seconds
+          key: jwt.sub
+        - requests: ${PLATFORM_LIMITS_COMPANY_REQUESTS}
+          burst: ${PLATFORM_LIMITS_COMPANY_BURST}
+          unit: Seconds
+          key: jwt.company
+  frontend:
+    http:
+      # The gateway holds an MCP message in memory whole to read it, so this is the largest it takes:
+      # a larger request is refused with 413, and a larger tool answer sent as one JSON reply (not
+      # an event stream) fails with 500.
+      maxBufferSize: ${PLATFORM_LIMITS_MESSAGE_BYTES}
