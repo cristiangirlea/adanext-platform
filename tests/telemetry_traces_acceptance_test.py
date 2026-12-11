@@ -118,7 +118,7 @@ class TracesAcceptanceTest(unittest.TestCase):
 
     def test_a_query_string_fails(self):
         self.assertFails(changed(lambda b: server_span(b)["attributes"].extend(attrs(url__query="x=1"))),
-                         "keeps url.query")
+                         "keeps the query or an error text")
         self.assertFails(changed(lambda b: b["scopeSpans"][0]["spans"][1]["attributes"].extend(
             attrs(http__path="/mcp?x=1"))), "keeps a query string in http.path")
         self.assertFails(changed(lambda b: server_span(b).update(name="GET /mcp?x=1")),
@@ -126,42 +126,102 @@ class TracesAcceptanceTest(unittest.TestCase):
 
     def test_a_credential_like_key_fails(self):
         self.assertFails(changed(lambda b: server_span(b)["attributes"].extend(
-            attrs(http__request__header__authorization="x"))), "looks like a credential")
+            attrs(http__request__header__authorization="x"))), "span 1 keeps a key that looks like a credential")
         self.assertFails(changed(lambda b: b["resource"]["attributes"].extend(attrs(api_key="x"))),
-                         "resource attribute api_key looks like a credential")
+                         "a resource attribute looks like a credential")
         self.assertFails(changed(lambda b: server_span(b).update(events=[{"attributes": attrs(cookie="x")}])),
-                         "keeps event cookie")
+                         "span 1 keeps a key that looks like a credential")
+        # Flattened lists keep their index: token.0 is still a credential.
+        self.assertFails(changed(lambda b: server_span(b)["attributes"].extend(attrs(token__0="x"))),
+                         "span 1 keeps a key that looks like a credential")
 
     def test_a_token_like_value_fails(self):
         self.assertFails(changed(lambda b: server_span(b)["attributes"].extend(attrs(note=f"Bearer {JWT}"))),
-                         "token-like value in note")
+                         "span 1 has a token-like value")
         self.assertFails(changed(lambda b: b["resource"]["attributes"].extend(attrs(note=JWT))),
-                         "resource attribute note has a token-like value")
+                         "a resource attribute has a token-like value")
 
     def test_a_query_in_a_resource_uri_or_on_the_resource_fails(self):
         self.assertFails(changed(lambda b: server_span(b)["attributes"].extend(
             attrs(mcp__resource__uri="https://example.invalid/report?api_key=x"))),
             "keeps a query string in mcp.resource.uri")
+        self.assertFails(changed(lambda b: server_span(b)["attributes"].extend(attrs(url__path="/mcp?x=1"))),
+                         "keeps a query string in url.path")
         self.assertFails(changed(lambda b: b["resource"]["attributes"].extend(attrs(url__query="x=1"))),
-                         "resource attribute url.query")
+                         "a resource attribute looks like a credential or a query")
 
     def test_a_camel_case_credential_key_fails(self):
         self.assertFails(changed(lambda b: server_span(b)["attributes"].extend(attrs(accessToken="x"))),
-                         "keeps accessToken, which looks like a credential")
+                         "span 1 keeps a key that looks like a credential")
 
     def test_a_scope_the_guard_did_not_fix_fails(self):
         self.assertFails(changed(lambda b: b["scopeSpans"][0].update(scope={"name": "agentgateway"})),
-                         "scope 'agentgateway'")
+                         "a scope the guard did not set")
 
-    def test_a_trace_id_that_is_not_hex_fails(self):
-        code, text = self.run_against({"../etc": GOOD})
+    def test_a_status_text_fails(self):
+        # A denied call's status text can quote the resource it asked for.
+        self.assertFails(changed(lambda b: server_span(b).update(
+            status={"code": "STATUS_CODE_ERROR", "message": "denied: report?api_key=x"})), "span 1 keeps its status text")
+
+    def test_error_texts_fail_and_the_error_type_stays(self):
+        for key in ("error", "error__0", "error__message", "error__0__message", "mcp__error__message",
+                    "mcp__error__message__0", "url__query__0"):
+            self.assertFails(changed(lambda b, k=key: server_span(b)["attributes"].extend(attrs(**{k: "x"}))),
+                             "span 1 keeps the query or an error text")
+        body = changed(lambda b: server_span(b).update(status={"code": "STATUS_CODE_ERROR"}) or
+                       server_span(b)["attributes"].extend(attrs(error__type="500")))
+        code, text = self.run_against({"0af7651916cd43dd8448eb211c80319c": body})
+        self.assertEqual(code, 0, text)
+
+    def test_a_named_field_on_the_resource_fails(self):
+        for key in ("url__query__0", "error__message"):
+            self.assertFails(changed(lambda b, k=key: b["resource"]["attributes"].extend(attrs(**{k: "x"}))),
+                             "a resource attribute looks like a credential or a query")
+
+    def test_every_value_is_read_when_keys_repeat(self):
+        # A later event, or a repeated span key, with the same name must not hide an earlier value.
+        self.assertFails(changed(lambda b: server_span(b).update(events=[
+            {"attributes": attrs(note=JWT)}, {"attributes": attrs(note="plain")}])), "span 1 has a token-like value")
+        self.assertFails(changed(lambda b: server_span(b)["attributes"].extend(
+            attrs(note=JWT) + attrs(note="plain"))), "span 1 has a token-like value")
+        self.assertFails(changed(lambda b: server_span(b)["attributes"].extend(
+            attrs(url__path="/mcp?x=1") + attrs(url__path="/mcp"))), "keeps a query string in url.path")
+
+    def test_its_named_fields_are_the_collectors(self):
+        with open(acceptance.CONFIG, encoding="utf-8") as f:
+            groups = json.load(f)["processors"]["transform/secrets"]["trace_statements"]
+        for group, context in ((groups[0], "resource"), (groups[2], "span")):
+            self.assertIn(f'delete_matching_keys({context}.attributes, "{acceptance.NAMED.pattern}")',
+                          group["statements"])
+
+    def test_nothing_from_a_span_is_printed(self):
+        canary = "c4nary"
+        def plant(b):
+            span = server_span(b)
+            span["name"] = f"GET /{canary}?{canary}=1"
+            span["attributes"].extend(attrs(**{f"{canary}_token": "x", "note": f"{canary} {JWT}"}))
+            span["status"] = {"message": canary}
+        code, text = self.run_against({"1b": changed(plant)})
+        self.assertEqual(code, 1, text)
+        self.assertNotIn(canary, text)
+        self.assertNotIn(JWT, text)
+
+    def test_a_trace_id_that_is_not_hex_fails_without_echoing_it(self):
+        code, text = self.run_against({"../c4nary": GOOD})
         self.assertEqual(code, 1)
-        self.assertIn("without a valid id", text)
+        self.assertIn("without a valid id (result 1)", text)
+        self.assertNotIn("c4nary", text)
 
     def test_a_store_it_cannot_read_fails(self):
         code, text = self.run_against({"0a": GOOD}, status=503)
         self.assertEqual(code, 1)
         self.assertIn("cannot read /api/search", text)
+
+    def test_an_unexpected_answer_fails_without_echoing_it(self):
+        code, text = self.run_against({"0a": ["c4nary"]})
+        self.assertEqual(code, 1)
+        self.assertIn("unexpected answer for /api/v2/traces/0a", text)
+        self.assertNotIn("c4nary", text)
 
     def test_an_empty_trace_fails(self):
         code, text = self.run_against({"0a": {"trace": {}}})

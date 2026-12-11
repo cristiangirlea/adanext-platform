@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The trace pipeline's acceptance check: the gateway's recent traces are in the trace store, each
 call's span carries the company, and nothing in them looks like a secret (no query string, no
-credential-like key, no token-like value). The gateway's spans for its upstream requests carry no
+error text or status text, no credential-like key, no token-like value). It never prints a span's
+name, key or value, only the trace id and the span's place in it. The gateway's spans for its upstream requests carry no
 company at the pinned version; a trace's company is its call span's.
 
 Run it against an installed platform with the gateway, traces and telemetry modules enabled, within
@@ -25,6 +26,10 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG = os.path.join(os.path.dirname(HERE), "base", "collector.json")
+# The query and the error texts, with anything flattened below them; only error.type is kept. RE2 has
+# no lookahead, so "anything below error but type" is spelled out.
+NAMED = re.compile(r"(?s)^((url[.]query|mcp[.]error[.]message)([.]|$)|error($|[.]($|[^t]|t($|[^y])|ty($|[^p])|typ($|[^e])|type.)))")
+URI_KEYS = ("url.path", "http.path", "url.full", "mcp.resource.uri")
 # The newest traces it reads, at most: enough to see a pattern, few enough to stay quick.
 LIMIT = 20
 
@@ -39,8 +44,9 @@ def patterns():
         config = json.load(f)
     statements = [s for group in config["processors"]["transform/secrets"]["trace_statements"]
                   for s in group["statements"]]
+    # The credential pattern is the case-insensitive one; the other removes named fields.
     keys = {m.group(1) for s in statements
-            if (m := re.fullmatch(r'delete_matching_keys\(span\.attributes, "(.*)"\)', s))}
+            if (m := re.fullmatch(r'delete_matching_keys\(span\.attributes, "(\(\?i\).*)"\)', s))}
     values = {m.group(1) for s in statements
               if (m := re.fullmatch(r'replace_all_patterns\(span\.attributes, "value", "(.*)", "\[redacted\]"\)', s))}
     if len(keys) != 1 or len(values) != 1:
@@ -54,9 +60,9 @@ def get(base, path, query=None):
         with urllib.request.urlopen(url, timeout=30) as r:
             body = json.load(r)
     except (OSError, ValueError) as e:
-        raise Failed(f"{base}: cannot read {path} ({e})")
+        raise Failed(f"{base}: cannot read {path} ({type(e).__name__})")
     if not isinstance(body, dict):
-        raise Failed(f"{base}: unexpected answer for {path}: {str(body)[:200]}")
+        raise Failed(f"{base}: unexpected answer for {path}")
     return body
 
 
@@ -69,45 +75,49 @@ def value(v):
 
 
 def check_trace(trace_id, body, cred, token):
+    """Problems in one trace. Spans are named by their place in the trace, and only this check's own
+    key names are printed: a span name or key may hold the very secret."""
     problems = []
     trace = body.get("trace")
     batches = trace.get("resourceSpans") if isinstance(trace, dict) else None
     if not isinstance(batches, list) or not batches:
         return [f"trace {trace_id}: no spans in the store's answer"]
-    calls = 0
+    calls, number = 0, 0
     for batch in batches:
         for a in batch.get("resource", {}).get("attributes", []):
             key = a.get("key", "")
-            if key == "url.query" or cred.search(key):
-                problems.append(f"trace {trace_id}: resource attribute {key} looks like a credential or a query")
+            if NAMED.search(key) or cred.search(key):
+                problems.append(f"trace {trace_id}: a resource attribute looks like a credential or a query")
             if token.search(value(a.get("value"))):
-                problems.append(f"trace {trace_id}: resource attribute {key} has a token-like value")
+                problems.append(f"trace {trace_id}: a resource attribute has a token-like value")
         for scoped in batch.get("scopeSpans", []):
-            scope = scoped.get("scope", {}).get("name")
-            if scope != "gateway":
-                problems.append(f"trace {trace_id}: scope {scope!r}, not the guard's fixed one")
+            if scoped.get("scope", {}).get("name") != "gateway":
+                problems.append(f"trace {trace_id}: a scope the guard did not set")
             for span in scoped.get("spans", []):
-                attrs = {a.get("key", ""): value(a.get("value")) for a in span.get("attributes", [])}
-                for event in span.get("events", []):
-                    for a in event.get("attributes", []):
-                        attrs[f"event {a.get('key', '')}"] = value(a.get("value"))
+                number += 1
+                where = f"trace {trace_id}: span {number}"
+                pairs = [(a.get("key", ""), value(a.get("value"))) for a in span.get("attributes", [])]
+                attrs = dict(pairs)
+                # Pairs, not a dict: two events may use the same key.
+                events = [(a.get("key", ""), value(a.get("value")))
+                          for event in span.get("events", []) for a in event.get("attributes", [])]
                 name = span.get("name", "")
                 if span.get("kind") == "SPAN_KIND_SERVER":
                     calls += 1
                     if not attrs.get("company"):
-                        problems.append(f"trace {trace_id}: the call's span {name!r} has no company")
-                if "url.query" in attrs:
-                    problems.append(f"trace {trace_id}: span {name!r} keeps url.query")
-                for key, text in attrs.items():
-                    if cred.search(key.removeprefix("event ")):
-                        problems.append(f"trace {trace_id}: span {name!r} keeps {key}, which looks like a credential")
+                        problems.append(f"{where} (the call) has no company")
+                if any(NAMED.search(key) for key, _ in pairs):
+                    problems.append(f"{where} keeps the query or an error text")
+                if (span.get("status") or {}).get("message"):
+                    problems.append(f"{where} keeps its status text")
+                for key, text in pairs + events:
+                    if cred.search(key):
+                        problems.append(f"{where} keeps a key that looks like a credential")
                     if token.search(text):
-                        problems.append(f"trace {trace_id}: span {name!r} has a token-like value in {key}")
-                for where, text in (("its name", name), ("http.path", attrs.get("http.path", "")),
-                                    ("url.full", attrs.get("url.full", "")),
-                                    ("mcp.resource.uri", attrs.get("mcp.resource.uri", ""))):
+                        problems.append(f"{where} has a token-like value")
+                for label, text in [("its name", name)] + [(k, v) for k, v in pairs if k in URI_KEYS]:
                     if "?" in text:
-                        problems.append(f"trace {trace_id}: span {name!r} keeps a query string in {where}")
+                        problems.append(f"{where} keeps a query string in {label}")
     if not calls:
         problems.append(f"trace {trace_id}: no span for the call itself")
     return problems
@@ -120,14 +130,14 @@ def check(base, minutes):
                                      "start": now - minutes * 60, "end": now})
     traces = found.get("traces")
     if not isinstance(traces, list):
-        raise Failed(f"{base}: unexpected search answer: {str(found)[:200]}")
+        raise Failed(f"{base}: unexpected search answer")
     if not traces:
         return [f"no gateway trace in the last {minutes} minutes: make a call through the gateway, then run this again"]
     problems = []
-    for t in traces:
-        trace_id = t.get("traceID", "")
-        if not re.fullmatch(r"[0-9a-f]{1,32}", trace_id):
-            problems.append(f"the search returned a trace without a valid id: {trace_id!r}")
+    for position, t in enumerate(traces, 1):
+        trace_id = t.get("traceID", "") if isinstance(t, dict) else ""
+        if not isinstance(trace_id, str) or not re.fullmatch(r"[0-9a-f]{1,32}", trace_id):
+            problems.append(f"the search returned a trace without a valid id (result {position})")
             continue
         problems += check_trace(trace_id, get(base, f"/api/v2/traces/{trace_id}"), cred, token)
     return problems
