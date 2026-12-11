@@ -127,6 +127,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answered within a threshold). Each has three burn-rate alerts: critical when 2% of the error
   budget goes in an hour or 5% in six hours, a warning when the budget would not last the window.
   The health dashboard shows both objectives and the budget left. Decision record 0015.
+- Health per gateway backend (each MCP server or service the gateway sends requests to): its
+  request rate, the share of its requests that failed (a server error it answered, a refused
+  connection, a timeout, no healthy endpoint), and the share that was slow. Alerts name the
+  backend: `GatewayBackendDown` (critical) when it fails every request, `GatewayBackendErrors`
+  when more than 10% fail, and `GatewayBackendSlow`. The gateway dashboard shows calls, failures
+  and duration per backend.
 
 ### Changed
 
