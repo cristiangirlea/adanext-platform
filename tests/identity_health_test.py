@@ -95,7 +95,7 @@ class IdentityHealthTest(unittest.TestCase):
     def test_the_rules_hold_the_module_s_sizes(self):
         """The rules copy three of the module's numbers: a change to one must change the rule too."""
         with open(os.path.join(ROOT, "modules", "telemetry", "base", "rules.json"), encoding="utf-8") as f:
-            rules = {r["alert"]: r for g in json.load(f)["groups"] for r in g["rules"]}
+            rules = {r["alert"]: r for g in json.load(f)["groups"] for r in g["rules"] if "alert" in r}
         deployment = rendered.find(self.docs, "Deployment", "keycloak", "keycloak")["spec"]
         cluster = rendered.find(self.docs, "Cluster", "keycloak-db", "keycloak")["spec"]
         # The volume: the rule divides by its size in bytes and names it.

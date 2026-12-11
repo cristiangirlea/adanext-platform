@@ -20,6 +20,17 @@ domain = "lab.example.invalid"
 url = "https://git.example.invalid/adanext-platform.git"
 ref = "v0.1.0"
 
+[slo]
+# The gateway's service-level objectives over 14 days, for all companies' requests together. The
+# telemetry module's burn-rate alerts and the health dashboard read them.
+# The share of requests not answered with a server error (5xx), between 0.9 and 0.9999.
+availability = 0.995
+# The latency threshold in seconds: one of the gateway's histogram bounds (0.001, 0.005, 0.01,
+# 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 80).
+latency_seconds = 2.5
+# The share of requests, other than long-lived GET streams, answered within latency_seconds.
+latency = 0.95
+
 [modules]
 # The modules to install, by folder name under modules/. A module's needs must be listed too.
 enabled = []

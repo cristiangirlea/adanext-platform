@@ -150,6 +150,9 @@ It needs the gateway and the three stores. Settings written before the log store
   | `GatewayMetricsMissing`, `GatewayDown` (critical) | no gateway is scraped for 10 minutes; a gateway pod does not answer for 5 |
   | `GatewaySendsNoMetrics` | a gateway pod answers its scrape with none of the metrics the collector keeps, for 10 minutes |
   | `GatewayErrors` | more than 5% of requests end with a 5xx status for 10 minutes, with some traffic |
+  | `GatewayAvailabilityBudgetBurningFast`, `GatewayLatencyBudgetBurningFast` (critical) | over the last hour and over the last 5 minutes alike, the objective's errors spend at least 2% of its 14-day budget an hour, for 2 minutes |
+  | `GatewayAvailabilityBudgetBurning`, `GatewayLatencyBudgetBurning` (critical) | over the last 6 hours and over the last 30 minutes, they spend at least 5% of it in six hours, for 15 minutes |
+  | `GatewayAvailabilityBudgetAtRisk`, `GatewayLatencyBudgetAtRisk` | over the last 3 days and over the last 6 hours, they would spend all of it before the 14 days end, for an hour |
   | `ComponentMissing`, `ComponentDown` (critical) | a health job has no series for 10 minutes; a component does not answer for 5 |
   | `CollectorRefusingData` | a receiver refuses data for 10 minutes (the memory limit) |
   | `CollectorDroppingData` (critical) | an exporter fails to send or queue data for 5 minutes |
@@ -186,13 +189,24 @@ It needs the gateway and the three stores. Settings written before the log store
   not happen (`TraceStoreRetentionStalled`) or failed (`TraceStoreStorageErrors`). "Answered for 3 hours" counts successful scrapes (at least
   340 of the last 360), so a store that restarted or was down is not reported as stalled.
 
+  The gateway's objectives come from the settings' `[slo]` table
+  ([decision 0015](../../docs/decisions/0015-gateway-objectives-and-burn-rate-alerts.md)):
+  **availability**, the share of requests not answered with a 5xx status, and **latency**, the
+  share of requests other than GET (mostly event streams kept open) answered within
+  `latency_seconds`. Recording rules hold each objective's error ratio over 5 minutes, 30 minutes,
+  1 hour, 6 hours, 3 days and 14 days (`gateway:slo_availability_errors:ratio_rate1h`,
+  `gateway:slo_latency_errors:ratio_rate14d`, ...) and the targets
+  (`gateway:slo_availability:objective`, `gateway:slo_latency:objective`); the burn-rate alerts
+  and the health dashboard read them. A burn alert needs at least 10 requests in its long window.
+
 When a new gateway version adds a label, the guard drops it until the label is added to the list
 in `collector.json` and to `GATEWAY_LABELS` in `tests/telemetry_test.py`. Never add a label that
 names a user.
 
 ## Values
 
-None.
+- `PLATFORM_SLO_AVAILABILITY`, `PLATFORM_SLO_LATENCY_SECONDS`, `PLATFORM_SLO_LATENCY`: the
+  gateway's objectives, from the settings' `[slo]` table, which the rules read.
 
 ## Secrets
 
@@ -242,6 +256,18 @@ in its state, and the ones that could be noisy stay silent where they should (a 
 store that just started or mostly did not answer, a retention pass every hour, blocks that wait
 while others complete, a failed flush that a retry wrote, a healthy gateway). The gateway's metrics are named exactly
 (`GATEWAY_METRICS` in that test), so a misspelt name fails even when the unit test repeats it.
+Recording rules are held to the same names, and to a `level:metric:operation` name of their own
+that no received series has. The rules read the `[slo]` values, so the tests and `make rules`
+read them with the committed example settings' values in place (0.995, 2.5 seconds, 0.95), and the
+objectives' unit tests assume those. `tests/gateway_slo_test.py` checks that no rule or dashboard
+reads further back than the 14-day window, which leaves a day of the metrics store's retention;
+that each recording rule reads the window its name says; that each burn's rate spends the share
+of the budget its description names; that the fastest burn can fire at the loosest target the
+settings allow; and that the latency rules name the settings' bucket the way the store writes it.
+A dashboard reads the 14-day ratios, which run every 15 minutes, through `last_over_time` over 20
+minutes, since the store looks back only 5 minutes for a series' latest value; the test holds that
+too. `tests/rules_check_test.py` runs `make rules`' script with a stand-in for Docker: promtool gets
+a substituted copy, and when no temporary folder can be made the script stops before writing.
 
 The pipeline was checked at the pinned versions outside a cluster:
 - a gateway with this label setting counted a signed token's call as `company="acme"`, and a call

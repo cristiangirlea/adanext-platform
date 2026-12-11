@@ -2,5 +2,5 @@ name = "telemetry"
 description = "The OpenTelemetry Collector every signal passes through: it reads the gateway's metrics and receives its traces and access logs, labels them by company, removes user labels from metrics and secrets from traces and logs, and sends each to its store."
 needs = ["gateway", "metrics", "traces", "logs"]
 provides = ["telemetry-pipeline"]
-values = []
+values = ["PLATFORM_SLO_AVAILABILITY", "PLATFORM_SLO_LATENCY_SECONDS", "PLATFORM_SLO_LATENCY"]
 profiles = ["local"]
