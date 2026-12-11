@@ -102,5 +102,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   port; the listener and the readiness port stay open inside the cluster as before.
 - With the `telemetry` module, the gateway's console access log no longer records a request's
   query string, the MCP resource URI or error texts, any of which may hold a token or key.
+- The telemetry collector's trace guard empties each span's status message and removes the
+  `error` and `mcp.error.message` attributes (keeping `error.type`): the gateway writes a refused
+  call's error there, and it names the resource asked for, query string included. The guard also
+  reaches nested trace attributes now, as the log guard does.
 
 [Unreleased]: https://github.com/cristiangirlea/adanext-platform/commits/main
