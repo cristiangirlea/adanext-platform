@@ -19,6 +19,9 @@ in (RFC 9728 protected resource metadata).
 - The policy's resource metadata names the identity module as the authorization server, so MCP
   clients sign in there directly with the client `mcp-clients`.
 - A ReferenceGrant in `keycloak` that lets the policy use the `keycloak` Service.
+- NetworkPolicy `agentgateway-proxy`: any pod may reach the listener (port 80) and the readiness
+  port; only the telemetry module's collector may read the metrics port, since its metrics are
+  labelled by company. A new listener's port must be added there.
 
 Routes come from the modules that serve something (`mcp-test` now, the server catalog later).
 
