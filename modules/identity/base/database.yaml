@@ -18,6 +18,17 @@ spec:
       owner: keycloak
   storage:
     size: 1Gi
+  # The write-ahead log shares that volume with the data, so every limit on it is set: max_wal_size
+  # (a target between checkpoints), wal_keep_size for a replica, and max_slot_wal_keep_size, past
+  # which a replica's slot is dropped (admin/replica.py rebuilds it). The slot's share and the new
+  # WAL since a checkpoint add up: tests/identity_wal_test.py budgets 512 MB, half the volume. The operator archives nothing until a
+  # backup store is configured, so archiving holds no WAL back.
+  postgresql:
+    parameters:
+      max_wal_size: 256MB
+      min_wal_size: 80MB
+      wal_keep_size: 128MB
+      max_slot_wal_keep_size: 256MB
   # Besides the operator's default queries: whether a replica streams (keycloak-db-monitoring).
   monitoring:
     customQueriesConfigMap:

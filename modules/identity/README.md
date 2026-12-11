@@ -15,6 +15,21 @@ The OAuth 2.1 and OpenID Connect server every token comes from: Keycloak with th
   operator promotes if the primary is lost), from the `postgres-operator` module. The operator
   generates the credentials Secret `keycloak-db-app`; Keycloak reads it and connects to
   `keycloak-db-rw`, which always points at the primary.
+- The database's write-ahead log shares each instance's 1 GiB volume with the data, so the module
+  sets every limit on it: `max_wal_size` 256 MB between checkpoints, `min_wal_size` 80 MB,
+  `wal_keep_size` 128 MB kept for replicas, and `max_slot_wal_keep_size` 256 MB, the most a
+  replica's slot keeps for a replica that has stopped or fallen behind. `max_wal_size` is a target,
+  not a hard limit. What a replica's slot or `wal_keep_size` still needs is kept behind each
+  checkpoint, and new WAL piles up on top of it until the next one, so the module budgets their
+  sum, 512 MB, for the log; at that budget the data and PostgreSQL's other files have the other
+  512 MB. Under constant writes on the pinned image the log peaked at 321 MB, both while a replica
+  streamed and after it stopped and lost its slot; a long burst during a slow checkpoint can go
+  past the budget. Once a replica's slot
+  holds more than 256 MB, the primary's next checkpoint drops the slot and removes WAL the replica
+  still needs instead of keeping it, and that replica cannot stream again until it is rebuilt ("A
+  replica that fell too far behind" below). The operator archives no WAL until a backup store is
+  configured, so archiving holds none back; the backup layer bounds its own.
+  `tests/identity_wal_test.py` keeps these settings and the volume size together.
 - Flux never prunes the namespace, the database or the database's NetworkPolicy, so removing the
   module keeps the users and the `keycloak-admin` Secret, still closed to other pods. To remove
   them too, delete the namespace by hand (`kubectl delete namespace keycloak`) after the module is
@@ -271,6 +286,35 @@ fi
 The dump is readable only by you and replaces `keycloak.dump` only when `pg_dump` succeeded; a
 failed run says so, leaves no partial file behind and ends with a failure status. Keep it as you keep any secret: it holds every
 user and client secret.
+
+### A replica that fell too far behind
+
+A database replica that is stopped, or cannot keep up, while the primary writes more than 256 MB
+of WAL can lose its replication slot at the primary's next checkpoint, so that the primary's
+volume does not fill. That replica cannot stream again, and its log says it can no longer access
+its replication slot. Keycloak keeps working on the primary. The telemetry module's alerts show
+it in one of three ways:
+
+- `IdentityDatabaseReplicaNotStreaming`, when the collector scrapes the replica and it reports 0
+  for 5 minutes;
+- `IdentityDatabaseInstanceDown`, when its metrics answer but report PostgreSQL down;
+- `IdentityReplicasMissing`, when it is not ready or does not answer the collector for 10 minutes.
+
+[admin/replica.py](admin/replica.py) checks it and rebuilds it: it deletes the replica's volume
+claim and pod, and the operator creates a new replica copied from the primary. `check` changes
+nothing; a replica that lost its slot shows `in recovery yes, streaming receivers 0`, or
+`PostgreSQL does not answer`:
+
+```sh
+python modules/identity/admin/replica.py check
+python modules/identity/admin/replica.py rebuild --replica keycloak-db-2
+```
+
+`rebuild` refuses unless the pod it is given is the cluster's one replica, neither its current nor
+its target primary, not streaming, and the cluster has no fence. It then fences the replica (the
+operator stops its PostgreSQL, so it can no longer be promoted), waits until its PostgreSQL has
+stopped, checks the primaries again, deletes, and lifts the fence it set, and only that one,
+whatever happened. It deletes nothing when a check fails, and exits 1 with the reason.
 
 ## Values
 
