@@ -56,6 +56,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `modules/identity/tests/broker.py`, which checks from outside, without signing anyone in, that a
   company sign-in goes through the broker to the company's provider with a correct authorization
   request, and that the company answers it.
+- Metrics: the `metrics` module (a Prometheus store that takes metrics over OTLP and keeps 15 days
+  or 8 GB) and the `telemetry` module (an OpenTelemetry Collector that carries the gateway's
+  metrics there). The gateway labels its request metrics with the caller's company; the collector
+  drops every label, exemplar or attribute that could name a user, and
+  `modules/telemetry/tests/acceptance.py` checks the result on a cluster.
 
 ### Changed
 
@@ -75,5 +80,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `mcp` realm's built-in `admin-cli` client no longer accepts the password grant, so no client
   of the realm issues a token for a password alone. A realm installed earlier keeps the old setting
   until the command in the identity module's README ("Changes to an existing realm") is run.
+- A network policy on the gateway's pods lets only the telemetry collector read their metrics
+  port; the listener and the readiness port stay open inside the cluster as before.
 
 [Unreleased]: https://github.com/cristiangirlea/adanext-platform/commits/main
