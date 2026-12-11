@@ -146,6 +146,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   service answers, and the health dashboard shows it. Its acceptance check,
   `modules/ratelimit/tests/acceptance.py`, checks its health and the limits it loaded. Decision
   record 0017.
+- Limits on what the internal services reach: Prometheus reaches only the cluster's DNS and the
+  alerts module's Alertmanager; Grafana only DNS, Keycloak and the three stores' query ports; the
+  rate-limit service only DNS and its store; Loki, Tempo and the rate-limit store reach nothing.
+  Any other connection they open is refused. Decision record 0018.
 
 ### Changed
 
@@ -197,6 +201,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The gateway's acceptance check also asks the `ratelimit` service whether the gateway charged the
   shared count, so it needs that service's HTTP port forwarded (`--ratelimit-url`); it waits the
   retry time a refusal gives, up to a minute.
+- Grafana no longer fetches plugin signing keys from outside; it uses the ones built in. Importing a
+  dashboard by its grafana.com number or address no longer works: paste its JSON instead. On an
+  existing install, connections opened before the update may stay open until the changed workloads
+  restart.
 
 ### Fixed
 
