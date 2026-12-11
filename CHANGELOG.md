@@ -118,6 +118,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   volume nearly full (an estimate); the health dashboard has a panel behind each. The health
   acceptance check covers both jobs, and Keycloak's request routes must be templates of the pinned
   Keycloak's own routes, listed in `modules/telemetry/tests/keycloak-route-words.txt`.
+- `modules/identity/admin/replica.py`, which checks the identity database's replica and rebuilds
+  one that fell too far behind to stream again: it fences the replica, waits until its PostgreSQL
+  has stopped, deletes its volume claim and pod only if it is neither the current nor the target
+  primary, and lifts only the fence it set.
 
 ### Changed
 
@@ -162,6 +166,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `telemetry` collector's guard for the gateway's metrics no longer drops a whole scrape that
   holds a summary. The guard failed on a summary's data points, and every gateway metric in that
   scrape was lost with them.
+- The `identity` module's database limits its write-ahead log, whose defaults could fill the 1 GiB
+  volume it shares with the data: `max_wal_size` 256 MB, `min_wal_size` 80 MB, `wal_keep_size`
+  128 MB and `max_slot_wal_keep_size` 256 MB, budgeting half the volume for the log. A replica
+  more than 256 MB behind loses its slot instead, and is rebuilt with `admin/replica.py`.
 
 ### Security
 
