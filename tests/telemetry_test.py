@@ -20,6 +20,13 @@ _SPEC = importlib.util.spec_from_file_location("traces_store_check", os.path.joi
 STORE = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(STORE)
 GUARD = "transform/labels"
+HEALTH = "transform/health"
+_HSPEC = importlib.util.spec_from_file_location("health_check", os.path.join(TELEMETRY, "tests", "health_acceptance.py"))
+HEALTH_CHECK = importlib.util.module_from_spec(_HSPEC)
+_HSPEC.loader.exec_module(HEALTH_CHECK)
+# Each health job's store Service (namespace, name, port); None for the collector itself.
+HEALTH_SERVICES = {"collector": None, "metrics-store": ("metrics", "prometheus", 9090),
+                   "log-store": ("logs", "loki", 3100), "trace-store": ("traces", "tempo", 3101)}
 SECRETS = "transform/secrets"
 # The guard's patterns, exactly as collector.json holds them (character classes, no escapes). A key
 # that ends in "token" also matches with what was flattened below it ("token.0", "token.value").
@@ -98,9 +105,11 @@ class CollectorTest(unittest.TestCase):
     def test_every_metrics_pipeline_is_limited_then_guarded_then_batched(self):
         pipelines = {n: p for n, p in collector()["service"]["pipelines"].items()
                      if n == "metrics" or n.startswith("metrics/")}
-        self.assertTrue(pipelines)
-        for name, p in pipelines.items():
-            self.assertEqual(p["processors"], ["memory_limiter", GUARD, "batch"], name)
+        # The gateway's metrics carry request labels and pass the label guard; the components'
+        # own metrics have a receiver and a guard of their own, and never meet the gateway's.
+        self.assertEqual({n: (p["receivers"], p["processors"]) for n, p in pipelines.items()}, {
+            "metrics": (["prometheus"], ["memory_limiter", GUARD, "batch"]),
+            "metrics/health": (["prometheus/health"], ["memory_limiter", HEALTH, "batch"])})
 
     def test_the_guard_is_exactly_these_statements(self):
         # The whole processor, so no condition, extra statement or later re-add can weaken it.
@@ -174,9 +183,10 @@ class CollectorTest(unittest.TestCase):
     def test_metrics_go_only_to_the_metrics_store_and_traces_only_to_the_trace_store(self):
         c = collector()
         self.assertEqual(c["service"]["pipelines"]["metrics"]["exporters"], ["otlp_http/metrics"])
+        self.assertEqual(c["service"]["pipelines"]["metrics/health"]["exporters"], ["otlp_http/metrics"])
         self.assertEqual(c["service"]["pipelines"]["traces"]["exporters"], ["otlp_grpc/traces"])
         self.assertEqual(c["service"]["pipelines"]["logs"]["exporters"], ["otlp_http/logs"])
-        self.assertEqual(sorted(c["service"]["pipelines"]), ["logs", "metrics", "traces"])
+        self.assertEqual(sorted(c["service"]["pipelines"]), ["logs", "metrics", "metrics/health", "traces"])
         self.assertEqual(c["exporters"], {
             "otlp_http/metrics": {"metrics_endpoint": "http://prometheus.metrics.svc:9090/api/v1/otlp/v1/metrics"},
             "otlp_grpc/traces": {"endpoint": "tempo.traces.svc:4317", "tls": {"insecure": True},
@@ -190,6 +200,74 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(c["service"]["pipelines"]["logs"]["receivers"], ["otlp"])
         self.assertEqual(c["receivers"]["otlp"],
                          {"protocols": {"grpc": {"endpoint": "0.0.0.0:4317", "max_recv_msg_size_mib": 4}}})
+
+
+class HealthTest(unittest.TestCase):
+    def test_the_guard_is_exactly_these_statements(self):
+        # Target-only resource attributes, no exemplars, and only checked label keys.
+        self.assertEqual(collector()["processors"][HEALTH], {"error_mode": "propagate", "metric_statements": [
+            {"context": "resource", "statements": [
+                'keep_matching_keys(resource.attributes, "^(service\\\\.name|service\\\\.instance\\\\.id|'
+                'server\\\\.address|server\\\\.port|url\\\\.scheme)$")']},
+            {"context": "scope", "statements": [
+                'keep_matching_keys(scope.attributes, "^$")', 'set(scope.name, "health")', 'set(scope.version, "")']},
+            # Only the label keys the acceptance check has checked; a summary's points have no
+            # exemplars: setting them fails, and the guard, failing closed, would drop the scrape.
+            {"context": "datapoint", "statements": [
+                'keep_matching_keys(datapoint.attributes, "^(' + "|".join(HEALTH_CHECK.LABELS) + ')$")',
+                "set(datapoint.exemplars, nil) where metric.type != METRIC_DATA_TYPE_SUMMARY"]}]})
+        self.assertRegex("|".join(HEALTH_CHECK.LABELS), r"^[a-z_|]+$")
+
+    def test_each_job_keeps_only_its_components_metrics_and_is_bounded(self):
+        jobs = collector()["receivers"]["prometheus/health"]["config"]["scrape_configs"]
+        self.assertEqual([j["job_name"] for j in jobs], list(HEALTH_CHECK.JOBS))
+        for j in jobs:
+            with self.subTest(job=j["job_name"]):
+                # Exactly the families the acceptance check lists, written out: no prefix that
+                # would take a new metric (with new labels) in unseen.
+                self.assertEqual(j["metric_relabel_configs"], [
+                    {"source_labels": ["__name__"], "action": "keep",
+                     "regex": "(" + "|".join(HEALTH_CHECK.FAMILIES[j["job_name"]]) + ")" + HEALTH_CHECK.SUFFIXES}])
+                for name in HEALTH_CHECK.FAMILIES[j["job_name"]]:
+                    self.assertRegex(name, r"^[a-z_]+$")
+                self.assertIs(j["follow_redirects"], False)
+                self.assertEqual((j["scrape_interval"], j["body_size_limit"], j["sample_limit"], j["label_limit"]),
+                                 ("30s", "10MB", 20000, 32))
+                self.assertNotIn("relabel_configs", j)
+                self.assertNotIn("honor_labels", j)
+
+    def test_the_allow_lists_take_health_metrics_and_nothing_with_request_data(self):
+        keep = {job: HEALTH_CHECK.family(job) for job in HEALTH_CHECK.JOBS}
+        wanted = {"collector": ["otelcol_exporter_send_failed_metric_points", "otelcol_exporter_queue_size",
+                                "otelcol_receiver_refused_spans", "otelcol_processor_memory_limiter_refused_spans",
+                                "otelcol_process_uptime", "otelcol_process_memory_rss"],
+                  "metrics-store": ["prometheus_ready", "prometheus_tsdb_storage_blocks_bytes",
+                                    "prometheus_tsdb_compactions_failed_total", "prometheus_config_last_reload_successful",
+                                    "process_resident_memory_bytes"],
+                  "log-store": ["loki_ingester_wal_disk_usage_percent", "loki_discarded_samples_total",
+                                "loki_ingester_chunks_flush_failures_total", "loki_build_info"],
+                  "trace-store": ["tempo_live_store_ready", "tempo_live_store_local_failed_flushes_total",
+                                  "tempo_live_store_complete_queue_length", "tempodb_retention_errors_total",
+                                  "tempo_discarded_spans_total"]}
+        # Request routes and paths, query texts, the runtime's own detail, and the gateway's
+        # company-labelled metrics, which pass only through the gateway's guard.
+        unwanted = ["agentgateway_requests_total", "tempo_request_duration_seconds", "loki_request_duration_seconds",
+                    "loki_distributor_lag_ms_total", "loki_ingester_client_request_duration_seconds_bucket",
+                    "prometheus_http_requests_total", "loki_query_frontend_queries_total", "go_gc_duration_seconds",
+                    "tempo_query_frontend_queries_total", "up"]
+        for job, names in wanted.items():
+            for name in names:
+                self.assertTrue(keep[job].fullmatch(name), (job, name))
+        for job, pattern in keep.items():
+            for name in unwanted:
+                self.assertIsNone(pattern.fullmatch(name), (job, name))
+
+    def test_the_collector_reads_its_own_metrics_only_on_loopback(self):
+        c = collector()
+        self.assertEqual(c["service"]["telemetry"], {"metrics": {"level": "normal", "readers": [
+            {"pull": {"exporter": {"prometheus": {"host": "127.0.0.1", "port": 8888}}}}]}})
+        job = c["receivers"]["prometheus/health"]["config"]["scrape_configs"][0]
+        self.assertEqual(job["static_configs"], [{"targets": ["127.0.0.1:8888"]}])
 
 
 class TraceGuardTest(unittest.TestCase):
@@ -395,6 +473,33 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(len(found), 1, (module, kind, name))
         return found[0]
 
+    def test_each_health_job_finds_its_stores_service_and_may_reach_it(self):
+        jobs = {j["job_name"]: j for j in collector()["receivers"]["prometheus/health"]["config"]["scrape_configs"]}
+        for job, service in HEALTH_SERVICES.items():
+            if service is None:
+                continue
+            namespace, name, port = service
+            module = {"metrics": "metrics", "logs": "logs", "traces": "traces"}[namespace]
+            with self.subTest(job=job):
+                # By DNS name only: no role to list anything, and no target where the module is absent.
+                self.assertEqual(jobs[job]["dns_sd_configs"],
+                                 [{"names": [f"{name}.{namespace}.svc"], "type": "A", "port": port, "refresh_interval": "30s"}])
+                self.assertNotIn("kubernetes_sd_configs", jobs[job])
+                svc = self.one(module, "Service", name)
+                self.assertIn(f"\n  namespace: {namespace}\n", svc)
+                self.assertRegex(svc, rf"\n  - name: \S+\n    port: {port}\n")
+                policy = self.one(module, "NetworkPolicy", name)
+                self.assertRegex(policy, r"kubernetes.io/metadata.name: telemetry\n\s+podSelector:\n\s+matchLabels:\n\s+app: otel-collector")
+                self.assertIn(f"port: {port}\n", policy)
+
+    def test_the_trace_stores_health_port_is_its_internal_listener(self):
+        # Metrics, readiness and profiles only: the query API stays on 3200, which no pod may reach.
+        config = self.one("traces", "ConfigMap", "tempo-config")
+        self.assertRegex(config, r"\n    internal_server:\n      enable: true\n      http_listen_address: 0.0.0.0\n"
+                                 r"      http_listen_port: 3101\n      register_instrumentation: true\n")
+        self.assertRegex(self.one("traces", "StatefulSet", "tempo"), r"- containerPort: 3101\n\s+name: metrics\n")
+        self.assertRegex(self.one("traces", "Service", "tempo"), r"- name: metrics\n    port: 3101\n    targetPort: metrics\n")
+
     def test_the_collector_runs_the_file_the_tests_read(self):
         doc = self.one("telemetry", "ConfigMap", "otel-collector-config")
         self.assertIn("collector.yaml: |", doc)
@@ -453,12 +558,29 @@ class RenderTest(unittest.TestCase):
         self.assertRegex(doc, r"from:\n\s+- group: agentgateway.dev\n\s+kind: AgentgatewayPolicy\n\s+namespace: agentgateway-system")
         self.assertRegex(doc, r"to:\n\s+- group: \"\"\n\s+kind: Service\n\s+name: otel-collector\n?$")
 
-    def test_only_the_collector_reaches_the_trace_store_and_only_its_otlp_port(self):
+    def test_only_the_collector_reaches_the_trace_store_on_its_otlp_and_internal_ports(self):
+        # The whole spec, so no added rule (an empty one admits everyone) or extra port gets through:
+        # spans in on 4317, and on 3101 the store's own metrics out, never the query API (3200).
         doc = self.one("traces", "NetworkPolicy", "tempo")
-        self.assertEqual(doc.count("podSelector:"), 2)  # the store, and its one caller
-        self.assertRegex(doc, r"kubernetes.io/metadata.name: telemetry\n\s+podSelector:\n\s+matchLabels:\n\s+app: otel-collector")
-        self.assertEqual(re.findall(r"port: (\d+)", doc), ["4317"])
-        self.assertNotIn("ipBlock", doc)
+        self.assertEqual(doc[doc.index("spec:"):].rstrip(), """spec:
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: telemetry
+      podSelector:
+        matchLabels:
+          app: otel-collector
+    ports:
+    - port: 4317
+      protocol: TCP
+    - port: 3101
+      protocol: TCP
+  podSelector:
+    matchLabels:
+      app: tempo
+  policyTypes:
+  - Ingress""")
 
     def test_only_the_collector_reaches_the_log_store(self):
         # The whole spec, so no added rule (an empty one admits everyone) or extra port gets through.

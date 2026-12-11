@@ -3,6 +3,13 @@
 server:
   http_listen_port: 3200
   grpc_listen_port: 9095
+# A second HTTP listener with the store's own metrics and readiness (and its profiles), and none
+# of the query API, so the telemetry collector can read the store's health without reaching traces.
+internal_server:
+  enable: true
+  http_listen_address: 0.0.0.0
+  http_listen_port: 3101
+  register_instrumentation: true
 distributor:
   receivers:
     otlp:

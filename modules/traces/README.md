@@ -31,9 +31,11 @@ them. Dashboards read from it in a later layer.
   - It runs as a non-root user with a read-only root filesystem and no capabilities, with requests
     and a memory limit, and without a service account token. Everything it writes is under
     `/var/tempo`, the volume.
-- Service `tempo`: OTLP (4317) and the query API (3200), inside the cluster only.
-- NetworkPolicy `tempo`: only the telemetry collector reaches it, and only on 4317. The query API
-  is reached through `kubectl port-forward` until a dashboard module comes.
+- Service `tempo`: OTLP (4317), the query API (3200) and an internal listener (3101) with only the
+  store's own metrics, readiness and profiles, inside the cluster only.
+- NetworkPolicy `tempo`: only the telemetry collector reaches it: on 4317 to send spans, and on
+  3101 to read the store's own metrics for its health job. No pod reaches the query API, which
+  people reach through `kubectl port-forward` until a dashboard module comes.
 
 Traces from all companies share one store, for operators only; each call's span carries `company`.
 Letting a company read its own traces needs isolation per company first (see the telemetry module's

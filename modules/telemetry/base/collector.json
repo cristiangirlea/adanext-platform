@@ -53,6 +53,117 @@
         ]
       }
     },
+    "prometheus/health": {
+      "config": {
+        "scrape_configs": [
+          {
+            "job_name": "collector",
+            "scrape_interval": "30s",
+            "static_configs": [
+              {
+                "targets": [
+                  "127.0.0.1:8888"
+                ]
+              }
+            ],
+            "follow_redirects": false,
+            "body_size_limit": "10MB",
+            "sample_limit": 20000,
+            "label_limit": 32,
+            "metric_relabel_configs": [
+              {
+                "source_labels": [
+                  "__name__"
+                ],
+                "regex": "(otelcol_receiver_accepted_spans|otelcol_receiver_accepted_metric_points|otelcol_receiver_accepted_log_records|otelcol_receiver_refused_spans|otelcol_receiver_refused_metric_points|otelcol_receiver_refused_log_records|otelcol_receiver_failed_spans|otelcol_receiver_failed_metric_points|otelcol_receiver_failed_log_records|otelcol_exporter_sent_spans|otelcol_exporter_sent_metric_points|otelcol_exporter_sent_log_records|otelcol_exporter_send_failed_spans|otelcol_exporter_send_failed_metric_points|otelcol_exporter_send_failed_log_records|otelcol_exporter_enqueue_failed_spans|otelcol_exporter_enqueue_failed_metric_points|otelcol_exporter_enqueue_failed_log_records|otelcol_exporter_queue_size|otelcol_exporter_queue_capacity|otelcol_processor_memory_limiter_accepted_spans|otelcol_processor_memory_limiter_accepted_metric_points|otelcol_processor_memory_limiter_accepted_log_records|otelcol_processor_memory_limiter_refused_spans|otelcol_processor_memory_limiter_refused_metric_points|otelcol_processor_memory_limiter_refused_log_records|otelcol_process_uptime|otelcol_process_memory_rss)(_total|_bucket|_count|_sum)?",
+                "action": "keep"
+              }
+            ]
+          },
+          {
+            "job_name": "metrics-store",
+            "scrape_interval": "30s",
+            "dns_sd_configs": [
+              {
+                "names": [
+                  "prometheus.metrics.svc"
+                ],
+                "type": "A",
+                "port": 9090,
+                "refresh_interval": "30s"
+              }
+            ],
+            "follow_redirects": false,
+            "body_size_limit": "10MB",
+            "sample_limit": 20000,
+            "label_limit": 32,
+            "metric_relabel_configs": [
+              {
+                "source_labels": [
+                  "__name__"
+                ],
+                "regex": "(prometheus_ready|prometheus_build_info|prometheus_config_last_reload_successful|prometheus_tsdb_head_series|prometheus_tsdb_storage_blocks_bytes|prometheus_tsdb_wal_storage_size_bytes|prometheus_tsdb_retention_limit_bytes|prometheus_tsdb_compactions_failed|prometheus_tsdb_head_truncations_failed|prometheus_tsdb_wal_corruptions|prometheus_tsdb_size_retentions|prometheus_tsdb_time_retentions|prometheus_tsdb_out_of_order_samples|prometheus_notifications_dropped|prometheus_notifications_errors|prometheus_notifications_queue_length|prometheus_notifications_queue_capacity|prometheus_notifications_alertmanagers_discovered|process_resident_memory_bytes)(_total|_bucket|_count|_sum)?",
+                "action": "keep"
+              }
+            ]
+          },
+          {
+            "job_name": "log-store",
+            "scrape_interval": "30s",
+            "dns_sd_configs": [
+              {
+                "names": [
+                  "loki.logs.svc"
+                ],
+                "type": "A",
+                "port": 3100,
+                "refresh_interval": "30s"
+              }
+            ],
+            "follow_redirects": false,
+            "body_size_limit": "10MB",
+            "sample_limit": 20000,
+            "label_limit": 32,
+            "metric_relabel_configs": [
+              {
+                "source_labels": [
+                  "__name__"
+                ],
+                "regex": "(loki_build_info|loki_panic|loki_discarded_samples|loki_discarded_bytes|loki_distributor_bytes_received|loki_distributor_lines_received|loki_ingester_wal_disk_usage_percent|loki_ingester_wal_disk_full_failures|loki_ingester_chunks_flush_failures|loki_ingester_flush_queue_length|loki_ingester_memory_streams|loki_compactor_apply_retention_last_successful_run_timestamp_seconds|process_resident_memory_bytes)(_total|_bucket|_count|_sum)?",
+                "action": "keep"
+              }
+            ]
+          },
+          {
+            "job_name": "trace-store",
+            "scrape_interval": "30s",
+            "dns_sd_configs": [
+              {
+                "names": [
+                  "tempo.traces.svc"
+                ],
+                "type": "A",
+                "port": 3101,
+                "refresh_interval": "30s"
+              }
+            ],
+            "follow_redirects": false,
+            "body_size_limit": "10MB",
+            "sample_limit": 20000,
+            "label_limit": 32,
+            "metric_relabel_configs": [
+              {
+                "source_labels": [
+                  "__name__"
+                ],
+                "regex": "(tempo_build_info|tempo_live_store_ready|tempo_live_store_local_failed_flushes|tempo_live_store_failed_completions|tempo_live_store_complete_queue_length|tempo_live_store_blocks_completed|tempo_live_store_local_blocks_flushed|tempo_distributor_spans_received|tempo_discarded_spans|tempodb_retention_deleted|tempodb_retention_errors|tempodb_retention_marked_for_deletion|tempodb_compaction_errors|tempodb_blocklist_length|process_resident_memory_bytes)(_total|_bucket|_count|_sum)?",
+                "action": "keep"
+              }
+            ]
+          }
+        ]
+      }
+    },
     "otlp": {
       "protocols": {
         "grpc": {
@@ -90,6 +201,32 @@
           "statements": [
             "keep_matching_keys(datapoint.attributes, \"^(action|ate_router_outcome|ate_router_resume|backend|bind|company|error_type|gateway|gen_ai_operation_name|gen_ai_request_model|gen_ai_response_model|gen_ai_system|gen_ai_token_type|kind|listener|method|outcome|phase|protocol|reason|resource|resource_type|route|route_rule|server|status|subtype|tag|transport)$\")",
             "set(datapoint.exemplars, nil)"
+          ]
+        }
+      ]
+    },
+    "transform/health": {
+      "error_mode": "propagate",
+      "metric_statements": [
+        {
+          "context": "resource",
+          "statements": [
+            "keep_matching_keys(resource.attributes, \"^(service\\\\.name|service\\\\.instance\\\\.id|server\\\\.address|server\\\\.port|url\\\\.scheme)$\")"
+          ]
+        },
+        {
+          "context": "scope",
+          "statements": [
+            "keep_matching_keys(scope.attributes, \"^$\")",
+            "set(scope.name, \"health\")",
+            "set(scope.version, \"\")"
+          ]
+        },
+        {
+          "context": "datapoint",
+          "statements": [
+            "keep_matching_keys(datapoint.attributes, \"^(alertmanager|branch|data_type|exporter|format|goarch|goos|goversion|is_internal_stream|otel_signal|policy|processor|reason|receiver|retention_hours|revision|server_address|server_port|tags|tenant|transport|type|url_path|version)$\")",
+            "set(datapoint.exemplars, nil) where metric.type != METRIC_DATA_TYPE_SUMMARY"
           ]
         }
       ]
@@ -228,6 +365,19 @@
           "otlp_http/metrics"
         ]
       },
+      "metrics/health": {
+        "receivers": [
+          "prometheus/health"
+        ],
+        "processors": [
+          "memory_limiter",
+          "transform/health",
+          "batch"
+        ],
+        "exporters": [
+          "otlp_http/metrics"
+        ]
+      },
       "traces": {
         "receivers": [
           "otlp"
@@ -250,6 +400,23 @@
         ],
         "exporters": [
           "otlp_http/logs"
+        ]
+      }
+    },
+    "telemetry": {
+      "metrics": {
+        "level": "normal",
+        "readers": [
+          {
+            "pull": {
+              "exporter": {
+                "prometheus": {
+                  "host": "127.0.0.1",
+                  "port": 8888
+                }
+              }
+            }
+          }
         ]
       }
     }
