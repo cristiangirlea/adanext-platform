@@ -43,6 +43,7 @@ spec:
           ports:
             - {name: http, containerPort: 3200}
             - {name: otlp-grpc, containerPort: 4317}
+            - {name: metrics, containerPort: 3101}
           readinessProbe:
             httpGet: {path: /ready, port: http}
             periodSeconds: 10
@@ -86,9 +87,11 @@ spec:
   ports:
     - {name: otlp-grpc, port: 4317, targetPort: otlp-grpc}
     - {name: http, port: 3200, targetPort: http}
+    - {name: metrics, port: 3101, targetPort: metrics}
 ---
-# Only the telemetry collector reaches the store, and only its OTLP port. The kubelet's probes are
-# not pod traffic.
+# Only the telemetry collector reaches the store: its OTLP port to send spans, and the internal
+# listener to read the store's own metrics, never the query API. The kubelet's probes are not pod
+# traffic.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -109,3 +112,4 @@ spec:
               app: otel-collector
       ports:
         - {protocol: TCP, port: 4317}
+        - {protocol: TCP, port: 3101}

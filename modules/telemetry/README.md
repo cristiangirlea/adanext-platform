@@ -28,6 +28,31 @@ It needs the gateway and the three stores. Settings written before the log store
       address, and the instrumentation scope is replaced by a fixed one.
 
     If the guard fails, the data is dropped rather than sent unguarded.
+  - **Health metrics.** A second scrape receiver (`prometheus/health`) reads the observability
+    components' own metrics every 30 seconds, each under its own job, so alerts and dashboards can
+    tell whether the platform itself is working:
+    - `collector`: the collector's own metrics (received, refused, sent, failed, queue sizes,
+      uptime and memory), which it serves on `127.0.0.1:8888` only;
+    - `metrics-store`, `log-store` and `trace-store`: the stores' own metrics, found by their
+      Services' DNS names (`prometheus.metrics.svc:9090`, `loki.logs.svc:3100`,
+      `tempo.traces.svc:3101`, the trace store's internal listener, which has no query API).
+      Discovery by name needs no role. This module needs the three stores; until a store's Service
+      exists, its name does not resolve, so there is no target, no series and no error. Once the
+      Service exists, a store that is not ready or stops answering is scraped as `up 0`.
+
+    Each job keeps only the metric families written out in its allow-list (in `collector.json`):
+    the component's health, never a prefix that would let a new metric in unseen, and none with
+    request routes, queries or client details. These metrics never pass the gateway's label
+    guard, and the gateway's metrics never pass this receiver. Their own guard (`transform/health`)
+    keeps only the scrape target's address in the resource, replaces the scope, keeps only the
+    label keys the acceptance check lists (a build, an exporter, a reason, the store's one tenant)
+    and removes exemplars. If it fails, the scrape is dropped. The same limits as the gateway's
+    scrape apply, with at most 20,000 samples.
+
+    These metrics cannot report an outage of the collector or of the metrics store themselves:
+    each is both scraped and stored there. That needs a signal from outside, which is the alerts'
+    work.
+
   - A memory limiter (below the container's 512 Mi limit, with `GOMEMLIMIT`) refuses data before
     the collector runs out of memory. Metric batches hold at most 8,192 items and are sent at
     least every 5 seconds; traces and logs are batched by their encoded size (below).
@@ -140,6 +165,10 @@ None.
 - the gateway adds only `company`, sends traces to the collector over gRPC, samples a tenth of new
   calls (every call on `local`), and follows the caller's choice;
 - the collector scrapes only the gateway's metrics port, and sends only to the metrics store;
+- the health receiver feeds only its own pipeline, with its own guard; each job's allow-list keeps
+  the families the acceptance check lists, and its guard the label keys it lists; each store's job finds the
+  rendered Service of that module by name and port, and the module's network policy lets the
+  collector reach that port; the collector serves its own metrics on loopback only;
 - the collector's role covers only reading pods in the gateway's namespace;
 - the network policies of the collector, the gateway and the three stores, and the reference grant;
 - the rendered ConfigMap is the file the tests read.
@@ -160,6 +189,13 @@ The pipeline was checked at the pinned versions outside a cluster:
 - a gateway with this access-log setting wrote console lines with `company` and no query string,
   and its lines reached the pinned log store with `company` (`acme`, or `unknown`). A gateway that
   kept `url.query` still left no query in the store: the collector's guard removed it;
+- the collector with this configuration, in containers with the pinned stores under their
+  Services' names, stored all four health jobs as `up 1` with only allowed names and checked
+  labels; a paused store showed as down, and a store that was not there produced no series and
+  no error. A guard without the summary condition dropped the metrics and log stores' scrapes
+  whole. Logs pushed to the log store with a marked `User-Agent`, one of them refused as too old,
+  left no trace of the marker in the metrics store, and the refusal arrived as
+  `loki_discarded_samples_total` with its reason;
 - records sent straight to the pinned collector with a nested `authorization` key, a nested
   credential in a resource attribute, a token in a list, a list under `token` and under
   `url.query`, a query in `url.path` and in the text, an error quoting a URI with a key, a body
@@ -183,6 +219,21 @@ collector's own log names any scrape or export that fails:
 ```bash
 kubectl -n telemetry logs deployment/otel-collector
 ```
+
+For the components' health, a few minutes after the collector starts (series from an earlier
+configuration count until they are 5 minutes old):
+
+```bash
+kubectl -n metrics port-forward statefulset/prometheus 9090:9090 &
+python modules/telemetry/tests/health_acceptance.py --prometheus http://127.0.0.1:9090
+```
+
+It fails unless each of the four jobs has a current `up` of 1, sends its required health series
+now (the collector's accepted, refused and sent points, queue size and uptime; each store's
+readiness and storage), sends only the families the check itself lists, and carries only the label
+keys it lists. The lists are the check's own, not read from `collector.json`, so a widened
+allow-list there fails it, and the unit tests hold the two equal.
+`tests/telemetry_health_acceptance_test.py` runs it against a fake store.
 
 For traces, within 15 minutes of some calls:
 

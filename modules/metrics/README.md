@@ -2,7 +2,9 @@
 
 The metrics store: Prometheus (`v3.16.0`, pinned by digest) in namespace `metrics`. It takes
 metrics over OTLP from the [telemetry](../telemetry/) module's collector and scrapes nothing
-itself. Dashboards and alerts read from it in later layers.
+itself. Besides the gateway's metrics, it holds the observability components' own health
+(the collector and the three stores, each under its own job). Dashboards and alerts read from it
+in later layers.
 
 ## What it installs
 
