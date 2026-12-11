@@ -77,6 +77,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the times its `local` limit is computed from are in effect and not overridden, usage
   reporting is off, everything it writes is under its volume, the `local` limits are in effect,
   and it has one tenant.
+- Health metrics: the `telemetry` module's collector sends its own metrics (received, refused,
+  sent and failed items, queue sizes, uptime, memory) and the metrics, log and trace stores'
+  metrics to the metrics store, each component under its own job (`collector`, `metrics-store`,
+  `log-store`, `trace-store`). Each job keeps only listed health metrics and label keys, nothing
+  about requests. The trace store serves its metrics on an internal listener (3101) without its
+  query API, and only the collector may reach it. `modules/telemetry/tests/health_acceptance.py`
+  checks on a cluster that every component is up and sending its health.
 
 ### Changed
 
