@@ -3,10 +3,12 @@ names each difference: retention, a retention override or an override source, th
 limit is computed from, usage reporting, a store path off the volume, the local intake and
 compaction limits, a store that wants tenants, a search that fails, and a store that is not ready or
 not reachable."""
+import gc
 import http.server
 import importlib.util
 import io
 import os
+import socket
 import threading
 import time
 import unittest
@@ -92,26 +94,64 @@ live_store:
 """
 
 
+class Gone:
+    """The handler's writer for a client that has already gone: every write raises `error`."""
+
+    def __init__(self, wfile, error):
+        self.wfile, self.error = wfile, error
+
+    @property
+    def closed(self):
+        return self.wfile.closed
+
+    def write(self, data):
+        raise self.error()
+
+    def flush(self):
+        pass
+
+    def close(self):
+        self.wfile.close()
+
+
 class Store:
-    def __init__(self, config=CONFIG, ready=200, search=200, search_delay=0):
+    # Seconds a connection may sit idle, so close() never waits on a request that never ends.
+    IDLE = 2
+
+    def __init__(self, config=CONFIG, ready=200, search=200, search_delay=0, write_error=None):
         answers = {"/ready": (ready, "ready"), "/status/config": (200, config),
                    "/api/search?limit=1": (search, '{"traces":[],"metrics":{}}' if search == 200 else "no org id")}
 
+        self.accepted = threading.Event()  # set once a handler has a connection
+        accepted = self.accepted
+
         class Handler(http.server.BaseHTTPRequestHandler):
+            timeout = Store.IDLE
+
+            def setup(self):
+                super().setup()
+                accepted.set()
+
             def do_GET(self):
                 if self.path.startswith("/api/search"):
                     time.sleep(search_delay)
+                if write_error:
+                    self.wfile = Gone(self.wfile, write_error)
                 status, body = answers.get(self.path, (404, "not found"))
                 data = body.encode()
-                self.send_response(status)
-                self.send_header("content-length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
+                try:
+                    self.send_response(status)
+                    self.send_header("content-length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                except ConnectionError:
+                    pass  # the check stopped waiting, as the timeout tests make it
 
             def log_message(self, *args):
                 pass
 
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = False  # close() waits for every answer, late ones too
         self.url = f"http://127.0.0.1:{self.server.server_port}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
@@ -223,11 +263,49 @@ class TracesStoreAcceptanceTest(unittest.TestCase):
         self.assertNotIn("tenants", text)
 
     def test_a_search_that_times_out_is_named_as_such(self):
-        with unittest.mock.patch.object(acceptance, "TIMEOUT", 0.5):
-            code, text = self.run_against(search_delay=2)
+        store = Store(search_delay=2)
+        out, err = io.StringIO(), io.StringIO()
+        with unittest.mock.patch.object(acceptance, "TIMEOUT", 0.5), redirect_stdout(out), redirect_stderr(err):
+            try:
+                code = acceptance.main(["--tempo", store.url])
+                gc.collect()  # closes the abandoned connection now, not whenever the collector runs
+            finally:
+                store.close()  # waits for the late answer, so anything it prints is captured
+        text = out.getvalue() + err.getvalue()
         self.assertEqual(code, 1, text)
         self.assertIn("/api/search?limit=1: cannot read it (TimeoutError)", text)
         self.assertNotIn("tenants", text)
+        self.assertNotIn("Traceback", text)
+
+    def test_the_store_ignores_a_connection_the_client_closed(self):
+        # The error the operating system reports when the store answers a client that is gone.
+        for error in (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            with self.subTest(error=error.__name__):
+                store = Store(write_error=error)
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    try:
+                        code = acceptance.main(["--tempo", store.url])
+                    finally:
+                        store.close()  # the handler has finished, so anything it prints is captured
+                text = out.getvalue() + err.getvalue()
+                self.assertEqual(code, 1, text)
+                self.assertIn("/ready: cannot read it", text)
+                self.assertNotIn("Traceback", text)
+
+    def test_closing_the_store_does_not_wait_on_an_unfinished_request(self):
+        store = Store()
+        closer = threading.Thread(target=lambda: (store.close(), closed.append(True)), daemon=True)
+        closed = []
+        # Until the closer runs, the test closes the store; after, only the closer does, within its bound.
+        self.addCleanup(lambda: closer.ident is None and store.close())
+        client = socket.create_connection(("127.0.0.1", store.server.server_port))
+        self.addCleanup(client.close)  # runs first, so a stalled handler ends
+        client.sendall(b"GET /ready HTTP/1.1\r\n")  # and never the rest
+        self.assertTrue(store.accepted.wait(5), "the store never took the connection")
+        closer.start()
+        closer.join(Store.IDLE + 5)
+        self.assertEqual(closed, [True], "close() did not return while a request was unfinished")
 
     def test_a_store_that_is_not_ready_fails(self):
         self.assertFails("/ready: answered 503", ready=503)
