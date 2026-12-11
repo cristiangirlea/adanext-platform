@@ -98,6 +98,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a read-only sidecar on port 9100, read by the collector as the health job `trace-store-volume`.
 - `make rules`, part of `make check`, runs every module's rule tests with the metrics store's pinned
   promtool. `make check` now needs Docker.
+- Dashboards: the `dashboards` module runs Grafana for the platform's operators at
+  `grafana.<domain>`. Users sign in only through the identity module's `mcp` realm, with the client
+  roles `viewer` and `editor`; a company's user is refused, and no one signs in with a password.
+  The metrics, log and trace stores are its data sources, and it ships two dashboards: the
+  gateway's use per company, and the platform's health. `modules/dashboards/admin/client.py`
+  creates or repairs its Keycloak client, and `modules/dashboards/tests/acceptance.py` checks a
+  running module. Other modules add dashboards as a ConfigMap `dashboards-<module>` (decision
+  0014).
+- The `logs` module's query port (3102), which passes Loki's read API only, GET only. Readers use
+  it, so nothing they send can flush, stop or write to the store.
 
 ### Changed
 
@@ -125,6 +135,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   certificates module's README, "Upgrading from a hand-made certificate").
 - The install objects wait until cert-manager resources and Helm releases report ready for their
   current spec before starting the modules that need them. This needs Flux 2.5 or later.
+- The metrics, log and trace stores' and Keycloak's network policies admit the `dashboards`
+  module's Grafana, each on one port: the stores' query ports and Keycloak's HTTP port.
 
 ### Fixed
 
