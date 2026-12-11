@@ -2,8 +2,11 @@
 
 The OpenTelemetry Collector every signal passes through (`otel/opentelemetry-collector-k8s`
 `0.166.0`, pinned by digest), in namespace `telemetry`. In this version it carries the gateway's
-metrics to the [metrics](../metrics/) store and its traces to the [traces](../traces/) store. Logs
-will use the same collector.
+metrics to the [metrics](../metrics/) store, its traces to the [traces](../traces/) store and its
+access logs to the [logs](../logs/) store.
+
+It needs the gateway and the three stores. Settings written before the log store existed must add
+`logs` to `modules.enabled`; `platformctl` refuses `telemetry` without it.
 
 ## What it installs
 
@@ -46,6 +49,19 @@ will use the same collector.
     If the guard fails, the traces are dropped rather than sent unguarded.
   - It sends traces over OTLP/gRPC to `tempo.traces.svc:4317`. Inside the cluster this traffic is
     plain gRPC; the network policies limit who may send and receive it.
+  - It receives the gateway's access log lines on the same port and runs the same guard on them
+    (the processor's log statements). Nested maps and lists in log and resource attributes are
+    first flattened into dotted keys (`headers.authorization`, `token.0`), so the rules below
+    reach every value. Then `url.query` and the error texts (`error`, `mcp.error.message`) are
+    removed with anything below them, query strings are cut from `url.path`, `http.path`,
+    `url.full` and `mcp.resource.uri`, credential-like keys are removed (a key ending in `token`
+    also with what was flattened below it), token-like values are redacted, and the scope is
+    fixed. The exporter batches logs by their encoded size, at most 3 MiB a batch, so one batch
+    fits the log store's `local` burst however long a client makes its paths. The two timing fields of model traffic whose names end in `token`
+    (`agw.ai.time_per_output_token`, `agw.ai.time_to_first_token`) go too: by name they cannot be
+    told from a credential. A body that is not text is emptied; a
+    text body loses any query string and token-like value. If the guard fails, the lines are
+    dropped. It sends them over OTLP/HTTP to `loki.logs.svc:3100`.
   - It runs as a non-root user with a read-only root filesystem and no capabilities.
 - ServiceAccount `otel-collector`, with a Role in `agentgateway-system` to get, list and watch pods
   there. It has no cluster-wide role.
@@ -66,6 +82,14 @@ will use the same collector.
     so calls from two companies can share one trace: the store is for operators only. Letting a
     company read its own traces needs isolation per company first; allowing a whole trace because
     one of its spans names the company would show other companies' spans.
+  - access log: the OTel field set, on the gateway's console and exported over gRPC to the
+    collector; each line gets `company` the same way. It removes `url.query`,
+    `mcp.resource.uri` (a resource URI may hold a query), and `error` and `mcp.error.message`
+    (an error may quote the request's resource or a backend's answer), so neither the console nor
+    the store has them; `reason` and the status stay, and traces keep the resource URI without
+    its query. The gateway honours one
+    access-log policy per Gateway (the first it finds), so no other module may set one; a test
+    checks that.
 - ReferenceGrant `gateway-telemetry`: lets the gateway's policy name the collector's Service, for
   controllers set to require a grant for references from policies to another namespace.
 
@@ -98,11 +122,16 @@ None.
   exactly its statements, removes every credential-like key in the test's list and keeps the
   gateway's own keys, redacts token-like values and cuts query strings;
 - traces come in only over OTLP/gRPC and go only to the trace store;
+- every logs pipeline runs the memory limiter, then the same guard's log statements, and its
+  exporter batches by bytes in batches that fit the log store's `local` burst; logs come in only over OTLP/gRPC and go only to the log store;
+- the access log uses the OTel field set, drops `url.query`, `mcp.resource.uri`, `error` and
+  `mcp.error.message` for the console and the export alike (in the file and in the rendered
+  policy), and is the only access-log policy in the repository;
 - the gateway adds only `company`, sends traces to the collector over gRPC, samples a tenth of new
   calls (every call on `local`), and follows the caller's choice;
 - the collector scrapes only the gateway's metrics port, and sends only to the metrics store;
 - the collector's role covers only reading pods in the gateway's namespace;
-- the network policies of the collector, the gateway and both stores, and the reference grant;
+- the network policies of the collector, the gateway and the three stores, and the reference grant;
 - the rendered ConfigMap is the file the tests read.
 
 The pipeline was checked at the pinned versions outside a cluster:
@@ -117,7 +146,14 @@ The pipeline was checked at the pinned versions outside a cluster:
   for a call without the claim or without a valid token) through the collector with this
   configuration to the pinned trace store, which found the traces by `company`. A bearer token
   placed in the query string, which reached the collector in `url.query` and in the upstream
-  span's `http.path`, was in none of the stored traces, nor was an API key in a query string.
+  span's `http.path`, was in none of the stored traces, nor was an API key in a query string;
+- a gateway with this access-log setting wrote console lines with `company` and no query string,
+  and its lines reached the pinned log store with `company` (`acme`, or `unknown`). A gateway that
+  kept `url.query` still left no query in the store: the collector's guard removed it;
+- records sent straight to the pinned collector with a nested `authorization` key, a nested
+  credential in a resource attribute, a token in a list, a list under `token` and under
+  `url.query`, a query in `url.path` and in the text, an error quoting a URI with a key, a body
+  that was not text and `mcp.error.message` reached the store with none of those values.
 
 ### Acceptance check
 
@@ -152,3 +188,19 @@ either, and the scope is the guard's. It reads the guard's
 patterns from `collector.json`. `tests/telemetry_traces_acceptance_test.py` runs it against a fake
 store; against the pinned store it passed on guarded traces and failed on one sent around the
 guard.
+
+For logs, within 15 minutes of some calls:
+
+```bash
+kubectl -n logs port-forward statefulset/loki 3100:3100 &
+python modules/telemetry/tests/logs_acceptance.py --loki http://127.0.0.1:3100
+```
+
+It reads every gateway log line in the window, a page at a time (it fails past 20,000 lines; use
+a smaller `--minutes`), and fails unless there is at least one, each has `company` and the guard's
+scope, and none keeps `url_query`, a query string in a path, a URI or its text, a credential-like
+key or a token-like value. It reads the guard's patterns from `collector.json`. A failing line is
+named by its timestamp only, and no key or value from the store is printed, so the check never
+prints the secret it found.
+`tests/telemetry_logs_acceptance_test.py` runs it against a fake store; against the pinned store it
+passed on guarded lines and failed on one sent around the guard.

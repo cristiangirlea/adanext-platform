@@ -132,6 +132,41 @@
             "replace_all_patterns(spanevent.attributes, \"value\", \"eyJ[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]*\", \"[redacted]\")"
           ]
         }
+      ],
+      "log_statements": [
+        {
+          "context": "resource",
+          "statements": [
+            "flatten(resource.attributes)",
+            "delete_matching_keys(resource.attributes, \"^url[.]query([.]|$)\")",
+            "delete_matching_keys(resource.attributes, \"(?i)(authorization|cookie|passw|secret|api[_.-]?key|credential|bearer|token([.]|$))\")",
+            "replace_all_patterns(resource.attributes, \"value\", \"eyJ[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]*\", \"[redacted]\")"
+          ]
+        },
+        {
+          "context": "scope",
+          "statements": [
+            "keep_matching_keys(scope.attributes, \"^$\")",
+            "set(scope.name, \"gateway\")",
+            "set(scope.version, \"\")"
+          ]
+        },
+        {
+          "context": "log",
+          "statements": [
+            "flatten(log.attributes)",
+            "delete_matching_keys(log.attributes, \"^(url[.]query|mcp[.]error[.]message|error)([.]|$)\")",
+            "delete_matching_keys(log.attributes, \"(?i)(authorization|cookie|passw|secret|api[_.-]?key|credential|bearer|token([.]|$))\")",
+            "replace_pattern(log.attributes[\"url.path\"], \"(?s)[?].*\", \"\")",
+            "replace_pattern(log.attributes[\"http.path\"], \"(?s)[?].*\", \"\")",
+            "replace_pattern(log.attributes[\"url.full\"], \"(?s)[?].*\", \"\")",
+            "replace_pattern(log.attributes[\"mcp.resource.uri\"], \"(?s)[?].*\", \"\")",
+            "replace_all_patterns(log.attributes, \"value\", \"eyJ[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]*\", \"[redacted]\")",
+            "set(log.body, \"\") where log.body != nil and not IsString(log.body)",
+            "replace_pattern(log.body, \"[?][^ ]*\", \"\") where IsString(log.body)",
+            "replace_pattern(log.body, \"eyJ[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]*\", \"[redacted]\") where IsString(log.body)"
+          ]
+        }
       ]
     },
     "batch": {
@@ -148,6 +183,17 @@
       "endpoint": "tempo.traces.svc:4317",
       "tls": {
         "insecure": true
+      }
+    },
+    "otlp_http/logs": {
+      "logs_endpoint": "http://loki.logs.svc:3100/otlp/v1/logs",
+      "sending_queue": {
+        "batch": {
+          "sizer": "bytes",
+          "min_size": 262144,
+          "max_size": 3145728,
+          "flush_timeout": "5s"
+        }
       }
     }
   },
@@ -180,6 +226,18 @@
         ],
         "exporters": [
           "otlp_grpc/traces"
+        ]
+      },
+      "logs": {
+        "receivers": [
+          "otlp"
+        ],
+        "processors": [
+          "memory_limiter",
+          "transform/secrets"
+        ],
+        "exporters": [
+          "otlp_http/logs"
         ]
       }
     }

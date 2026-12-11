@@ -23,6 +23,11 @@ in (RFC 9728 protected resource metadata).
   port; only the telemetry module's collector may read the metrics port, since its metrics are
   labelled by company. A new listener's port must be added there.
 
+The gateway writes an access log line for each request to its console. Without the telemetry
+module, those lines include the request's path with its query string (`http.path`), so a client
+that puts a token or key in a query string has it written there. The telemetry module's access-log
+policy switches to the OTel field set, drops the query and sends the lines on to the log store.
+
 Routes come from the modules that serve something (`mcp-test` now, the server catalog later).
 
 ## Values
