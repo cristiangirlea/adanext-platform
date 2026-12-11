@@ -34,8 +34,9 @@ behind it are in [docs/decisions/](docs/decisions/).
 | [gateway](modules/gateway/) | The one MCP endpoint; refuses any call without a valid token. |
 | [mcp-test](modules/mcp-test/) | A test MCP server behind the gateway, for the acceptance check. |
 | [metrics](modules/metrics/) | The metrics store; keeps metrics for a bounded time and size. |
-| [telemetry](modules/telemetry/) | The collector every signal passes through; labels metrics and traces by company, keeps users out of metrics and secrets out of traces. |
+| [telemetry](modules/telemetry/) | The collector every signal passes through; labels metrics, traces and logs by company, keeps users out of metrics and secrets out of traces and logs. |
 | [traces](modules/traces/) | The trace store; keeps traces for three days. |
+| [logs](modules/logs/) | The log store; keeps the gateway's access logs for seven days. |
 
 ## Try it
 

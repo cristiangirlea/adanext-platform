@@ -1,7 +1,7 @@
-"""The telemetry, metrics and traces modules: every metrics pipeline passes the label guard, which
+"""The telemetry, metrics, traces and logs modules: every metrics pipeline passes the label guard, which
 lets company through and never a label that names a user; every traces pipeline passes the secrets
-guard, which removes the query, credential-like keys and token-like values; the gateway adds only
-company; each store takes writes only from the collector; and the collector reads only the gateway's
+guard, which removes the query, credential-like keys and token-like values, and so does every logs
+pipeline; the gateway adds only company and logs no query string; each store takes writes only from the collector; and the collector reads only the gateway's
 pods and takes traces only from them."""
 import json
 import os
@@ -13,11 +13,42 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TELEMETRY = os.path.join(ROOT, "modules", "telemetry")
 METRICS = os.path.join(ROOT, "modules", "metrics")
 TRACES = os.path.join(ROOT, "modules", "traces")
+LOGS = os.path.join(ROOT, "modules", "logs")
 GUARD = "transform/labels"
 SECRETS = "transform/secrets"
 # The trace guard's patterns, exactly as collector.json holds them (character classes, no escapes).
 CRED = "(?i)(authorization|cookie|passw|secret|api[_.-]?key|credential|bearer|token$)"
 JWT = "eyJ[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]*"
+# The log exporter batches by encoded bytes, within the log store's local burst.
+LOG_BATCH = {"batch": {"sizer": "bytes", "min_size": 262144, "max_size": 3145728, "flush_timeout": "5s"}}
+# The log guard's credential pattern: a key that ends in "token" also matches with what was flattened
+# below it ("token.0", "token.value").
+LOG_CRED = "(?i)(authorization|cookie|passw|secret|api[_.-]?key|credential|bearer|token([.]|$))"
+# Access log keys the gateway writes at the pinned version that must survive the log guard: all of
+# them but the query, the resource URI and the error texts, which the policy removes, and the two
+# model timing fields whose names end in "token" (agw.ai.time_per_output_token,
+# agw.ai.time_to_first_token), which the guard cannot tell from a credential.
+LOG_KEYS = ["a2a.context.id", "a2a.method", "a2a.response.error_code", "a2a.response.outcome",
+            "a2a.result.kind", "a2a.task.state", "agw.ai.guardrails", "agw.ai.original_model",
+            "agw.ai.usage.cost.total", "duration", "endpoint", "gen_ai.embeddings.dimension.count",
+            "gen_ai.operation.name", "gen_ai.prompt.name", "gen_ai.provider.name",
+            "gen_ai.request.encoding_formats", "gen_ai.request.frequency_penalty",
+            "gen_ai.request.max_tokens", "gen_ai.request.model", "gen_ai.request.presence_penalty",
+            "gen_ai.request.seed", "gen_ai.request.temperature", "gen_ai.request.top_p",
+            "gen_ai.response.finish_reasons", "gen_ai.response.id", "gen_ai.response.model",
+            "gen_ai.tool.name", "gen_ai.usage.audio_seconds",
+            "gen_ai.usage.cache_creation.input_tokens", "gen_ai.usage.cache_read.input_tokens",
+            "gen_ai.usage.input_audio_tokens", "gen_ai.usage.input_tokens",
+            "gen_ai.usage.output_audio_tokens", "gen_ai.usage.output_image_tokens",
+            "gen_ai.usage.output_tokens", "gen_ai.usage.reasoning_tokens", "grpc.status",
+            "http.host", "http.method", "http.path", "http.status", "http.version",
+            "inferencepool.selected_endpoint", "jwt.sub", "listener", "mcp.error.code",
+            "mcp.method.name", "mcp.resource.type", "mcp.session.id", "mcp.target", "protocol",
+            "reason", "retry.attempt", "route", "route_rule", "span.id", "src.addr",
+            "src.identity", "tls.sni", "trace.id", "company", "agentgateway.user", "url.path",
+            "url.scheme", "server.address", "server.port", "client.address", "http.request.method",
+            "http.response.status_code", "network.protocol.version", "gateway",
+            "gen_ai.request.max_tokens.0"]
 # Span attribute keys that carry a credential, by name, in what the gateway or a client may send.
 SECRET_KEYS = ["authorization", "http.request.header.authorization", "http.request.header.cookie",
                "http.response.header.set-cookie", "Cookie", "x-api-key", "api_key", "apikey", "api.key",
@@ -137,14 +168,18 @@ class CollectorTest(unittest.TestCase):
         c = collector()
         self.assertEqual(c["service"]["pipelines"]["metrics"]["exporters"], ["otlp_http/metrics"])
         self.assertEqual(c["service"]["pipelines"]["traces"]["exporters"], ["otlp_grpc/traces"])
-        self.assertEqual(sorted(c["service"]["pipelines"]), ["metrics", "traces"])
+        self.assertEqual(c["service"]["pipelines"]["logs"]["exporters"], ["otlp_http/logs"])
+        self.assertEqual(sorted(c["service"]["pipelines"]), ["logs", "metrics", "traces"])
         self.assertEqual(c["exporters"], {
             "otlp_http/metrics": {"metrics_endpoint": "http://prometheus.metrics.svc:9090/api/v1/otlp/v1/metrics"},
-            "otlp_grpc/traces": {"endpoint": "tempo.traces.svc:4317", "tls": {"insecure": True}}})
+            "otlp_grpc/traces": {"endpoint": "tempo.traces.svc:4317", "tls": {"insecure": True}},
+            "otlp_http/logs": {"logs_endpoint": "http://loki.logs.svc:3100/otlp/v1/logs",
+                               "sending_queue": LOG_BATCH}})
 
-    def test_traces_come_in_only_over_otlp_grpc_with_a_size_limit(self):
+    def test_traces_and_logs_come_in_only_over_otlp_grpc_with_a_size_limit(self):
         c = collector()
         self.assertEqual(c["service"]["pipelines"]["traces"]["receivers"], ["otlp"])
+        self.assertEqual(c["service"]["pipelines"]["logs"]["receivers"], ["otlp"])
         self.assertEqual(c["receivers"]["otlp"],
                          {"protocols": {"grpc": {"endpoint": "0.0.0.0:4317", "max_recv_msg_size_mib": 4}}})
 
@@ -159,7 +194,10 @@ class TraceGuardTest(unittest.TestCase):
 
     def test_the_guard_is_exactly_these_statements(self):
         # The whole processor, so no condition, extra statement or later re-add can weaken it.
-        self.assertEqual(collector()["processors"][SECRETS], {"error_mode": "propagate", "trace_statements": [
+        guard = collector()["processors"][SECRETS]
+        self.assertEqual(sorted(guard), ["error_mode", "log_statements", "trace_statements"])
+        self.assertEqual({"error_mode": guard["error_mode"], "trace_statements": guard["trace_statements"]},
+                         {"error_mode": "propagate", "trace_statements": [
             {"context": "resource", "statements": [
                 'delete_key(resource.attributes, "url.query")',
                 f'delete_matching_keys(resource.attributes, "{CRED}")',
@@ -178,6 +216,64 @@ class TraceGuardTest(unittest.TestCase):
             {"context": "spanevent", "statements": [
                 f'delete_matching_keys(spanevent.attributes, "{CRED}")',
                 f'replace_all_patterns(spanevent.attributes, "value", "{JWT}", "[redacted]")']}]})
+
+
+class LogGuardTest(unittest.TestCase):
+    def test_every_logs_pipeline_is_limited_then_guarded_and_batched_by_its_exporter(self):
+        c = collector()
+        pipelines = {n: p for n, p in c["service"]["pipelines"].items() if n == "logs" or n.startswith("logs/")}
+        self.assertTrue(pipelines)
+        for name, p in pipelines.items():
+            self.assertEqual(p["processors"], ["memory_limiter", SECRETS], name)
+            for exporter in p["exporters"]:
+                self.assertEqual(c["exporters"][exporter]["sending_queue"], LOG_BATCH, name)
+
+    def test_the_guard_is_exactly_these_statements(self):
+        self.assertEqual(collector()["processors"][SECRETS]["log_statements"], [
+            {"context": "resource", "statements": [
+                # Nested maps and lists become top-level keys first, so the key and value rules reach them.
+                'flatten(resource.attributes)',
+                'delete_matching_keys(resource.attributes, "^url[.]query([.]|$)")',
+                f'delete_matching_keys(resource.attributes, "{LOG_CRED}")',
+                f'replace_all_patterns(resource.attributes, "value", "{JWT}", "[redacted]")']},
+            {"context": "scope", "statements": [
+                'keep_matching_keys(scope.attributes, "^$")', 'set(scope.name, "gateway")',
+                'set(scope.version, "")']},
+            {"context": "log", "statements": [
+                'flatten(log.attributes)',
+                # The query and the error texts, with whatever was flattened below them.
+                'delete_matching_keys(log.attributes, "^(url[.]query|mcp[.]error[.]message|error)([.]|$)")',
+                f'delete_matching_keys(log.attributes, "{LOG_CRED}")',
+                'replace_pattern(log.attributes["url.path"], "(?s)[?].*", "")',
+                'replace_pattern(log.attributes["http.path"], "(?s)[?].*", "")',
+                'replace_pattern(log.attributes["url.full"], "(?s)[?].*", "")',
+                'replace_pattern(log.attributes["mcp.resource.uri"], "(?s)[?].*", "")',
+                f'replace_all_patterns(log.attributes, "value", "{JWT}", "[redacted]")',
+                # Only a text body is kept; the patterns run on text only, where they cannot fail.
+                'set(log.body, "") where log.body != nil and not IsString(log.body)',
+                'replace_pattern(log.body, "[?][^ ]*", "") where IsString(log.body)',
+                f'replace_pattern(log.body, "{JWT}", "[redacted]") where IsString(log.body)']}])
+
+    def test_the_key_rules_reach_flattened_keys(self):
+        groups = collector()["processors"][SECRETS]["log_statements"]
+        cred = re.compile(LOG_CRED)
+        named = re.compile(re.search(r'"(\^\(url.*?)"', groups[2]["statements"][1]).group(1))
+        for key in ("token.0", "x.session_token.1", "headers.authorization", "refreshToken", "token",
+                    "http.request.header.cookie.0", "api_key.0"):
+            self.assertTrue(cred.search(key), key)
+        for key in ("url.query", "url.query.0", "error", "error.1", "mcp.error.message", "mcp.error.message.0"):
+            self.assertTrue(named.search(key), key)
+        for key in LOG_KEYS:
+            self.assertIsNone(cred.search(key), key)
+            self.assertIsNone(named.search(key), key)
+
+    def test_the_body_loses_its_query_and_tokens(self):
+        statements = collector()["processors"][SECRETS]["log_statements"][2]["statements"]
+        query = re.search(r'replace_pattern\(log\.body, "(.*?)", ""\)', statements[-2]).group(1)
+        token = re.search(r'replace_pattern\(log\.body, "(.*?)", "\[redacted\]"\)', statements[-1]).group(1)
+        line = re.sub(query, "", "GET /mcp?api_key=x&b=2 200")
+        self.assertEqual(line, "GET /mcp 200")
+        self.assertEqual(re.sub(token, "[redacted]", "GET /a 401 eyJa.eyJb.c"), "GET /a 401 [redacted]")
 
     def test_the_patterns_need_no_escapes(self):
         # OTTL reads string literals with Go escapes, where "\." is invalid; the collector refused it.
@@ -217,10 +313,38 @@ def gateway_policy():
 class GatewayPolicyTest(unittest.TestCase):
     def test_the_gateway_adds_only_the_company(self):
         self.assertEqual(re.findall(r"- name: (\S+)\n\s+expression: (.+)", gateway_policy()),
-                         [("company", "jwt.company"), ("company", 'coalesce(jwt.company, "unknown")')])
+                         [("company", "jwt.company"), ("company", 'coalesce(jwt.company, "unknown")'),
+                          ("company", 'coalesce(jwt.company, "unknown")')])
+
+    def test_the_access_log_drops_the_query_and_goes_to_the_collector(self):
+        text = gateway_policy()
+        log = text[text.index("    accessLog:"):text.index("\n---")]
+        self.assertIn("preset: Otel", log)
+        # Removed from the shared fields, so neither the console nor the export keeps it; the export
+        # sets no fields of its own that could bring it back.
+        self.assertRegex(log, r"      attributes:\n        remove:\n          - url.query\n"
+                              r"          - mcp.resource.uri\n          - mcp.error.message\n          - error\n        add:")
+        otlp = log[log.index("      otlp:"):]
+        self.assertNotIn("attributes", otlp)
+        self.assertRegex(otlp, r"backendRef:\n\s+kind: Service\n\s+name: otel-collector\n\s+namespace: telemetry\n\s+port: 4317\n")
+        self.assertIn("protocol: GRPC", otlp)
+        self.assertNotIn("filter", log)
+
+    def test_one_access_log_policy(self):
+        # The gateway honours the first access-log policy it finds on a Gateway and ignores the rest.
+        found = []
+        for root, _, files in os.walk(os.path.join(ROOT, "modules")):
+            for name in files:
+                if name.endswith((".yaml", ".yml", ".json")):
+                    with open(os.path.join(root, name), encoding="utf-8") as f:
+                        found += [os.path.relpath(os.path.join(root, name), ROOT)
+                                  for _ in re.findall(r"^\s*[\"']?accessLog[\"']?:", f.read(), re.M)]
+        self.assertEqual(found, [os.path.join("modules", "telemetry", "base", "gateway-telemetry.yaml")])
 
     def test_traces_go_to_the_collector_over_grpc_and_a_tenth_are_sampled(self):
-        text = gateway_policy()
+        full = gateway_policy()
+        # The tracing block alone: the access log's export names the same Service.
+        text = full[full.index("    tracing:"):full.index("    accessLog:")]
         self.assertRegex(text, r"backendRef:\n\s+kind: Service\n\s+name: otel-collector\n\s+namespace: telemetry\n\s+port: 4317\n")
         self.assertIn("protocol: GRPC", text)
         self.assertIn('randomSampling: "0.1"', text)
@@ -233,7 +357,7 @@ class RenderTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         out = {}
-        for name, module in (("telemetry", TELEMETRY), ("metrics", METRICS), ("traces", TRACES),
+        for name, module in (("telemetry", TELEMETRY), ("metrics", METRICS), ("traces", TRACES), ("logs", LOGS),
                              ("gateway", os.path.join(ROOT, "modules", "gateway"))):
             r = subprocess.run(["kubectl", "kustomize", os.path.join(module, "profiles", "local")],
                                capture_output=True, text=True, timeout=120)
@@ -286,6 +410,7 @@ class RenderTest(unittest.TestCase):
         for module, policy, kind, workload in (
                 ("telemetry", "otel-collector", "Deployment", "otel-collector"),
                 ("traces", "tempo", "StatefulSet", "tempo"),
+                ("logs", "loki", "StatefulSet", "loki"),
                 ("metrics", "prometheus", "StatefulSet", "prometheus")):
             doc = self.one(module, "NetworkPolicy", policy)
             ns = re.search(r"^  namespace: (\S+)$", doc, re.M).group(1)
@@ -312,6 +437,73 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(re.findall(r"port: (\d+)", doc), ["4317"])
         self.assertNotIn("ipBlock", doc)
 
+    def test_only_the_collector_reaches_the_log_store(self):
+        # The whole spec, so no added rule (an empty one admits everyone) or extra port gets through.
+        doc = self.one("logs", "NetworkPolicy", "loki")
+        self.assertEqual(doc[doc.index("spec:"):].rstrip(), """spec:
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: telemetry
+      podSelector:
+        matchLabels:
+          app: otel-collector
+    ports:
+    - port: 3100
+      protocol: TCP
+  podSelector:
+    matchLabels:
+      app: loki
+  policyTypes:
+  - Ingress""")
+
+    def test_the_rendered_access_log_drops_the_query_and_stays_one(self):
+        doc = self.one("telemetry", "AgentgatewayPolicy", "telemetry")
+        self.assertEqual(len(re.findall(r"^    accessLog:$", doc, re.M)), 1)
+        self.assertRegex(doc, r"    accessLog:\n      attributes:\n(?:.*\n)*?        remove:\n"
+                              r"        - url.query\n        - mcp.resource.uri\n        - mcp.error.message\n        - error\n      otlp:\n")
+        self.assertRegex(doc, r"      preset: Otel\n")
+
+    def local_limit(self):
+        sts = self.one("logs", "StatefulSet", "loki")
+        rate = float(re.search(r"- -distributor.ingestion-rate-limit-mb=([0-9.]+)\n", sts).group(1))
+        burst = float(re.search(r"- -distributor.ingestion-burst-size-mb=([0-9.]+)\n", sts).group(1))
+        return sts, rate * 2**20, burst * 2**20
+
+    def test_the_local_log_store_takes_in_at_most_its_volume(self):
+        # k3d's storage does not hold the claim's size, so the intake limit is the bound: every line
+        # it takes in, uncompressed, for the retention plus the time lines wait in the WAL before
+        # they are written and past retention before they are deleted, within four fifths of the
+        # volume (the rest for the index and caches).
+        sts, rate, burst = self.local_limit()
+        config = self.one("logs", "ConfigMap", "loki-config")
+        hours = lambda key: int(re.search(rf"\n +{key}: (\d+)h\n", config).group(1))
+        held = hours("retention_period") + hours("max_chunk_age") + hours("retention_delete_delay")
+        self.assertEqual(held, 168 + 2 + 2)
+        volume = int(re.search(r"storage: (\d+)Gi", sts).group(1)) * 2**30
+        self.assertLessEqual(rate * held * 3600 + burst, 0.8 * volume)
+
+    def test_a_logs_batch_fits_the_local_burst(self):
+        # A batch larger than the burst is refused however long it waits, and then lost. Batches are
+        # counted in encoded bytes, which are never fewer than the bytes the store charges for them,
+        # since a client decides how long a line's path is.
+        _, _, burst = self.local_limit()
+        batch = collector()["exporters"]["otlp_http/logs"]["sending_queue"]["batch"]
+        self.assertEqual(batch["sizer"], "bytes")
+        self.assertLessEqual(batch["min_size"], batch["max_size"])
+        self.assertLessEqual(batch["max_size"], burst)
+
+    def test_the_log_store_keeps_seven_days_and_reports_nothing_home(self):
+        doc = self.one("logs", "ConfigMap", "loki-config")
+        self.assertIn("retention_period: 168h", doc)
+        self.assertRegex(doc, r"compactor:\n(?:\s+.+\n)*?\s+retention_enabled: true")
+        self.assertRegex(doc, r"analytics:\n\s+reporting_enabled: false")
+        self.assertIn("auth_enabled: false", doc)
+        sts = self.one("logs", "StatefulSet", "loki")
+        self.assertIn("storage: 10Gi", sts)
+        self.assertIn("mountPath: /loki", sts)
+
     def test_the_trace_store_keeps_three_days_and_reports_nothing_home(self):
         doc = self.one("traces", "ConfigMap", "tempo-config")
         self.assertEqual(doc.count("block_retention: 72h"), 2)  # planned by the scheduler, done by the worker
@@ -335,7 +527,7 @@ class RenderTest(unittest.TestCase):
         self.assertNotIn("ipBlock", doc)
 
     def test_nothing_is_exposed_outside_the_cluster(self):
-        for module in ("telemetry", "metrics", "traces"):
+        for module in ("telemetry", "metrics", "traces", "logs"):
             docs = self.docs[module]
             self.assertFalse([d for d in docs if re.search(r"^kind: (Ingress|HTTPRoute)$", d, re.M)], module)
             self.assertFalse([d for d in docs if re.search(r"type: (LoadBalancer|NodePort)", d)], module)
@@ -347,7 +539,7 @@ class RenderTest(unittest.TestCase):
         self.assertIn("storage: 10Gi", doc)
 
     def test_every_container_runs_pinned_and_without_privileges(self):
-        for module in ("telemetry", "metrics", "traces"):
+        for module in ("telemetry", "metrics", "traces", "logs"):
             for d in self.docs[module]:
                 for image in re.findall(r"image: (\S+)", d):
                     self.assertRegex(image, r":[\w.-]+@sha256:[0-9a-f]{64}$", module)
