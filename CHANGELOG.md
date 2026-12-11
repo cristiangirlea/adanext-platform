@@ -133,6 +133,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   backend: `GatewayBackendDown` (critical) when it fails every request, `GatewayBackendErrors`
   when more than 10% fail, and `GatewayBackendSlow`. The gateway dashboard shows calls, failures
   and duration per backend.
+- Limits at the gateway: each user, and each company with all its users, may send so many requests
+  a second with a burst on top, and no MCP message may be larger than a set size. A call over a
+  limit is refused with a JSON-RPC error (or a tool error for `tools/call`) that says when to
+  retry; a larger request is refused with 413. Each gateway replica counts on its own. The
+  `GatewayCompanyLimited` warning names a company whose calls are often refused, and the gateway
+  dashboard shows refused calls per company. The gateway's acceptance check tests both limits.
+  Decision record 0016.
 
 ### Changed
 
@@ -170,6 +177,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `latency_seconds` threshold, one of the gateway's histogram bounds. A settings file without it
   is refused; copy the table from `config/platform.example.toml`, then apply the values before the
   install objects.
+- The settings gain a required `[limits]` table: `user_requests_per_second`, `user_burst`,
+  `company_requests_per_second`, `company_burst` (each company's at least the user's) and
+  `message_bytes`. A settings file without it is refused; copy the table from
+  `config/platform.example.toml`, then apply the values before the install objects.
+- The gateway's service-level objectives leave out calls its rate limits refused.
 
 ### Fixed
 
