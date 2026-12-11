@@ -150,6 +150,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   alerts module's Alertmanager; Grafana only DNS, Keycloak and the three stores' query ports; the
   rate-limit service only DNS and its store; Loki, Tempo and the rate-limit store reach nothing.
   Any other connection they open is refused. Decision record 0018.
+- The gateway module's headless Service `agentgateway-proxy-metrics`, which lists every proxy
+  replica (ready or not) on its metrics port, so the telemetry collector finds them by name.
 
 ### Changed
 
@@ -205,6 +207,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dashboard by its grafana.com number or address no longer works: paste its JSON instead. On an
   existing install, connections opened before the update may stay open until the changed workloads
   restart.
+- The telemetry collector finds the gateway's proxies by DNS and no longer reads the Kubernetes
+  API: its pod-reading Role and RoleBinding are removed and its service account token is not
+  mounted. It reaches only the cluster's DNS, the gateway's metrics port, the stores, Keycloak, the
+  identity database's instances and the rate-limit service; any other connection it opens is
+  refused.
 
 ### Fixed
 
