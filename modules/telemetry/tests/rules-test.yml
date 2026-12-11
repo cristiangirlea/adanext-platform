@@ -505,6 +505,205 @@ tests:
         alertname: GatewayLatencyBudgetAtRisk
         exp_alerts: []
 
+  # The gateway's backends. A backend whose every request fails (an MCP server's 500, a refused
+  # connection, a timeout, no healthy endpoint) is down; its healthy neighbour is not.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/search", method="POST", status="500", reason="MCP"}'
+        values: '0+1x40'
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/search", method="POST", status="503", reason="UpstreamFailure"}'
+        values: '0+1x40'
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/search", method="POST", status="504", reason="Timeout"}'
+        values: '0+1x40'
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/search", method="POST", status="503", reason="NoHealthyBackend"}'
+        values: '0+1x40'
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/files", method="POST", status="200", reason="Upstream"}'
+        values: '0+10x40'
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/files", method="POST", status="500", reason="Upstream"}'
+        values: '0+1x40'
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/clean", method="POST", status="200", reason="Upstream"}'
+        values: '0+10x40'
+    promql_expr_test:
+      - expr: gateway:backend_errors:ratio_rate5m
+        eval_time: 12m
+        exp_samples:
+          - labels: 'gateway:backend_errors:ratio_rate5m{backend="tools/search"}'
+            value: 1
+          - labels: 'gateway:backend_errors:ratio_rate5m{backend="tools/files"}'
+            value: 0.09090909090909091
+          - labels: 'gateway:backend_errors:ratio_rate5m{backend="tools/clean"}'
+            value: 0
+      # The gateway dashboard's "Backend failures, by backend" query, for all companies over 5
+      # minutes: every backend has a line, 0 for one that never failed.
+      - expr: '(sum by (backend) (rate(agentgateway_requests_total{company=~".*", backend!="unknown", status=~"5..", reason=~"Upstream|UpstreamFailure|Timeout|NoHealthyBackend|MCP"}[5m])) or sum by (backend) (rate(agentgateway_requests_total{company=~".*", backend!="unknown"}[5m])) * 0) / sum by (backend) (rate(agentgateway_requests_total{company=~".*", backend!="unknown"}[5m]))'
+        eval_time: 12m
+        exp_samples:
+          - labels: '{backend="tools/search"}'
+            value: 1
+          - labels: '{backend="tools/files"}'
+            value: 0.09090909090909091
+          - labels: '{backend="tools/clean"}'
+            value: 0
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: GatewayBackendDown
+        exp_alerts:
+          - exp_labels: {severity: critical, backend: tools/search}
+            exp_annotations:
+              summary: "A backend of the gateway fails every request."
+              description: "Every request the gateway sent to tools/search over the last 5 minutes failed: the backend answered with a server error, refused the connection or timed out. Its MCP server, or the service behind it, may be down."
+      # The down backend is not reported again as failing often.
+      - eval_time: 40m
+        alertname: GatewayBackendErrors
+        exp_alerts: []
+  # One request in five fails: the backend fails often, without being down.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/search", method="POST", status="200", reason="Upstream"}'
+        values: '0+8x60'
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/search", method="POST", status="502", reason="Upstream"}'
+        values: '0+2x60'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: GatewayBackendErrors
+        exp_alerts:
+          - exp_labels: {severity: warning, backend: tools/search}
+            exp_annotations:
+              summary: "A backend of the gateway fails more than 10% of its requests."
+              description: "20% of the requests the gateway sent to tools/search failed over the last 30 minutes (a server error, a refused connection or a timeout)."
+      - eval_time: 50m
+        alertname: GatewayBackendDown
+        exp_alerts: []
+  # Not a backend's failure: a client's errors (4xx), the gateway's own error, and requests the
+  # gateway refused before choosing a backend; and four failures in five minutes are too few.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/search", method="POST", status="404", reason="Upstream"}'
+        values: '0+10x60'
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/search", method="POST", status="500", reason="Internal"}'
+        values: '0+10x60'
+      - series: 'agentgateway_requests_total{job="gateway", backend="unknown", method="POST", status="503", reason="MCP"}'
+        values: '0+10x60'
+      - series: 'agentgateway_requests_total{job="gateway", backend="unknown", method="POST", status="401", reason="JwtAuth"}'
+        values: '0+10x60'
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/files", method="POST", status="500", reason="MCP"}'
+        values: '0+1x3 3x56'
+    promql_expr_test:
+      - expr: gateway:backend_errors:ratio_rate5m{backend="tools/search"}
+        eval_time: 12m
+        exp_samples:
+          - labels: 'gateway:backend_errors:ratio_rate5m{backend="tools/search"}'
+            value: 0
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: GatewayBackendDown
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: GatewayBackendErrors
+        exp_alerts: []
+  # Every request fails, but only three every four minutes: under the down alert's 5 in 5 minutes,
+  # over the warning's 20 in 30. The warning fires; it steps aside only while the down alert's
+  # whole condition holds.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/search", method="POST", status="500", reason="MCP"}'
+        values: '0+0.75x60'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: GatewayBackendDown
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: GatewayBackendErrors
+        exp_alerts:
+          - exp_labels: {severity: warning, backend: tools/search}
+            exp_annotations:
+              summary: "A backend of the gateway fails more than 10% of its requests."
+              description: "100% of the requests the gateway sent to tools/search failed over the last 30 minutes (a server error, a refused connection or a timeout)."
+  # A backend down for 8 minutes, up for 1, again and again: never 5 minutes of nothing but
+  # failures, so it is never down, but most of its requests fail and the warning fires.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/search", method="POST", status="500", reason="MCP"}'
+        values: '0 10 20 30 40 50 60 70 80 80 90 100 110 120 130 140 150 160 160 170 180 190 200 210 220 230 240 240 250 260 270 280 290 300 310 320 320 330 340 350 360 370 380 390 400 400 410 420 430 440 450 460 470 480 480 490 500 510 520 530 540 550 560 560 570 580 590 600 610 620 630 640 640 650 660 670 680 690 700 710 720'
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/search", method="POST", status="200", reason="Upstream"}'
+        values: '0 0 0 0 0 0 0 0 0 10 10 10 10 10 10 10 10 10 20 20 20 20 20 20 20 20 20 30 30 30 30 30 30 30 30 30 40 40 40 40 40 40 40 40 40 50 50 50 50 50 50 50 50 50 60 60 60 60 60 60 60 60 60 70 70 70 70 70 70 70 70 70 80 80 80 80 80 80 80 80 80'
+    alert_rule_test:
+      - eval_time: 75m
+        alertname: GatewayBackendDown
+        exp_alerts: []
+      - eval_time: 75m
+        alertname: GatewayBackendErrors
+        exp_alerts:
+          - exp_labels: {severity: warning, backend: tools/search}
+            exp_annotations:
+              summary: "A backend of the gateway fails more than 10% of its requests."
+              description: "89.66% of the requests the gateway sent to tools/search failed over the last 30 minutes (a server error, a refused connection or a timeout)."
+  # A trickle: one failed request every two minutes (under 5 in 5 minutes) is too few to call a
+  # backend down, and one in five failing out of 15 in 30 minutes too few to call it failing.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/search", method="POST", status="500", reason="MCP"}'
+        values: '0+0.5x60'
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/files", method="POST", status="200", reason="Upstream"}'
+        values: '0+0.4x60'
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/files", method="POST", status="502", reason="Upstream"}'
+        values: '0+0.1x60'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: GatewayBackendDown
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: GatewayBackendErrors
+        exp_alerts: []
+  # Half a backend's requests take longer than the 2.5-second threshold: it is slow. Its GET
+  # streams, and a backend with one slow request in ten, are not.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", backend="tools/search", method="POST", le="2.5"}'
+        values: '0+5x60'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", backend="tools/search", method="POST", le="+Inf"}'
+        values: '0+10x60'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", backend="tools/search", method="GET", le="2.5"}'
+        values: '0x60'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", backend="tools/search", method="GET", le="+Inf"}'
+        values: '0+10x60'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", backend="tools/files", method="POST", le="2.5"}'
+        values: '0+9x60'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", backend="tools/files", method="POST", le="+Inf"}'
+        values: '0+10x60'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: GatewayBackendSlow
+        exp_alerts:
+          - exp_labels: {severity: warning, backend: tools/search}
+            exp_annotations:
+              summary: "A backend of the gateway is often slow."
+              description: "50% of the requests (other than GET streams and a client's errors) the gateway sent to tools/search took longer than the settings' latency threshold over the last 30 minutes."
+  # Ten slow requests in all are too few to call a backend slow; requests the gateway refused
+  # before choosing a backend are no backend's, however slow; and a backend's slow answers to a
+  # client's mistakes (4xx) are not its slowness.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", backend="tools/files", method="POST", status="405", le="2.5"}'
+        values: '0x60'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", backend="tools/files", method="POST", status="405", le="+Inf"}'
+        values: '0+10x60'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", backend="unknown", method="POST", le="2.5"}'
+        values: '0x60'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", backend="unknown", method="POST", le="+Inf"}'
+        values: '0+10x60'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", backend="tools/search", method="POST", le="2.5"}'
+        values: '0x60'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", backend="tools/search", method="POST", le="+Inf"}'
+        values: '0+1x10 10x50'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: GatewayBackendSlow
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: GatewayBackendSlow
+        exp_alerts: []
+
   # The components' health jobs.
   - interval: 1m
     input_series:

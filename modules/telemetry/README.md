@@ -153,6 +153,9 @@ It needs the gateway and the three stores. Settings written before the log store
   | `GatewayAvailabilityBudgetBurningFast`, `GatewayLatencyBudgetBurningFast` (critical) | over the last hour and over the last 5 minutes alike, the objective's errors spend at least 2% of its 14-day budget an hour, for 2 minutes |
   | `GatewayAvailabilityBudgetBurning`, `GatewayLatencyBudgetBurning` (critical) | over the last 6 hours and over the last 30 minutes, they spend at least 5% of it in six hours, for 15 minutes |
   | `GatewayAvailabilityBudgetAtRisk`, `GatewayLatencyBudgetAtRisk` | over the last 3 days and over the last 6 hours, they would spend all of it before the 14 days end, for an hour |
+  | `GatewayBackendDown` (critical) | every request to a backend failed over the last 5 minutes, at least 5 of them, for 5 minutes |
+  | `GatewayBackendErrors` | more than 10% of a backend's requests failed over 30 minutes, at least 20 of them, for 15 minutes (not while `GatewayBackendDown` fires for it) |
+  | `GatewayBackendSlow` | more than a quarter of a backend's requests, GET streams and a client's errors (4xx) aside, took longer than the settings' `latency_seconds` over 30 minutes, at least 20 of them, for 15 minutes |
   | `ComponentMissing`, `ComponentDown` (critical) | a health job has no series for 10 minutes; a component does not answer for 5 |
   | `CollectorRefusingData` | a receiver refuses data for 10 minutes (the memory limit) |
   | `CollectorDroppingData` (critical) | an exporter fails to send or queue data for 5 minutes |
@@ -198,6 +201,31 @@ It needs the gateway and the three stores. Settings written before the log store
   `gateway:slo_latency_errors:ratio_rate14d`, ...) and the targets
   (`gateway:slo_availability:objective`, `gateway:slo_latency:objective`); the burn-rate alerts
   and the health dashboard read them. A burn alert needs at least 10 requests in its long window.
+
+  A backend is an MCP server, or a service, the gateway sends requests to; its alerts and the
+  recording rules `gateway:backend_requests:rate5m`, `gateway:backend_errors:ratio_rate5m` (and
+  their 30-minute twins) and `gateway:backend_slow:ratio_rate30m` are per `backend` label. A
+  backend's failures are the 5xx answers whose `reason` points at it. On the pinned gateway,
+  measured against test servers:
+
+  | A backend that | Status | `reason` |
+  |---|---|---|
+  | answers | its own (2xx, 4xx) | `Upstream` |
+  | is an MCP server answering 500 | 500 | `MCP` |
+  | is an MCP server refusing connections | 500 | `MCP` |
+  | is slower than the route's timeout | 504 | `Timeout` |
+  | is a plain HTTP service refusing connections | 503 | `UpstreamFailure` |
+
+  From the gateway's source, not measured: a backend with no healthy endpoint, or whose name does
+  not resolve, is answered 503, and one that does not exist or is not valid, 500; all with reason
+  `NoHealthyBackend`.
+
+  Other 5xx reasons (`Internal` and the like) are the gateway's own, and requests it refused before
+  choosing a backend carry `backend="unknown"`; neither counts against a backend. The MCP request
+  counter marks an MCP backend's failure as `agentgateway_mcp_requests_total{outcome="gateway_error"}`,
+  per route and MCP method, but it has no backend label, so these rules read the request counter
+  and the duration histogram. One caveat: an MCP method a stdio backend cannot serve is answered 503 with
+  reason `MCP` too, so a client that keeps asking for one makes such a backend look failing.
 
 When a new gateway version adds a label, the guard drops it until the label is added to the list
 in `collector.json` and to `GATEWAY_LABELS` in `tests/telemetry_test.py`. Never add a label that
@@ -264,6 +292,9 @@ reads further back than the 14-day window, which leaves a day of the metrics sto
 that each recording rule reads the window its name says; that each burn's rate spends the share
 of the budget its description names; that the fastest burn can fire at the loosest target the
 settings allow; and that the latency rules name the settings' bucket the way the store writes it.
+`tests/gateway_backends_test.py` checks that the rules and the gateway dashboard count the same
+requests as a backend's failures, that requests without a backend are left out, and that each
+backend alert is per backend and names it.
 A dashboard reads the 14-day ratios, which run every 15 minutes, through `last_over_time` over 20
 minutes, since the store looks back only 5 minutes for a series' latest value; the test holds that
 too. `tests/rules_check_test.py` runs `make rules`' script with a stand-in for Docker: promtool gets
