@@ -11,29 +11,14 @@
           {
             "job_name": "gateway",
             "scrape_interval": "30s",
-            "kubernetes_sd_configs": [
+            "dns_sd_configs": [
               {
-                "role": "pod",
-                "namespaces": {
-                  "names": [
-                    "agentgateway-system"
-                  ]
-                },
-                "selectors": [
-                  {
-                    "role": "pod",
-                    "label": "gateway.networking.k8s.io/gateway-name=agentgateway-proxy"
-                  }
-                ]
-              }
-            ],
-            "relabel_configs": [
-              {
-                "source_labels": [
-                  "__meta_kubernetes_pod_container_port_name"
+                "names": [
+                  "agentgateway-proxy-metrics.agentgateway-system.svc"
                 ],
-                "regex": "metrics",
-                "action": "keep"
+                "type": "A",
+                "port": 15020,
+                "refresh_interval": "30s"
               }
             ],
             "follow_redirects": false,

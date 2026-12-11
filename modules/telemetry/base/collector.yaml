@@ -1,7 +1,7 @@
 # The OpenTelemetry Collector. It reads the gateway's metrics from its pods and keeps only the labels
 # collector.json allows (company, never a user); it receives the gateway's traces over OTLP and
-# removes secrets from them. Metrics go to the metrics store, traces to the trace store. It may list
-# pods in the gateway's namespace and nothing else.
+# removes secrets from them. Metrics go to the metrics store, traces to the trace store. It finds
+# every target by a Service's DNS name, so it needs no access to the Kubernetes API.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -12,30 +12,6 @@ kind: ServiceAccount
 metadata:
   name: otel-collector
   namespace: telemetry
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: telemetry-read-pods
-  namespace: agentgateway-system
-rules:
-  - apiGroups: [""]
-    resources: [pods]
-    verbs: [get, list, watch]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: telemetry-read-pods
-  namespace: agentgateway-system
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: telemetry-read-pods
-subjects:
-  - kind: ServiceAccount
-    name: otel-collector
-    namespace: telemetry
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -57,6 +33,7 @@ spec:
         app: otel-collector
     spec:
       serviceAccountName: otel-collector
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -119,7 +96,7 @@ spec:
   podSelector:
     matchLabels:
       app: otel-collector
-  policyTypes: [Ingress]
+  policyTypes: [Ingress, Egress]
   ingress:
     - from:
         - namespaceSelector:
@@ -130,3 +107,86 @@ spec:
               gateway.networking.k8s.io/gateway-name: agentgateway-proxy
       ports:
         - {protocol: TCP, port: 4317}
+  # What it reaches: the targets it scrapes and the stores it sends to; anything else is refused.
+  egress:
+    # The cluster's DNS: every target is found by name.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    # The gateway's metrics.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: agentgateway-system
+          podSelector:
+            matchLabels:
+              gateway.networking.k8s.io/gateway-name: agentgateway-proxy
+      ports:
+        - {protocol: TCP, port: 15020}
+    # The stores: each one's intake, and its own metrics (Tempo's on its internal listener and its volume's).
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: metrics
+          podSelector:
+            matchLabels:
+              app: prometheus
+      ports:
+        - {protocol: TCP, port: 9090}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: logs
+          podSelector:
+            matchLabels:
+              app: loki
+      ports:
+        - {protocol: TCP, port: 3100}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traces
+          podSelector:
+            matchLabels:
+              app: tempo
+      ports:
+        - {protocol: TCP, port: 4317}
+        - {protocol: TCP, port: 3101}
+        - {protocol: TCP, port: 9100}
+    # The identity module's Keycloak and database instances, for their health.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: keycloak
+          podSelector:
+            matchLabels:
+              app: keycloak
+      ports:
+        - {protocol: TCP, port: 9000}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: keycloak
+          podSelector:
+            matchLabels:
+              cnpg.io/cluster: keycloak-db
+              cnpg.io/podRole: instance
+      ports:
+        - {protocol: TCP, port: 9187}
+    # The rate-limit service, for its health.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ratelimit
+          podSelector:
+            matchLabels:
+              app: ratelimit
+      ports:
+        - {protocol: TCP, port: 9090}
