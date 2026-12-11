@@ -156,7 +156,8 @@ spec:
     - {name: http, port: 8080, targetPort: http}
 ---
 # Keycloak's plain-HTTP port, admin API included, is for the ingress controller, the gateway
-# controller (which fetches the signing keys) and Keycloak itself (a company whose provider is one of
+# controller (which fetches the signing keys), the dashboards module's Grafana (which exchanges its
+# sign-in codes and reads keys and user info) and Keycloak itself (a company whose provider is one of
 # its own realms, README.md); its cache ports are for the other replicas.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -182,6 +183,12 @@ spec:
           podSelector:
             matchLabels:
               app.kubernetes.io/name: agentgateway
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: dashboards
+          podSelector:
+            matchLabels:
+              app: grafana
         - podSelector:
             matchLabels:
               app: keycloak

@@ -1,0 +1,20 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - certificate.yaml
+  - grafana.yaml
+configMapGenerator:
+  - name: grafana-config
+    namespace: dashboards
+    files:
+      - grafana.ini
+      - datasources.yaml
+      - dashboards.yaml
+  # The platform's own dashboards (docs/decisions/0014). Grafana reads them from files and saves
+  # no change made in the browser.
+  - name: dashboards-platform
+    namespace: dashboards
+    files:
+      - dashboards/gateway.json
+      - dashboards/health.json

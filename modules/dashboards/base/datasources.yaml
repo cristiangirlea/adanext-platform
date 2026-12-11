@@ -1,0 +1,27 @@
+# The three stores, at their query addresses inside the cluster. Each store's NetworkPolicy admits
+# Grafana on that port. Grafana removes any data source not listed here.
+apiVersion: 1
+prune: true
+datasources:
+  - name: Metrics
+    uid: metrics
+    type: prometheus
+    access: proxy
+    url: http://prometheus.metrics.svc:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      httpMethod: POST
+      timeInterval: 30s
+  - name: Logs
+    uid: logs
+    type: loki
+    access: proxy
+    url: http://loki.logs.svc:3102
+    editable: false
+  - name: Traces
+    uid: traces
+    type: tempo
+    access: proxy
+    url: http://tempo.traces.svc:3200
+    editable: false

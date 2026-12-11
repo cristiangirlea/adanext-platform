@@ -18,3 +18,4 @@ it. A decision is changed by a new record that supersedes the old one, never by 
 | [0011](0011-signing-keys-refreshed-on-a-timer.md) | The gateway refreshes signing keys on a timer; a new key is published before it signs | Accepted |
 | [0012](0012-access-log-in-the-gateway-module.md) | The gateway module owns the access log; the telemetry module replaces it per listener | Accepted |
 | [0013](0013-alerting-rules-in-the-metrics-store.md) | The metrics store evaluates the alerting rules; each module ships its own | Accepted |
+| [0014](0014-dashboards-signed-in-through-the-identity-module.md) | Operators see dashboards in Grafana, signed in through the identity module | Accepted |

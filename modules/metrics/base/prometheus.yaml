@@ -96,7 +96,8 @@ spec:
   ports:
     - {name: http, port: 9090, targetPort: http}
 ---
-# Only the telemetry collector reaches the store; nothing outside the cluster does.
+# Only the telemetry collector and the dashboards module's Grafana reach the store; nothing outside
+# the cluster does.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -115,5 +116,15 @@ spec:
           podSelector:
             matchLabels:
               app: otel-collector
+      ports:
+        - {port: 9090}
+    # The dashboards module's Grafana, which queries the store.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: dashboards
+          podSelector:
+            matchLabels:
+              app: grafana
       ports:
         - {port: 9090}
