@@ -16,6 +16,7 @@ TEMPO_URL also sets the store's address. Standard library only; it only reads. E
 check passes.
 """
 import argparse
+import http.client
 import json
 import os
 import sys
@@ -78,7 +79,7 @@ def get(base, path):
             return r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         raise Failed(f"{base}{path}: answered {e.code}")
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, http.client.HTTPException) as e:  # HTTPException: a cut-off or malformed answer
         raise Failed(f"{base}{path}: cannot read it ({type(e).__name__})")
 
 

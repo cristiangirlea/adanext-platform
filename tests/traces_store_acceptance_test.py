@@ -94,6 +94,10 @@ live_store:
 """
 
 
+# Marks the part of a cut-off answer that arrived; the check must never print it.
+PARTIAL = "partial-answer-marker "
+
+
 class Gone:
     """The handler's writer for a client that has already gone: every write raises `error`."""
 
@@ -118,7 +122,7 @@ class Store:
     # Seconds a connection may sit idle, so close() never waits on a request that never ends.
     IDLE = 2
 
-    def __init__(self, config=CONFIG, ready=200, search=200, search_delay=0, write_error=None):
+    def __init__(self, config=CONFIG, ready=200, search=200, search_delay=0, write_error=None, cut_off=(), garbled=()):
         answers = {"/ready": (ready, "ready"), "/status/config": (200, config),
                    "/api/search?limit=1": (search, '{"traces":[],"metrics":{}}' if search == 200 else "no org id")}
 
@@ -138,10 +142,16 @@ class Store:
                 if write_error:
                     self.wfile = Gone(self.wfile, write_error)
                 status, body = answers.get(self.path, (404, "not found"))
+                if self.path in cut_off:
+                    body = PARTIAL + body
                 data = body.encode()
                 try:
+                    if self.path in garbled:
+                        self.wfile.write(b"not a status line\r\n\r\n")
+                        return
                     self.send_response(status)
-                    self.send_header("content-length", str(len(data)))
+                    # A cut-off answer announces more than it sends.
+                    self.send_header("content-length", str(len(data) + (10 if self.path in cut_off else 0)))
                     self.end_headers()
                     self.wfile.write(data)
                 except ConnectionError:
@@ -292,6 +302,22 @@ class TracesStoreAcceptanceTest(unittest.TestCase):
                 self.assertEqual(code, 1, text)
                 self.assertIn("/ready: cannot read it", text)
                 self.assertNotIn("Traceback", text)
+
+    def test_a_cut_off_answer_is_named_as_such(self):
+        for path in ("/ready", "/status/config", "/api/search?limit=1"):
+            with self.subTest(path=path):
+                code, text = self.run_against(cut_off={path})
+                self.assertEqual(code, 1, text)
+                self.assertIn(f"{path}: cannot read it (IncompleteRead)", text)
+                self.assertNotIn("tenants", text)
+                self.assertNotIn(PARTIAL.strip(), text)
+                self.assertNotIn("Traceback", text)
+
+    def test_a_malformed_answer_is_named_as_such(self):
+        code, text = self.run_against(garbled={"/status/config"})
+        self.assertEqual(code, 1, text)
+        self.assertIn("/status/config: cannot read it (BadStatusLine)", text)
+        self.assertNotIn("Traceback", text)
 
     def test_closing_the_store_does_not_wait_on_an_unfinished_request(self):
         store = Store()
