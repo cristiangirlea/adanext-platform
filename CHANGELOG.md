@@ -140,6 +140,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `GatewayCompanyLimited` warning names a company whose calls are often refused, and the gateway
   dashboard shows refused calls per company. The gateway's acceptance check tests both limits.
   Decision record 0016.
+- A `ratelimit` module: a rate-limit service and an in-memory store that count each user's and
+  each company's calls once for all gateway replicas, in one-minute windows of a minute's requests
+  plus one burst, from the same `[limits]` settings. The `RateLimitDown` warning says when no ready
+  service answers, and the health dashboard shows it. Its acceptance check,
+  `modules/ratelimit/tests/acceptance.py`, checks its health and the limits it loaded. Decision
+  record 0017.
 
 ### Changed
 
@@ -182,6 +188,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `message_bytes`. A settings file without it is refused; copy the table from
   `config/platform.example.toml`, then apply the values before the install objects.
 - The gateway's service-level objectives leave out calls its rate limits refused.
+- The gateway's limits hold across its replicas: each replica's buckets still shape bursts, and
+  the `ratelimit` module's shared count caps each user and company. If that count does not answer,
+  calls go on and each replica's buckets are the limit. The `gateway` module now needs the
+  `ratelimit` module: settings that enable `gateway` must enable `ratelimit` too.
+- The gateway runs two replicas, spread over nodes, with a disruption budget that takes one at a
+  time.
+- The gateway's acceptance check also asks the `ratelimit` service whether the gateway charged the
+  shared count, so it needs that service's HTTP port forwarded (`--ratelimit-url`); it waits the
+  retry time a refusal gives, up to a minute.
 
 ### Fixed
 
