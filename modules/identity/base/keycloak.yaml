@@ -155,10 +155,26 @@ spec:
   ports:
     - {name: http, port: 8080, targetPort: http}
 ---
+# Each ready replica's metrics, for the telemetry collector's health job `identity`. Headless, so
+# the name resolves to every ready replica and not to one at random. A replica that fails its
+# readiness check (it lost its database pool) leaves the name, so the job counts ready replicas.
+apiVersion: v1
+kind: Service
+metadata:
+  name: keycloak-metrics
+  namespace: keycloak
+spec:
+  clusterIP: None
+  selector:
+    app: keycloak
+  ports:
+    - {name: management, port: 9000, targetPort: management}
+---
 # Keycloak's plain-HTTP port, admin API included, is for the ingress controller, the gateway
 # controller (which fetches the signing keys), the dashboards module's Grafana (which exchanges its
 # sign-in codes and reads keys and user info) and Keycloak itself (a company whose provider is one of
-# its own realms, README.md); its cache ports are for the other replicas.
+# its own realms, README.md); its cache ports are for the other replicas. Its management port serves
+# metrics and health; of the platform's pods, only the telemetry collector reaches it, for metrics.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -201,3 +217,12 @@ spec:
       ports:
         - {port: 7800}
         - {port: 57800}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: telemetry
+          podSelector:
+            matchLabels:
+              app: otel-collector
+      ports:
+        - {port: 9000}

@@ -711,3 +711,327 @@ tests:
       - eval_time: 4h
         alertname: TraceStoreRetentionStalled
         exp_alerts: []
+
+  # The identity module: Keycloak.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="identity", instance="10.0.1.1:9000"}'
+        values: '1x15'
+      - series: 'up{job="identity", instance="10.0.1.2:9000"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: IdentityMetricsMissing
+        exp_alerts:
+          - exp_labels: {severity: warning, job: identity-database}
+            exp_annotations:
+              summary: "The collector scrapes no Keycloak replica or no database instance."
+              description: "No identity target has reported for 10 minutes: the identity module's metrics Services list no pod, or its network policies refuse the collector."
+  - interval: 1m
+    input_series:
+      - series: 'up{job="identity", instance="10.0.1.1:9000"}'
+        values: '1x15'
+      - series: 'up{job="identity", instance="10.0.1.2:9000"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: IdentityReplicaDown
+        exp_alerts:
+          - exp_labels: {severity: warning, job: identity, instance: "10.0.1.2:9000"}
+            exp_annotations:
+              summary: "A Keycloak replica does not answer."
+              description: "The collector could not scrape Keycloak at 10.0.1.2:9000 for 5 minutes; the other replica carries every sign-in."
+      - eval_time: 6m
+        alertname: IdentityUnavailable
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x15'
+      - series: 'up{job="identity", instance="10.0.1.1:9000"}'
+        values: '0x15'
+      - series: 'up{job="identity", instance="10.0.1.2:9000"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: IdentityUnavailable
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "No Keycloak replica is ready and answering the collector."
+              description: "For 2 minutes the collector has found no Keycloak replica that is ready and answers it. If none is ready, nobody can sign in (tokens already issued work until they expire); if they are, check that the identity module's network policy admits the collector."
+  # No replica ready: the metrics Service lists none, so there is no target at all.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: IdentityUnavailable
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "No Keycloak replica is ready and answering the collector."
+              description: "For 2 minutes the collector has found no Keycloak replica that is ready and answers it. If none is ready, nobody can sign in (tokens already issued work until they expire); if they are, check that the identity module's network policy admits the collector."
+      - eval_time: 3m
+        alertname: IdentityDatabaseNoPrimary
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "No ready identity database instance reports being the primary."
+              description: "For 2 minutes no ready instance the collector reaches has been the primary. If none is, nothing accepts writes and sign-ins fail; the operator normally promotes a replica within seconds. If they are fine, check that the collector reaches them."
+  # Without the collector nothing is scraped: that is ComponentMissing, not identity down.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="metrics-store", instance="10.0.0.2:9090"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: IdentityUnavailable
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: IdentityDatabaseNoPrimary
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x15'
+      - series: 'up{job="identity", instance="10.0.1.1:9000"}'
+        values: '1x15'
+      - series: 'up{job="identity-database", instance="10.0.2.1:9187"}'
+        values: '1x15'
+      - series: 'up{job="identity-database", instance="10.0.2.2:9187"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: IdentityReplicasMissing
+        exp_alerts:
+          - exp_labels: {severity: warning, job: identity}
+            exp_annotations:
+              summary: "Fewer identity replicas are ready than the module asks for."
+              description: "identity has 1 of its 2 replicas ready and answering for 10 minutes: a pod cannot be scheduled, fails its readiness check, or does not answer."
+          - exp_labels: {severity: warning, job: identity-database}
+            exp_annotations:
+              summary: "Fewer identity replicas are ready than the module asks for."
+              description: "identity-database has 1 of its 2 replicas ready and answering for 10 minutes: a pod cannot be scheduled, fails its readiness check, or does not answer."
+  # A rolling update adds a third ready replica for a while: not missing.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="identity", instance="10.0.1.1:9000"}'
+        values: '1x15'
+      - series: 'up{job="identity", instance="10.0.1.2:9000"}'
+        values: '1x15'
+      - series: 'up{job="identity", instance="10.0.1.3:9000"}'
+        values: '1x15'
+      - series: 'up{job="identity-database", instance="10.0.2.1:9187"}'
+        values: '1x15'
+      - series: 'up{job="identity-database", instance="10.0.2.2:9187"}'
+        values: '1x15'
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: IdentityReplicasMissing
+        exp_alerts: []
+  # Every listed replica failing, and none listed at all, count as 0.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="identity", instance="10.0.1.1:9000"}'
+        values: '0x15'
+      - series: 'up{job="identity", instance="10.0.1.2:9000"}'
+        values: '0x15'
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: IdentityReplicasMissing
+        exp_alerts:
+          - exp_labels: {severity: warning, job: identity}
+            exp_annotations:
+              summary: "Fewer identity replicas are ready than the module asks for."
+              description: "identity has 0 of its 2 replicas ready and answering for 10 minutes: a pod cannot be scheduled, fails its readiness check, or does not answer."
+          - exp_labels: {severity: warning, job: identity-database}
+            exp_annotations:
+              summary: "Fewer identity replicas are ready than the module asks for."
+              description: "identity-database has 0 of its 2 replicas ready and answering for 10 minutes: a pod cannot be scheduled, fails its readiness check, or does not answer."
+  # Without the collector nothing is scraped: that is ComponentMissing.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="metrics-store", instance="10.0.0.2:9090"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: IdentityReplicasMissing
+        exp_alerts: []
+  # Server errors count; the collector's own calls to the metrics path do not dilute them.
+  - interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{job="identity", instance="10.0.1.1:9000", method="POST", outcome="SUCCESS", status="200", uri="/realms/{realm}/protocol/{protocol}/token"}'
+        values: '0+60x20'
+      - series: 'http_server_requests_seconds_count{job="identity", instance="10.0.1.1:9000", method="POST", outcome="SERVER_ERROR", status="500", uri="/realms/{realm}/protocol/{protocol}/token"}'
+        values: '0+10x20'
+      - series: 'http_server_requests_seconds_count{job="identity", instance="10.0.1.1:9000", method="GET", outcome="SUCCESS", status="200", uri="/metrics"}'
+        values: '0+600x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: IdentityServerErrors
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "More than 5% of Keycloak's requests fail with a server error."
+              description: "14.29% of Keycloak's requests (its health and metrics paths aside) ended with a 5xx status over the last 5 minutes."
+  # Callers' mistakes (4xx) and a quiet Keycloak are not Keycloak's errors.
+  - interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{job="identity", instance="10.0.1.1:9000", method="POST", outcome="CLIENT_ERROR", status="401", uri="/realms/{realm}/protocol/{protocol}/token"}'
+        values: '0+60x20'
+      - series: 'http_server_requests_seconds_count{job="identity", instance="10.0.1.1:9000", method="GET", outcome="SERVER_ERROR", status="503", uri="/realms/{realm}/account"}'
+        values: '0+1x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: IdentityServerErrors
+        exp_alerts: []
+  # One request a minute, every one failing: still an outage, once five have failed.
+  - interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{job="identity", instance="10.0.1.1:9000", method="GET", outcome="SERVER_ERROR", status="500", uri="/realms/{realm}/account"}'
+        values: '0+1x25'
+    alert_rule_test:
+      - eval_time: 17m
+        alertname: IdentityServerErrors
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "More than 5% of Keycloak's requests fail with a server error."
+              description: "100% of Keycloak's requests (its health and metrics paths aside) ended with a 5xx status over the last 5 minutes."
+  # A single failed request on a quiet Keycloak is not an outage.
+  - interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{job="identity", instance="10.0.1.1:9000", method="GET", outcome="SERVER_ERROR", status="500", uri="/realms/{realm}/account"}'
+        values: '0x5 1x15'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: IdentityServerErrors
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'agroal_awaiting_count{job="identity", instance="10.0.1.1:9000", datasource="default"}'
+        values: '3x10'
+      - series: 'agroal_awaiting_count{job="identity", instance="10.0.1.2:9000", datasource="default"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: IdentityDatabaseConnectionsExhausted
+        exp_alerts:
+          - exp_labels: {severity: warning, job: identity, instance: "10.0.1.1:9000", datasource: default}
+            exp_annotations:
+              summary: "Keycloak's requests wait for a database connection."
+              description: "Requests on 10.0.1.1:9000 have waited for a connection from its pool of 20 for 5 minutes: the database is slow, or the pool is too small for the load."
+
+  # The identity module: its PostgreSQL instances.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="identity-database", instance="10.0.2.1:9187"}'
+        values: '1x10'
+      - series: 'cnpg_collector_up{job="identity-database", instance="10.0.2.1:9187", cluster="keycloak-db"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: IdentityDatabaseInstanceDown
+        exp_alerts:
+          - exp_labels: {severity: warning, job: identity-database, instance: "10.0.2.1:9187", cluster: keycloak-db}
+            exp_annotations:
+              summary: "A PostgreSQL instance of the identity module is down."
+              description: "10.0.2.1:9187 has not answered, or reports PostgreSQL down, for 5 minutes."
+  - interval: 1m
+    input_series:
+      - series: 'cnpg_pg_replication_in_recovery{job="identity-database", instance="10.0.2.1:9187"}'
+        values: '1x10'
+      - series: 'cnpg_pg_replication_in_recovery{job="identity-database", instance="10.0.2.2:9187"}'
+        values: '1x10'
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: IdentityDatabaseNoPrimary
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "No ready identity database instance reports being the primary."
+              description: "For 2 minutes no ready instance the collector reaches has been the primary. If none is, nothing accepts writes and sign-ins fail; the operator normally promotes a replica within seconds. If they are fine, check that the collector reaches them."
+  # A primary and a replica that streams: nothing fires.
+  - interval: 1m
+    input_series:
+      - series: 'cnpg_pg_replication_in_recovery{job="identity-database", instance="10.0.2.1:9187"}'
+        values: '0x15'
+      - series: 'cnpg_pg_replication_in_recovery{job="identity-database", instance="10.0.2.2:9187"}'
+        values: '1x15'
+      - series: 'cnpg_pg_wal_receiver_streaming{job="identity-database", instance="10.0.2.1:9187"}'
+        values: '1x15'
+      - series: 'cnpg_pg_wal_receiver_streaming{job="identity-database", instance="10.0.2.2:9187"}'
+        values: '1x15'
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: IdentityDatabaseReplicaNotStreaming
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: IdentityDatabaseNoPrimary
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'cnpg_pg_replication_in_recovery{job="identity-database", instance="10.0.2.1:9187"}'
+        values: '0x10'
+      - series: 'cnpg_pg_replication_in_recovery{job="identity-database", instance="10.0.2.2:9187"}'
+        values: '1x10'
+      - series: 'cnpg_pg_wal_receiver_streaming{job="identity-database", instance="10.0.2.1:9187"}'
+        values: '1x10'
+      - series: 'cnpg_pg_wal_receiver_streaming{job="identity-database", instance="10.0.2.2:9187"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: IdentityDatabaseReplicaNotStreaming
+        exp_alerts:
+          - exp_labels: {severity: warning, job: identity-database, instance: "10.0.2.2:9187"}
+            exp_annotations:
+              summary: "An identity database replica receives no changes."
+              description: "The replica at 10.0.2.2:9187 has not streamed from the primary for 5 minutes (no WAL receiver, or one waiting or restarting); a failover to it would lose what it has not received."
+  - interval: 1m
+    input_series:
+      - series: 'cnpg_pg_replication_lag{job="identity-database", instance="10.0.2.2:9187"}'
+        values: '300x15'
+      - series: 'cnpg_pg_replication_lag{job="identity-database", instance="10.0.2.1:9187"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: IdentityDatabaseReplicaLagging
+        exp_alerts:
+          - exp_labels: {severity: warning, job: identity-database, instance: "10.0.2.2:9187"}
+            exp_annotations:
+              summary: "An identity database replica is more than 2 minutes behind."
+              description: "The replica at 10.0.2.2:9187 has replayed nothing newer than 5m 0s ago for 10 minutes."
+  # 700 MiB of databases and ten 16 MiB WAL segments: 83.98% of 1 GiB. The other instance holds
+  # 500 MiB and stays silent.
+  - interval: 1m
+    input_series:
+      - series: 'cnpg_pg_database_size_bytes{job="identity-database", instance="10.0.2.1:9187", datname="keycloak"}'
+        values: '726614016x20'
+      - series: 'cnpg_pg_database_size_bytes{job="identity-database", instance="10.0.2.1:9187", datname="postgres"}'
+        values: '7389184x20'
+      - series: 'cnpg_collector_pg_wal{job="identity-database", instance="10.0.2.1:9187", value="size"}'
+        values: '167772160x20'
+      - series: 'cnpg_collector_pg_wal{job="identity-database", instance="10.0.2.1:9187", value="count"}'
+        values: '10x20'
+      - series: 'cnpg_pg_database_size_bytes{job="identity-database", instance="10.0.2.2:9187", datname="keycloak"}'
+        values: '524288000x20'
+      - series: 'cnpg_collector_pg_wal{job="identity-database", instance="10.0.2.2:9187", value="size"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: IdentityDatabaseVolumeNearlyFull
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: "10.0.2.1:9187"}
+            exp_annotations:
+              summary: "An identity database volume is more than four fifths full."
+              description: "The databases and write-ahead log at 10.0.2.1:9187 take 83.98% of the 1 GiB volume. An estimate: PostgreSQL's other files are not counted. A full volume stops PostgreSQL."

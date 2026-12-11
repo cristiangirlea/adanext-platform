@@ -18,12 +18,17 @@ spec:
       owner: keycloak
   storage:
     size: 1Gi
+  # Besides the operator's default queries: whether a replica streams (keycloak-db-monitoring).
+  monitoring:
+    customQueriesConfigMap:
+      - {name: keycloak-db-monitoring, key: queries}
   resources:
     requests: {cpu: 100m, memory: 256Mi}
     limits: {memory: 512Mi}
 ---
-# PostgreSQL is reached by Keycloak, by its own instances (replication and joining), and by the
-# operator (its status port, and the database port it checks).
+# PostgreSQL is reached by Keycloak, by its own instances (replication and joining), by the
+# operator (its status port, and the database port it checks), and by the telemetry collector (each
+# instance's metrics port).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -61,3 +66,52 @@ spec:
       ports:
         - {port: 5432}
         - {port: 8000}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: telemetry
+          podSelector:
+            matchLabels:
+              app: otel-collector
+      ports:
+        - {port: 9187}
+---
+# Each ready PostgreSQL instance's metrics, for the telemetry collector's health job
+# `identity-database`. Headless, like keycloak-metrics. An instance whose PostgreSQL does not accept
+# connections, or that the operator fenced, is not ready and leaves the name, so a role it last
+# reported cannot hide a missing primary. The operator's own Services point at the primary or the
+# replicas only, so they cannot reach every instance.
+apiVersion: v1
+kind: Service
+metadata:
+  name: keycloak-db-metrics
+  namespace: keycloak
+spec:
+  clusterIP: None
+  # Instances only: the operator's job pods carry the cluster's label too, and serve no metrics.
+  selector:
+    cnpg.io/cluster: keycloak-db
+    cnpg.io/podRole: instance
+  ports:
+    - {name: metrics, port: 9187, targetPort: 9187}
+---
+# A monitoring query the operator runs in each instance, served as cnpg_pg_wal_receiver_streaming:
+# 1 while a replica's WAL receiver is streaming from the primary, 0 when it is not (none, or waiting
+# or restarting), and always 1 on the primary. The default queries only say whether a receiver
+# exists, which it also does while it waits.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: keycloak-db-monitoring
+  namespace: keycloak
+  labels:
+    # The operator reloads the queries when this ConfigMap changes.
+    cnpg.io/reload: ""
+data:
+  queries: |
+    pg_wal_receiver:
+      query: "SELECT CASE WHEN pg_catalog.pg_is_in_recovery() THEN (SELECT pg_catalog.count(*) FROM pg_catalog.pg_stat_wal_receiver WHERE status OPERATOR(pg_catalog.=) 'streaming') ELSE 1 END AS streaming"
+      metrics:
+        - streaming:
+            usage: "GAUGE"
+            description: "1 while this replica streams from the primary; always 1 on the primary"

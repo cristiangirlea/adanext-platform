@@ -41,7 +41,9 @@ per company wait for isolation per company in the stores.
     and in total.
   - **Platform health:** each component's health job; the collector's refused and failed data and
     its queues; the metrics store's size and failures; the log store's intake, discards, disk and
-    retention; the trace store's intake, discards, volume, blocks, flushes and retention. Each panel
+    retention; the trace store's intake, discards, volume, blocks, flushes and retention; Keycloak's
+    requests by status, database connections and ready replicas; the identity database's roles,
+    replication and volume (an estimate). Each panel
     behind an alert says which alert (the telemetry module's README lists them).
 - Service `grafana` (3000), the Ingress (local profile) and the certificate `grafana-tls` from the
   platform issuer.

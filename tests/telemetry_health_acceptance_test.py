@@ -1,7 +1,8 @@
 """The health metrics' acceptance check against a fake metrics store: it passes on good data and
 names each problem: a component with no current sample, one that is down, health series that
-stopped, a missing required family, a metric outside the listed families, a label nobody has
-checked, and a store it cannot read or whose answer is cut off."""
+stopped, a missing required family, a replica missing its own series or reporting a bad value, a
+metric outside the listed families, a label nobody has checked, a route that is not a template, and
+a store it cannot read or whose answer is cut off."""
 import http.server
 import importlib.util
 import io
@@ -63,20 +64,60 @@ GOOD = [
          device="/dev/sde", device_error="", fstype="ext4", mountpoint="/var/tempo"),
     dict(target("trace-store", "10.43.0.12:3101"), __name__="target_info", server_address="10.43.0.12",
          server_port="3101", url_scheme="http"),
+    # Two replicas each of Keycloak and of its PostgreSQL, with the labels the pinned images carry.
+    *(s for i in ("10.42.0.20:9000", "10.42.1.20:9000") for s in (
+        dict(target("identity", i), __name__="up"),
+        dict(target("identity", i), __name__="http_server_requests_seconds_count", method="POST",
+             outcome="SUCCESS", status="200", uri="/realms/{realm}/protocol/{protocol}/token"),
+        dict(target("identity", i), __name__="agroal_available_count", datasource="default"),
+        dict(target("identity", i), __name__="agroal_awaiting_count", datasource="default"))),
+    *(s for i in ("10.42.0.30:9187", "10.42.1.30:9187") for s in (
+        dict(target("identity-database", i), __name__="up"),
+        dict(target("identity-database", i), __name__="cnpg_collector_up", cluster="keycloak-db"),
+        dict(target("identity-database", i), __name__="cnpg_pg_replication_in_recovery"),
+        dict(target("identity-database", i), __name__="cnpg_pg_wal_receiver_streaming"),
+        dict(target("identity-database", i), __name__="cnpg_pg_database_size_bytes", datname="keycloak"),
+        dict(target("identity-database", i), __name__="cnpg_collector_pg_wal", value="size"))),
+]
+
+
+# The routes the pinned Keycloak counted in a live run (its sign-in, account, admin console and theme
+# routes, and those the identity and dashboards modules' admin tools call).
+LIVE_ROUTES = [
+    "/admin/realms", "/admin/realms/{realm}", "/admin/realms/{realm}/authentication/flows",
+    "/admin/realms/{realm}/authentication/flows/{flowAlias}/executions",
+    "/admin/realms/{realm}/authentication/flows/{flowAlias}/executions/execution",
+    "/admin/realms/{realm}/authentication/required-actions/{alias}", "/admin/realms/{realm}/client-scopes",
+    "/admin/realms/{realm}/client-scopes/{client-scope-id}/protocol-mappers/models", "/admin/realms/{realm}/clients",
+    "/admin/realms/{realm}/clients/{client-uuid}/client-secret",
+    "/admin/realms/{realm}/clients/{client-uuid}/default-client-scopes",
+    "/admin/realms/{realm}/clients/{client-uuid}/optional-client-scopes",
+    "/admin/realms/{realm}/clients/{client-uuid}/protocol-mappers/models",
+    "/admin/realms/{realm}/clients/{client-uuid}/roles", "/admin/realms/{realm}/identity-provider/import-config",
+    "/admin/realms/{realm}/identity-provider/instances", "/admin/realms/{realm}/identity-provider/instances/{alias}",
+    "/admin/realms/{realm}/identity-provider/instances/{alias}/mappers", "/admin/realms/{realm}/users/profile",
+    "/admin/{realm}/console", "/health/ready", "/metrics", "/realms/{realm}/.well-known/{alias}",
+    "/realms/{realm}/account", "/realms/{realm}/protocol/{protocol}", "/realms/{realm}/protocol/{protocol}/auth",
+    "/realms/{realm}/protocol/{protocol}/token", "/resources/{version}/{themeType}/{themeName}/{path:.*}",
+    "NOT_FOUND", "REDIRECTION",
 ]
 
 
 def matches(selector, s):
-    """Enough of PromQL's selectors for the check's queries: an optional name, then `=` matchers."""
+    """Enough of PromQL's selectors for the check's queries: an optional name, then `=` and `!~`
+    matchers."""
     name = re.match(r"(\w*)", selector).group(1)
     if name and s.get("__name__") != name:
+        return False
+    if any(re.fullmatch(v, s.get(k, "")) for k, v in re.findall(r'(\w+)!~"([^"]*)"', selector)):
         return False
     return all(s.get(k, "") == v for k, v in re.findall(r'(\w+)="([^"]*)"', selector))
 
 
 class Store:
     """A fake store: every series is current unless its name is in `stale`, whose series it lists
-    but has no recent sample for."""
+    but has no recent sample for. A series' value is 1 (0 for a job in `down`) unless its `_value`
+    says otherwise."""
 
     def __init__(self, data, down=(), stale=(), status=200):
         store = self
@@ -87,7 +128,8 @@ class Store:
                 url = urllib.parse.urlparse(self.path)
                 query = urllib.parse.parse_qs(url.query)
                 if url.path == "/api/v1/query":
-                    found = [{"metric": s, "value": [0, "0" if s["job"] in store.down else "1"]}
+                    found = [{"metric": {k: v for k, v in s.items() if k != "_value"},
+                              "value": [0, s.get("_value", "0" if s["job"] in store.down else "1")]}
                              for s in store.data if matches(query["query"][0], s)
                              and s["__name__"] not in store.stale]
                     data = {"resultType": "vector", "result": found}
@@ -123,7 +165,113 @@ class HealthAcceptanceTest(unittest.TestCase):
     def test_good_data_passes(self):
         code, text = self.run_against(GOOD)
         self.assertEqual(code, 0, text)
-        self.assertIn("PASS collector, metrics-store, log-store, trace-store, trace-store-volume", text)
+        self.assertIn("PASS collector, metrics-store, log-store, trace-store, trace-store-volume, identity, "
+                      "identity-database", text)
+
+    def test_the_store_s_own_alert_series_are_not_a_job_s_metrics(self):
+        # A firing or pending alert on a health job is stored as ALERTS with that job's label.
+        alerts = [dict(target("log-store", "10.43.0.11:3100"), __name__=n, alertname="LogStoreDiscarding",
+                       alertstate="pending", severity="warning") for n in ("ALERTS", "ALERTS_FOR_STATE")]
+        code, text = self.run_against(GOOD + alerts)
+        self.assertEqual(code, 0, text)
+
+    def test_a_job_missing_one_of_its_replicas_fails(self):
+        # One Keycloak replica scraped of two: the other is gone, or its Service does not list it.
+        data = [s for s in GOOD if not (s["job"] == "identity" and s["instance"] == "10.42.1.20:9000")]
+        code, text = self.run_against(data)
+        self.assertEqual(code, 1, text)
+        self.assertIn("FAIL identity: 1 of its 2 replicas scraped", text)
+        self.assertNotIn("identity-database", text)
+
+    def test_one_replica_s_series_do_not_stand_in_for_another_s(self):
+        # Both replicas are up, but one sends none of its health.
+        data = [s for s in GOOD if not (s["job"] == "identity-database" and s["instance"] == "10.42.1.30:9187"
+                                        and s["__name__"] != "up")]
+        code, text = self.run_against(data)
+        self.assertEqual(code, 1, text)
+        self.assertIn("identity-database: no current cnpg_collector_up, cnpg_pg_replication_in_recovery, "
+                      "cnpg_pg_wal_receiver_streaming, cnpg_pg_database_size_bytes, cnpg_collector_pg_wal "
+                      "from 10.42.1.30:9187", text)
+        self.assertNotIn("10.42.0.30:9187", text)
+
+    def test_postgresql_down_behind_an_answering_instance_manager_fails(self):
+        data = [dict(s, _value="0") if s["__name__"] == "cnpg_collector_up" and s["instance"] == "10.42.0.30:9187"
+                else s for s in GOOD]
+        code, text = self.run_against(data)
+        self.assertEqual(code, 1, text)
+        self.assertIn("identity-database: cnpg_collector_up is 0 at 10.42.0.30:9187, not 1", text)
+
+    def test_a_suffixed_series_does_not_stand_in_for_a_gauge(self):
+        for job, name in [(j, n) for j, names in health.GAUGES.items() for n in names]:
+            with self.subTest(name=name):
+                instance = next(s["instance"] for s in GOOD if s["job"] == job)
+                data = [dict(s, __name__=name + "_count") if s["__name__"] == name and s["instance"] == instance
+                        else s for s in GOOD]
+                code, text = self.run_against(data)
+                self.assertEqual(code, 1, text)
+                self.assertIn(f"{job}: no current {name} from {instance}", text)
+
+    def test_the_gauges_are_required_families(self):
+        for job, names in health.GAUGES.items():
+            for name in names:
+                self.assertIn(name, health.REQUIRED[job])
+
+    def test_each_job_has_its_own_label_keys(self):
+        # Keycloak's route label on a store's metric, or a store's labels on Keycloak's, fail.
+        for extra, job in (({"__name__": "prometheus_ready", "uri": "/realms/{realm}"}, "metrics-store"),
+                           ({"__name__": "agroal_available_count", "mountpoint": "/"}, "identity"),
+                           ({"__name__": "cnpg_collector_up", "uri": "/realms/{realm}"}, "identity-database")):
+            with self.subTest(job=job):
+                instance = next(s["instance"] for s in GOOD if s["job"] == job)
+                key = (set(extra) - {"__name__"}).pop()
+                code, text = self.run_against(GOOD + [dict(target(job, instance), **extra)])
+                self.assertEqual(code, 1, text)
+                self.assertIn(f"{job}: labels nobody has checked: {key}", text)
+
+    def test_a_route_that_is_not_a_template_fails_without_showing_it(self):
+        for uri in ("/realms/acme/account", "/realms/acme", "/zz-probe/abc?x=1", "/realms//account", "",
+                    "/resources/build/acme/custom/logo.png", "/admin/acme/console", "/acme",
+                    "/realms/{realm}/account/logo.png", "/health/acme", "/realms/{realm}/account/acme",
+                    "/admin/realms/{realm}/acme", "/resources/{version}/acme", "/realms/acme/{realm}",
+                    "/metrics/ready", "/health/ready/ready", "/{realm}/account", "realms/{realm}",
+                    "/admin/acme", "/admin/realms/acme/users", "/resources/{version}/login/acme.css",
+                    "/realms/{realm}//account", "/realms/{realm}/protocol/{protocol}/acme"):
+            with self.subTest(uri=uri):
+                bad = dict(target("identity", "10.42.0.20:9000"), __name__="http_server_requests_seconds_count",
+                           method="GET", outcome="CLIENT_ERROR", status="404", uri=uri)
+                code, text = self.run_against(GOOD + [bad])
+                self.assertEqual(code, 1, text)
+                self.assertIn("identity: routes that are not a template: 1 (values not shown)", text)
+                if uri:
+                    self.assertNotIn(uri, text)
+
+    def test_keycloak_s_route_templates_and_fallbacks_pass(self):
+        # Every route the pinned Keycloak counted in a live run: sign-in and account requests, its
+        # admin console, a theme resource, and the identity and dashboards modules' admin tools.
+        for uri in LIVE_ROUTES + ["UNKNOWN", "root", "/health", "/health/live", "/admin",
+                                  "/admin/realms/{realm}/users/{user-id}/groups"]:
+            with self.subTest(uri=uri):
+                self.assertTrue(health.is_route(uri), uri)
+                ok = dict(target("identity", "10.42.0.20:9000"), __name__="http_server_requests_seconds_count",
+                          method="GET", outcome="SUCCESS", status="200", uri=uri)
+                code, text = self.run_against(GOOD + [ok])
+                self.assertEqual(code, 0, text)
+
+    def test_the_route_words_are_the_pinned_keycloak_s(self):
+        path = os.path.join(ROOT, "modules", "telemetry", "tests", "keycloak-route-words.txt")
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().split("\n")
+        with open(os.path.join(ROOT, "modules", "identity", "base", "keycloak.yaml"), encoding="utf-8") as f:
+            image = re.search(r"image: (quay\.io/keycloak/keycloak:[0-9.]+)@", f.read()).group(1)
+        # A Keycloak upgrade without new words fails here: regenerate them (route_words.py).
+        self.assertTrue(lines[0].endswith(f"from the @Path values in {image}"), lines[0])
+        words = [w for w in lines if w and not w.startswith("#")]
+        self.assertEqual(words, sorted(set(words)))
+        self.assertEqual(set(words), set(health.ROUTE_WORDS))
+        for w in words:
+            self.assertNotIn("/", w)
+            self.assertFalse(health.route_words.is_template(w), w)
+        self.assertGreater(len(words), 200)
 
     def test_a_component_with_no_current_sample_fails(self):
         code, text = self.run_against([s for s in GOOD if s["job"] != "log-store"])

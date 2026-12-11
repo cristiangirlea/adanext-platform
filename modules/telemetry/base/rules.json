@@ -358,6 +358,148 @@
           }
         }
       ]
+    },
+    {
+      "name": "identity",
+      "rules": [
+        {
+          "alert": "IdentityMetricsMissing",
+          "expr": "absent(up{job=\"identity\"}) or absent(up{job=\"identity-database\"})",
+          "for": "10m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "The collector scrapes no Keycloak replica or no database instance.",
+            "description": "No identity target has reported for 10 minutes: the identity module's metrics Services list no pod, or its network policies refuse the collector."
+          }
+        },
+        {
+          "alert": "IdentityReplicaDown",
+          "expr": "up{job=\"identity\"} == 0",
+          "for": "5m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "A Keycloak replica does not answer.",
+            "description": "The collector could not scrape Keycloak at {{ $labels.instance }} for 5 minutes; the other replica carries every sign-in."
+          }
+        },
+        {
+          "alert": "IdentityUnavailable",
+          "expr": "(count(up{job=\"identity\"} == 1) or vector(0)) == 0 unless on () absent(up{job=\"collector\"})",
+          "for": "2m",
+          "labels": {
+            "severity": "critical"
+          },
+          "annotations": {
+            "summary": "No Keycloak replica is ready and answering the collector.",
+            "description": "For 2 minutes the collector has found no Keycloak replica that is ready and answers it. If none is ready, nobody can sign in (tokens already issued work until they expire); if they are, check that the identity module's network policy admits the collector."
+          }
+        },
+        {
+          "alert": "IdentityReplicasMissing",
+          "expr": "(count by (job) (up{job=~\"identity|identity-database\"} == 1) or label_replace(vector(0), \"job\", \"identity\", \"\", \"\") or label_replace(vector(0), \"job\", \"identity-database\", \"\", \"\")) < 2 unless on () absent(up{job=\"collector\"})",
+          "for": "10m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "Fewer identity replicas are ready than the module asks for.",
+            "description": "{{ $labels.job }} has {{ $value }} of its 2 replicas ready and answering for 10 minutes: a pod cannot be scheduled, fails its readiness check, or does not answer."
+          }
+        },
+        {
+          "alert": "IdentityServerErrors",
+          "expr": "sum(rate(http_server_requests_seconds_count{job=\"identity\",uri!~\"/metrics|/health.*\",status=~\"5..\"}[5m])) / sum(rate(http_server_requests_seconds_count{job=\"identity\",uri!~\"/metrics|/health.*\"}[5m])) > 0.05 and sum(increase(http_server_requests_seconds_count{job=\"identity\",uri!~\"/metrics|/health.*\",status=~\"5..\"}[10m])) >= 5",
+          "for": "10m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "More than 5% of Keycloak's requests fail with a server error.",
+            "description": "{{ $value | humanizePercentage }} of Keycloak's requests (its health and metrics paths aside) ended with a 5xx status over the last 5 minutes."
+          }
+        },
+        {
+          "alert": "IdentityDatabaseConnectionsExhausted",
+          "expr": "agroal_awaiting_count{job=\"identity\"} > 0",
+          "for": "5m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "Keycloak's requests wait for a database connection.",
+            "description": "Requests on {{ $labels.instance }} have waited for a connection from its pool of 20 for 5 minutes: the database is slow, or the pool is too small for the load."
+          }
+        }
+      ]
+    },
+    {
+      "name": "identity-database",
+      "rules": [
+        {
+          "alert": "IdentityDatabaseInstanceDown",
+          "expr": "up{job=\"identity-database\"} == 0 or cnpg_collector_up{job=\"identity-database\"} == 0",
+          "for": "5m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "A PostgreSQL instance of the identity module is down.",
+            "description": "{{ $labels.instance }} has not answered, or reports PostgreSQL down, for 5 minutes."
+          }
+        },
+        {
+          "alert": "IdentityDatabaseNoPrimary",
+          "expr": "absent(cnpg_pg_replication_in_recovery{job=\"identity-database\"} == 0) unless on () absent(up{job=\"collector\"})",
+          "for": "2m",
+          "labels": {
+            "severity": "critical"
+          },
+          "annotations": {
+            "summary": "No ready identity database instance reports being the primary.",
+            "description": "For 2 minutes no ready instance the collector reaches has been the primary. If none is, nothing accepts writes and sign-ins fail; the operator normally promotes a replica within seconds. If they are fine, check that the collector reaches them."
+          }
+        },
+        {
+          "alert": "IdentityDatabaseReplicaNotStreaming",
+          "expr": "cnpg_pg_wal_receiver_streaming{job=\"identity-database\"} == 0",
+          "for": "5m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "An identity database replica receives no changes.",
+            "description": "The replica at {{ $labels.instance }} has not streamed from the primary for 5 minutes (no WAL receiver, or one waiting or restarting); a failover to it would lose what it has not received."
+          }
+        },
+        {
+          "alert": "IdentityDatabaseReplicaLagging",
+          "expr": "cnpg_pg_replication_lag{job=\"identity-database\"} > 120",
+          "for": "10m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "An identity database replica is more than 2 minutes behind.",
+            "description": "The replica at {{ $labels.instance }} has replayed nothing newer than {{ $value | humanizeDuration }} ago for 10 minutes."
+          }
+        },
+        {
+          "alert": "IdentityDatabaseVolumeNearlyFull",
+          "expr": "(sum by (instance) (cnpg_pg_database_size_bytes{job=\"identity-database\"}) + sum by (instance) (cnpg_collector_pg_wal{job=\"identity-database\",value=\"size\"})) / 1073741824 > 0.8",
+          "for": "15m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "An identity database volume is more than four fifths full.",
+            "description": "The databases and write-ahead log at {{ $labels.instance }} take {{ $value | humanizePercentage }} of the 1 GiB volume. An estimate: PostgreSQL's other files are not counted. A full volume stops PostgreSQL."
+          }
+        }
+      ]
     }
   ]
 }
