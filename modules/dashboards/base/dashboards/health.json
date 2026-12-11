@@ -1037,6 +1037,148 @@
           "legendFormat": "{{instance}}"
         }
       ]
+    },
+    {
+      "id": 107,
+      "type": "row",
+      "title": "Gateway objectives",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 75,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 25,
+      "type": "timeseries",
+      "title": "Availability",
+      "description": "The share of the gateway's requests answered without a server error over the last hour, against the objective in the settings' [slo] table. The GatewayAvailabilityBudget alerts fire when errors spend the 14-day error budget too fast.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "metrics"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 76,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "metrics"
+          },
+          "expr": "1 - gateway:slo_availability_errors:ratio_rate1h",
+          "legendFormat": "last hour"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "metrics"
+          },
+          "expr": "gateway:slo_availability:objective",
+          "legendFormat": "objective"
+        }
+      ]
+    },
+    {
+      "id": 26,
+      "type": "timeseries",
+      "title": "Latency",
+      "description": "The share of the gateway's requests, other than long-lived GET streams, answered within the settings' latency threshold over the last hour, against the objective. The GatewayLatencyBudget alerts fire when slow requests spend the 14-day error budget too fast.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "metrics"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 76,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "metrics"
+          },
+          "expr": "1 - gateway:slo_latency_errors:ratio_rate1h",
+          "legendFormat": "last hour"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "metrics"
+          },
+          "expr": "gateway:slo_latency:objective",
+          "legendFormat": "objective"
+        }
+      ]
+    },
+    {
+      "id": 27,
+      "type": "timeseries",
+      "title": "Error budget left (14 days)",
+      "description": "How much of each objective's error budget the last 14 days left: 100% is untouched, 0 is spent, below 0 is overspent. Recomputed every 15 minutes, so each point shows the latest result of the last 20 minutes; it covers less than 14 days while the metrics store holds less (a new store, or one whose size limit dropped older data).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "metrics"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 76,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "metrics"
+          },
+          "expr": "1 - last_over_time(gateway:slo_availability_errors:ratio_rate14d[20m]) / (1 - gateway:slo_availability:objective)",
+          "legendFormat": "availability"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "metrics"
+          },
+          "expr": "1 - last_over_time(gateway:slo_latency_errors:ratio_rate14d[20m]) / (1 - gateway:slo_latency:objective)",
+          "legendFormat": "latency"
+        }
+      ]
     }
   ]
 }

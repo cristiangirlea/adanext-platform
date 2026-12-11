@@ -8,9 +8,16 @@ import json
 import os
 import re
 import subprocess
+import sys
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+from platformctl import common, values  # noqa: E402
+
+# Rules read platform values; they are read here, as promtool checks them, with the committed
+# example settings' values in their place.
+EXAMPLE = common.load_toml(os.path.join(ROOT, "config", "platform.example.toml"))
 MODULES = os.path.join(ROOT, "modules")
 _SPEC = importlib.util.spec_from_file_location(
     "health_check", os.path.join(MODULES, "telemetry", "tests", "health_acceptance.py"))
@@ -36,11 +43,25 @@ def rules_files():
 
 
 def rules():
+    """(module, group, rule) for every alerting and recording rule."""
     for module, path in rules_files().items():
         with open(path, encoding="utf-8") as f:
-            for group in json.load(f)["groups"]:
-                for rule in group["rules"]:
-                    yield module, group["name"], rule
+            text = values.substitute(f.read(), EXAMPLE)
+        for group in json.loads(text)["groups"]:
+            for rule in group["rules"]:
+                yield module, group["name"], rule
+
+
+def alerts():
+    return ((m, g, r) for m, g, r in rules() if "alert" in r)
+
+
+def label(rule):
+    return rule.get("alert") or rule["record"]
+
+
+# The series the rules record themselves, which other rules and the dashboards read.
+RECORDED = {r["record"] for _, _, r in rules() if "record" in r}
 
 
 def names(expr):
@@ -67,12 +88,17 @@ def names(expr):
     return selected
 
 
-def allowed(name):
+def received(name):
     """A series the metrics store receives: a scrape's own (`up`, `scrape_*`), one of the gateway's
     listed above, or a health job's family."""
     if name in HEALTH.SCRAPE or name in GATEWAY_METRICS:
         return True
     return any(HEALTH.family(job).fullmatch(name) for job in HEALTH.JOBS)
+
+
+def allowed(name):
+    """A series a rule may read: one the store receives, or one a rule records."""
+    return received(name) or name in RECORDED
 
 
 def render(module):
@@ -92,7 +118,7 @@ def one(docs, kind, name):
 
 class RulesTest(unittest.TestCase):
     def test_there_are_rules_for_the_gateway_the_components_and_the_watchdog(self):
-        alerts = {r["alert"] for _, _, r in rules()}
+        alerts = {r["alert"] for _, _, r in globals()["alerts"]()}
         for name in ("Watchdog", "GatewayMetricsMissing", "GatewayErrors", "ComponentMissing", "ComponentDown",
                      "CollectorDroppingData", "LogStoreRetentionStalled", "TraceStoreRetentionStalled",
                      "TraceStoreFlushFailing", "AlertManagerNotFound"):
@@ -100,7 +126,7 @@ class RulesTest(unittest.TestCase):
 
     def test_each_rule_has_a_unique_name_a_severity_a_summary_and_a_description(self):
         seen = set()
-        for module, group, rule in rules():
+        for module, group, rule in alerts():
             with self.subTest(module=module, alert=rule.get("alert")):
                 self.assertEqual(set(rule) - {"for"}, {"alert", "expr", "labels", "annotations"})
                 self.assertNotIn(rule["alert"], seen)
@@ -114,18 +140,30 @@ class RulesTest(unittest.TestCase):
                 if "for" in rule:
                     self.assertRegex(rule["for"], r"^\d+[mh]$")
 
+    def test_each_recording_rule_has_a_unique_level_metric_operation_name(self):
+        seen = set()
+        for module, group, rule in rules():
+            if "record" not in rule:
+                continue
+            with self.subTest(record=rule["record"]):
+                self.assertEqual(set(rule), {"record", "expr"})
+                self.assertRegex(rule["record"], r"^[a-z]+:[a-z_]+:[a-z0-9_]+$")
+                self.assertNotIn(rule["record"], seen)
+                seen.add(rule["record"])
+                self.assertFalse(received(rule["record"]), "a recorded name must not be a received series")
+
     def test_each_rule_names_only_series_the_store_receives(self):
         for module, group, rule in rules():
-            with self.subTest(alert=rule["alert"]):
+            with self.subTest(rule=label(rule)):
                 for kind, name in names(rule["expr"]):
                     if kind == "regex":
-                        self.fail(f"{rule['alert']}: a name regex ({name}) can match series nobody checked")
-                    self.assertTrue(allowed(name), f"{rule['alert']}: {name} is not a series the store receives")
+                        self.fail(f"{label(rule)}: a name regex ({name}) can match series nobody checked")
+                    self.assertTrue(allowed(name), f"{label(rule)}: {name} is not a series the store receives")
 
     def test_each_rule_selects_only_jobs_that_exist(self):
         for module, group, rule in rules():
             for op, value in re.findall(r'\bjob\s*(=~|=)\s*"([^"]*)"', rule["expr"]):
-                with self.subTest(alert=rule["alert"], job=value):
+                with self.subTest(rule=label(rule), job=value):
                     self.assertTrue(set(value.split("|") if op == "=~" else [value]) <= JOBS)
 
     def test_the_name_reader_finds_names_and_skips_the_rest(self):
@@ -159,7 +197,7 @@ class RulesTest(unittest.TestCase):
             firing = {m.group(1) for m in re.finditer(
                 r"alertname: (\w+)\n\s+exp_alerts:\n\s+- exp_labels:", text)}
             with open(path, encoding="utf-8") as f:
-                mine = {r["alert"] for g in json.load(f)["groups"] for r in g["rules"]}
+                mine = {r["alert"] for g in json.load(f)["groups"] for r in g["rules"] if "alert" in r}
             self.assertEqual(mine - firing, set(), f"{module}: alerts without a firing test")
 
 

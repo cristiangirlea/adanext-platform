@@ -98,6 +98,413 @@ tests:
         alertname: GatewayErrors
         exp_alerts: []
 
+  # The gateway's objectives, with the example settings' values (make rules substitutes them):
+  # availability 0.995, latency 0.95 within 2.5 seconds. The budget burns 6.72 times too fast
+  # (1h and 5m), 2.8 times (6h and 30m), or just too fast to last the 14 days (3d and 6h).
+  # One request in ten fails: the fast burn.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", status="200"}'
+        values: '0+54x40'
+      - series: 'agentgateway_requests_total{job="gateway", status="500"}'
+        values: '0+6x40'
+    promql_expr_test:
+      - expr: gateway:slo_availability_errors:ratio_rate5m
+        eval_time: 10m
+        exp_samples:
+          - labels: 'gateway:slo_availability_errors:ratio_rate5m'
+            value: 0.1
+      - expr: gateway:slo_availability:objective
+        eval_time: 10m
+        exp_samples:
+          - labels: 'gateway:slo_availability:objective'
+            value: 0.995
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayAvailabilityBudgetBurningFast
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "The gateway's availability error budget is burning fast."
+              description: "10% of the gateway's requests failed with a server error over the last 1h, and the share over the last 5m is above the alert's threshold too; at that pace they spend at least 2% of the 14-day error budget in an hour. The objective is the share answered without a server error, from the settings' [slo] table."
+      - eval_time: 10m
+        alertname: GatewayAvailabilityBudgetBurning
+        exp_alerts: []
+  # Two in a hundred fail: too slow for the fast burn, the six-hour burn after 15 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", status="200"}'
+        values: '0+98x40'
+      - series: 'agentgateway_requests_total{job="gateway", status="503"}'
+        values: '0+2x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: GatewayAvailabilityBudgetBurning
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "The gateway's availability error budget is burning."
+              description: "2% of the gateway's requests failed with a server error over the last 6h, and the share over the last 30m is above the alert's threshold too; at that pace they spend at least 5% of the 14-day error budget in six hours. The objective is the share answered without a server error, from the settings' [slo] table."
+      - eval_time: 20m
+        alertname: GatewayAvailabilityBudgetBurningFast
+        exp_alerts: []
+  # Eight in a thousand fail: the budget would not last the window.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", status="200"}'
+        values: '0+992x100'
+      - series: 'agentgateway_requests_total{job="gateway", status="500"}'
+        values: '0+8x100'
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: GatewayAvailabilityBudgetAtRisk
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "The gateway's availability error budget will run out before the window ends."
+              description: "0.8% of the gateway's requests failed with a server error over the last 3d, and the share over the last 6h is above the alert's threshold too; at that pace they would spend the whole 14-day error budget before the window ends. The objective is the share answered without a server error, from the settings' [slo] table."
+      - eval_time: 90m
+        alertname: GatewayAvailabilityBudgetBurning
+        exp_alerts: []
+  # One in a thousand fails, within the objective; and five failures alone are too few to judge.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", status="200"}'
+        values: '0+999x100'
+      - series: 'agentgateway_requests_total{job="gateway", status="500"}'
+        values: '0+1x100'
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: GatewayAvailabilityBudgetAtRisk
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", status="500"}'
+        values: '0+1x5 5x30'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: GatewayAvailabilityBudgetBurningFast
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: GatewayAvailabilityBudgetBurning
+        exp_alerts: []
+  # No server error at all is a ratio of 0, not a missing one.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", status="200"}'
+        values: '0+60x10'
+    promql_expr_test:
+      - expr: gateway:slo_availability_errors:ratio_rate5m
+        eval_time: 10m
+        exp_samples:
+          - labels: 'gateway:slo_availability_errors:ratio_rate5m'
+            value: 0
+  # Each burn needs both its windows above its threshold: a burst that ended, and one that just
+  # began, are silent.
+  # Fast: one in ten failed for 50 minutes, then none for 12.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", status="200"}'
+        values: '0+90x50 4600+100x19'
+      - series: 'agentgateway_requests_total{job="gateway", status="500"}'
+        values: '0+10x50 500x20'
+    promql_expr_test:
+      - expr: gateway:slo_availability_errors:ratio_rate1h > bool 0.0336
+        eval_time: 62m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: gateway:slo_availability_errors:ratio_rate5m > bool 0.0336
+        eval_time: 62m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+    alert_rule_test:
+      - eval_time: 62m
+        alertname: GatewayAvailabilityBudgetBurningFast
+        exp_alerts: []
+  # Fast: an hour without errors, then one in five failing for 3 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", status="200"}'
+        values: '0+100x60 6080+80x10'
+      - series: 'agentgateway_requests_total{job="gateway", status="500"}'
+        values: '0x60 20+20x10'
+    promql_expr_test:
+      - expr: gateway:slo_availability_errors:ratio_rate1h > bool 0.0336
+        eval_time: 63m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: gateway:slo_availability_errors:ratio_rate5m > bool 0.0336
+        eval_time: 63m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+    alert_rule_test:
+      - eval_time: 63m
+        alertname: GatewayAvailabilityBudgetBurningFast
+        exp_alerts: []
+  # Medium: two in a hundred failed for 5 hours, then none for 40 minutes.
+  - interval: 5m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", status="200"}'
+        values: '0+98x60 5980+100x7'
+      - series: 'agentgateway_requests_total{job="gateway", status="500"}'
+        values: '0+2x60 120x8'
+    promql_expr_test:
+      - expr: gateway:slo_availability_errors:ratio_rate6h > bool 0.014
+        eval_time: 340m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: gateway:slo_availability_errors:ratio_rate30m > bool 0.014
+        eval_time: 340m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+    alert_rule_test:
+      - eval_time: 340m
+        alertname: GatewayAvailabilityBudgetBurning
+        exp_alerts: []
+  # Medium: six hours without errors, then one in twenty failing for 30 minutes.
+  - interval: 5m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", status="200"}'
+        values: '0+100x72 7295+95x6'
+      - series: 'agentgateway_requests_total{job="gateway", status="500"}'
+        values: '0x72 5+5x6'
+    promql_expr_test:
+      - expr: gateway:slo_availability_errors:ratio_rate6h > bool 0.014
+        eval_time: 390m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: gateway:slo_availability_errors:ratio_rate30m > bool 0.014
+        eval_time: 390m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+    alert_rule_test:
+      - eval_time: 390m
+        alertname: GatewayAvailabilityBudgetBurning
+        exp_alerts: []
+  # Slow: one in a hundred failed for 2 days, then none for 7 hours.
+  - interval: 1h
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", status="200"}'
+        values: '0+99x48 4852+100x6'
+      - series: 'agentgateway_requests_total{job="gateway", status="500"}'
+        values: '0+1x48 48x7'
+    promql_expr_test:
+      - expr: gateway:slo_availability_errors:ratio_rate3d > bool 0.005
+        eval_time: 55h
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: gateway:slo_availability_errors:ratio_rate6h > bool 0.005
+        eval_time: 55h
+        exp_samples:
+          - labels: '{}'
+            value: 0
+    alert_rule_test:
+      - eval_time: 55h
+        alertname: GatewayAvailabilityBudgetAtRisk
+        exp_alerts: []
+  # Slow: 3 days without errors, then one in a hundred failing for 6 hours.
+  - interval: 1h
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", status="200"}'
+        values: '0+100x72 7299+99x6'
+      - series: 'agentgateway_requests_total{job="gateway", status="500"}'
+        values: '0x72 1+1x6'
+    promql_expr_test:
+      - expr: gateway:slo_availability_errors:ratio_rate3d > bool 0.005
+        eval_time: 78h
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: gateway:slo_availability_errors:ratio_rate6h > bool 0.005
+        eval_time: 78h
+        exp_samples:
+          - labels: '{}'
+            value: 1
+    alert_rule_test:
+      - eval_time: 78h
+        alertname: GatewayAvailabilityBudgetAtRisk
+        exp_alerts: []
+  # Five failures and nothing else are too few to judge, for every latency burn and the slow
+  # availability burn as well.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="2.5"}'
+        values: '0x40'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="+Inf"}'
+        values: '0+1x5 5x35'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: GatewayLatencyBudgetBurningFast
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: GatewayLatencyBudgetBurning
+        exp_alerts: []
+  - interval: 1h
+    input_series:
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="2.5"}'
+        values: '0x20'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="+Inf"}'
+        values: '0+1x5 5x15'
+      - series: 'agentgateway_requests_total{job="gateway", status="500"}'
+        values: '0+1x5 5x15'
+    alert_rule_test:
+      - eval_time: 6h
+        alertname: GatewayLatencyBudgetAtRisk
+        exp_alerts: []
+      - eval_time: 6h
+        alertname: GatewayAvailabilityBudgetAtRisk
+        exp_alerts: []
+  # Over the 14-day window, half of each budget spent: one request in 400 failed (0.25% of the 0.5%
+  # allowed), and one in 40 was slow (2.5% of the 5% allowed). The dashboard's budget left reads
+  # these; rounding keeps the expected values exact.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", status="200"}'
+        values: '0+399x40'
+      - series: 'agentgateway_requests_total{job="gateway", status="500"}'
+        values: '0+1x40'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="2.5"}'
+        values: '0+39x40'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="+Inf"}'
+        values: '0+40x40'
+    promql_expr_test:
+      - expr: round(gateway:slo_availability_errors:ratio_rate14d, 0.0001)
+        eval_time: 30m
+        exp_samples:
+          - labels: '{}'
+            value: 0.0025
+      - expr: round(gateway:slo_latency_errors:ratio_rate14d, 0.0001)
+        eval_time: 30m
+        exp_samples:
+          - labels: '{}'
+            value: 0.025
+      - expr: round(1 - last_over_time(gateway:slo_availability_errors:ratio_rate14d[20m]) / (1 - gateway:slo_availability:objective), 0.01)
+        eval_time: 30m
+        exp_samples:
+          - labels: '{}'
+            value: 0.5
+      - expr: round(1 - last_over_time(gateway:slo_latency_errors:ratio_rate14d[20m]) / (1 - gateway:slo_latency:objective), 0.01)
+        eval_time: 30m
+        exp_samples:
+          - labels: '{}'
+            value: 0.5
+  # Latency, fast: half the requests were slow for 50 minutes, then none for 12. The short window
+  # is below the threshold, so the alert is silent.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="2.5"}'
+        values: '0+50x50 2600+100x19'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="+Inf"}'
+        values: '0+100x70'
+    promql_expr_test:
+      - expr: gateway:slo_latency_errors:ratio_rate1h > bool 0.336
+        eval_time: 62m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: gateway:slo_latency_errors:ratio_rate5m > bool 0.336
+        eval_time: 62m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+    alert_rule_test:
+      - eval_time: 62m
+        alertname: GatewayLatencyBudgetBurningFast
+        exp_alerts: []
+  # Half the requests take longer than 2.5 seconds: the latency budget burns fast.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="2.5"}'
+        values: '0+5x40'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="+Inf"}'
+        values: '0+10x40'
+    promql_expr_test:
+      - expr: gateway:slo_latency_errors:ratio_rate5m
+        eval_time: 10m
+        exp_samples:
+          - labels: 'gateway:slo_latency_errors:ratio_rate5m'
+            value: 0.5
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayLatencyBudgetBurningFast
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "The gateway's latency error budget is burning fast."
+              description: "50% of the gateway's requests (other than GET streams) took longer than the latency threshold over the last 1h, and the share over the last 5m is above the alert's threshold too; at that pace they spend at least 2% of the 14-day error budget in an hour. The objective is the share answered within the latency threshold, from the settings' [slo] table."
+  # One in five is slow: the six-hour burn, not the fast one.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="2.5"}'
+        values: '0+8x40'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="+Inf"}'
+        values: '0+10x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: GatewayLatencyBudgetBurning
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "The gateway's latency error budget is burning."
+              description: "20% of the gateway's requests (other than GET streams) took longer than the latency threshold over the last 6h, and the share over the last 30m is above the alert's threshold too; at that pace they spend at least 5% of the 14-day error budget in six hours. The objective is the share answered within the latency threshold, from the settings' [slo] table."
+      - eval_time: 20m
+        alertname: GatewayLatencyBudgetBurningFast
+        exp_alerts: []
+  # Seven in a hundred are slow: the budget would not last the window.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="2.5"}'
+        values: '0+93x100'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="+Inf"}'
+        values: '0+100x100'
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: GatewayLatencyBudgetAtRisk
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "The gateway's latency error budget will run out before the window ends."
+              description: "7% of the gateway's requests (other than GET streams) took longer than the latency threshold over the last 3d, and the share over the last 6h is above the alert's threshold too; at that pace they would spend the whole 14-day error budget before the window ends. The objective is the share answered within the latency threshold, from the settings' [slo] table."
+      - eval_time: 90m
+        alertname: GatewayLatencyBudgetBurning
+        exp_alerts: []
+  # Slow GET streams are not counted, and the threshold is the settings' 2.5 seconds, not the
+  # 1-second bucket most POST requests miss.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="GET", le="2.5"}'
+        values: '0x100'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="GET", le="+Inf"}'
+        values: '0+10x100'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="1"}'
+        values: '0+2x100'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="2.5"}'
+        values: '0+10x100'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="+Inf"}'
+        values: '0+10x100'
+    promql_expr_test:
+      - expr: gateway:slo_latency_errors:ratio_rate1h
+        eval_time: 90m
+        exp_samples:
+          - labels: 'gateway:slo_latency_errors:ratio_rate1h'
+            value: 0
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: GatewayLatencyBudgetBurningFast
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: GatewayLatencyBudgetAtRisk
+        exp_alerts: []
+
   # The components' health jobs.
   - interval: 1m
     input_series:

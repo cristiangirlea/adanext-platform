@@ -54,6 +54,145 @@
       ]
     },
     {
+      "name": "gateway-slo",
+      "rules": [
+        {
+          "record": "gateway:slo_availability:objective",
+          "expr": "vector(${PLATFORM_SLO_AVAILABILITY})"
+        },
+        {
+          "record": "gateway:slo_latency:objective",
+          "expr": "vector(${PLATFORM_SLO_LATENCY})"
+        },
+        {
+          "record": "gateway:slo_availability_errors:ratio_rate5m",
+          "expr": "(sum(rate(agentgateway_requests_total{job=\"gateway\",status=~\"5..\"}[5m])) or vector(0)) / sum(rate(agentgateway_requests_total{job=\"gateway\"}[5m]))"
+        },
+        {
+          "record": "gateway:slo_availability_errors:ratio_rate30m",
+          "expr": "(sum(rate(agentgateway_requests_total{job=\"gateway\",status=~\"5..\"}[30m])) or vector(0)) / sum(rate(agentgateway_requests_total{job=\"gateway\"}[30m]))"
+        },
+        {
+          "record": "gateway:slo_availability_errors:ratio_rate1h",
+          "expr": "(sum(rate(agentgateway_requests_total{job=\"gateway\",status=~\"5..\"}[1h])) or vector(0)) / sum(rate(agentgateway_requests_total{job=\"gateway\"}[1h]))"
+        },
+        {
+          "record": "gateway:slo_availability_errors:ratio_rate6h",
+          "expr": "(sum(rate(agentgateway_requests_total{job=\"gateway\",status=~\"5..\"}[6h])) or vector(0)) / sum(rate(agentgateway_requests_total{job=\"gateway\"}[6h]))"
+        },
+        {
+          "record": "gateway:slo_availability_errors:ratio_rate3d",
+          "expr": "(sum(rate(agentgateway_requests_total{job=\"gateway\",status=~\"5..\"}[3d])) or vector(0)) / sum(rate(agentgateway_requests_total{job=\"gateway\"}[3d]))"
+        },
+        {
+          "record": "gateway:slo_latency_errors:ratio_rate5m",
+          "expr": "1 - sum(rate(agentgateway_request_duration_seconds_bucket{job=\"gateway\",method!=\"GET\",le=\"${PLATFORM_SLO_LATENCY_SECONDS}\"}[5m])) / sum(rate(agentgateway_request_duration_seconds_bucket{job=\"gateway\",method!=\"GET\",le=\"+Inf\"}[5m]))"
+        },
+        {
+          "record": "gateway:slo_latency_errors:ratio_rate30m",
+          "expr": "1 - sum(rate(agentgateway_request_duration_seconds_bucket{job=\"gateway\",method!=\"GET\",le=\"${PLATFORM_SLO_LATENCY_SECONDS}\"}[30m])) / sum(rate(agentgateway_request_duration_seconds_bucket{job=\"gateway\",method!=\"GET\",le=\"+Inf\"}[30m]))"
+        },
+        {
+          "record": "gateway:slo_latency_errors:ratio_rate1h",
+          "expr": "1 - sum(rate(agentgateway_request_duration_seconds_bucket{job=\"gateway\",method!=\"GET\",le=\"${PLATFORM_SLO_LATENCY_SECONDS}\"}[1h])) / sum(rate(agentgateway_request_duration_seconds_bucket{job=\"gateway\",method!=\"GET\",le=\"+Inf\"}[1h]))"
+        },
+        {
+          "record": "gateway:slo_latency_errors:ratio_rate6h",
+          "expr": "1 - sum(rate(agentgateway_request_duration_seconds_bucket{job=\"gateway\",method!=\"GET\",le=\"${PLATFORM_SLO_LATENCY_SECONDS}\"}[6h])) / sum(rate(agentgateway_request_duration_seconds_bucket{job=\"gateway\",method!=\"GET\",le=\"+Inf\"}[6h]))"
+        },
+        {
+          "record": "gateway:slo_latency_errors:ratio_rate3d",
+          "expr": "1 - sum(rate(agentgateway_request_duration_seconds_bucket{job=\"gateway\",method!=\"GET\",le=\"${PLATFORM_SLO_LATENCY_SECONDS}\"}[3d])) / sum(rate(agentgateway_request_duration_seconds_bucket{job=\"gateway\",method!=\"GET\",le=\"+Inf\"}[3d]))"
+        },
+        {
+          "alert": "GatewayAvailabilityBudgetBurningFast",
+          "expr": "gateway:slo_availability_errors:ratio_rate1h > (6.72 * (1 - gateway:slo_availability:objective)) and gateway:slo_availability_errors:ratio_rate5m > (6.72 * (1 - gateway:slo_availability:objective)) and sum(increase(agentgateway_requests_total{job=\"gateway\"}[1h])) >= 10",
+          "for": "2m",
+          "labels": {
+            "severity": "critical"
+          },
+          "annotations": {
+            "summary": "The gateway's availability error budget is burning fast.",
+            "description": "{{ $value | humanizePercentage }} of the gateway's requests failed with a server error over the last 1h, and the share over the last 5m is above the alert's threshold too; at that pace they spend at least 2% of the 14-day error budget in an hour. The objective is the share answered without a server error, from the settings' [slo] table."
+          }
+        },
+        {
+          "alert": "GatewayAvailabilityBudgetBurning",
+          "expr": "gateway:slo_availability_errors:ratio_rate6h > (2.8 * (1 - gateway:slo_availability:objective)) and gateway:slo_availability_errors:ratio_rate30m > (2.8 * (1 - gateway:slo_availability:objective)) and sum(increase(agentgateway_requests_total{job=\"gateway\"}[6h])) >= 10",
+          "for": "15m",
+          "labels": {
+            "severity": "critical"
+          },
+          "annotations": {
+            "summary": "The gateway's availability error budget is burning.",
+            "description": "{{ $value | humanizePercentage }} of the gateway's requests failed with a server error over the last 6h, and the share over the last 30m is above the alert's threshold too; at that pace they spend at least 5% of the 14-day error budget in six hours. The objective is the share answered without a server error, from the settings' [slo] table."
+          }
+        },
+        {
+          "alert": "GatewayAvailabilityBudgetAtRisk",
+          "expr": "gateway:slo_availability_errors:ratio_rate3d > (1 * (1 - gateway:slo_availability:objective)) and gateway:slo_availability_errors:ratio_rate6h > (1 * (1 - gateway:slo_availability:objective)) and sum(increase(agentgateway_requests_total{job=\"gateway\"}[3d])) >= 10",
+          "for": "1h",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "The gateway's availability error budget will run out before the window ends.",
+            "description": "{{ $value | humanizePercentage }} of the gateway's requests failed with a server error over the last 3d, and the share over the last 6h is above the alert's threshold too; at that pace they would spend the whole 14-day error budget before the window ends. The objective is the share answered without a server error, from the settings' [slo] table."
+          }
+        },
+        {
+          "alert": "GatewayLatencyBudgetBurningFast",
+          "expr": "gateway:slo_latency_errors:ratio_rate1h > (6.72 * (1 - gateway:slo_latency:objective)) and gateway:slo_latency_errors:ratio_rate5m > (6.72 * (1 - gateway:slo_latency:objective)) and sum(increase(agentgateway_request_duration_seconds_bucket{job=\"gateway\",method!=\"GET\",le=\"+Inf\"}[1h])) >= 10",
+          "for": "2m",
+          "labels": {
+            "severity": "critical"
+          },
+          "annotations": {
+            "summary": "The gateway's latency error budget is burning fast.",
+            "description": "{{ $value | humanizePercentage }} of the gateway's requests (other than GET streams) took longer than the latency threshold over the last 1h, and the share over the last 5m is above the alert's threshold too; at that pace they spend at least 2% of the 14-day error budget in an hour. The objective is the share answered within the latency threshold, from the settings' [slo] table."
+          }
+        },
+        {
+          "alert": "GatewayLatencyBudgetBurning",
+          "expr": "gateway:slo_latency_errors:ratio_rate6h > (2.8 * (1 - gateway:slo_latency:objective)) and gateway:slo_latency_errors:ratio_rate30m > (2.8 * (1 - gateway:slo_latency:objective)) and sum(increase(agentgateway_request_duration_seconds_bucket{job=\"gateway\",method!=\"GET\",le=\"+Inf\"}[6h])) >= 10",
+          "for": "15m",
+          "labels": {
+            "severity": "critical"
+          },
+          "annotations": {
+            "summary": "The gateway's latency error budget is burning.",
+            "description": "{{ $value | humanizePercentage }} of the gateway's requests (other than GET streams) took longer than the latency threshold over the last 6h, and the share over the last 30m is above the alert's threshold too; at that pace they spend at least 5% of the 14-day error budget in six hours. The objective is the share answered within the latency threshold, from the settings' [slo] table."
+          }
+        },
+        {
+          "alert": "GatewayLatencyBudgetAtRisk",
+          "expr": "gateway:slo_latency_errors:ratio_rate3d > (1 * (1 - gateway:slo_latency:objective)) and gateway:slo_latency_errors:ratio_rate6h > (1 * (1 - gateway:slo_latency:objective)) and sum(increase(agentgateway_request_duration_seconds_bucket{job=\"gateway\",method!=\"GET\",le=\"+Inf\"}[3d])) >= 10",
+          "for": "1h",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "The gateway's latency error budget will run out before the window ends.",
+            "description": "{{ $value | humanizePercentage }} of the gateway's requests (other than GET streams) took longer than the latency threshold over the last 3d, and the share over the last 6h is above the alert's threshold too; at that pace they would spend the whole 14-day error budget before the window ends. The objective is the share answered within the latency threshold, from the settings' [slo] table."
+          }
+        }
+      ]
+    },
+    {
+      "name": "gateway-slo-window",
+      "interval": "15m",
+      "rules": [
+        {
+          "record": "gateway:slo_availability_errors:ratio_rate14d",
+          "expr": "(sum(rate(agentgateway_requests_total{job=\"gateway\",status=~\"5..\"}[14d])) or vector(0)) / sum(rate(agentgateway_requests_total{job=\"gateway\"}[14d]))"
+        },
+        {
+          "record": "gateway:slo_latency_errors:ratio_rate14d",
+          "expr": "1 - sum(rate(agentgateway_request_duration_seconds_bucket{job=\"gateway\",method!=\"GET\",le=\"${PLATFORM_SLO_LATENCY_SECONDS}\"}[14d])) / sum(rate(agentgateway_request_duration_seconds_bucket{job=\"gateway\",method!=\"GET\",le=\"+Inf\"}[14d]))"
+        }
+      ]
+    },
+    {
       "name": "components",
       "rules": [
         {

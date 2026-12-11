@@ -11,11 +11,17 @@ DOMAIN = re.compile(r"(?=.{4,200}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](
 COMMIT = re.compile(r"[0-9a-f]{40}")
 # Names that mean a branch or a moving pointer, never a release.
 FLOATING = {"HEAD", "latest", "main", "master"}
+# The pinned gateway's request duration histogram bounds, in seconds: a latency objective's
+# threshold must be one, or no bucket counts the requests within it.
+GATEWAY_BOUNDS = (0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 80.0)
+# An objective's bounds: below 0.9 the fastest burn-rate alert could never fire (its error ratio
+# would pass 1); above 0.9999 the error budget is too small to measure in 14 days.
+OBJECTIVE = (0.9, 0.9999)
 
 
 def check(settings, modules_dir, where="settings"):
     """Raise Invalid unless the settings match the schema and name modules that can be enabled."""
-    exact_keys(settings, ("profile", "cluster", "source", "modules"), where)
+    exact_keys(settings, ("profile", "cluster", "source", "slo", "modules"), where)
     if settings["profile"] not in PROFILES:
         raise Invalid(f"{where}: profile must be one of {', '.join(PROFILES)}")
 
@@ -27,6 +33,7 @@ def check(settings, modules_dir, where="settings"):
         raise Invalid(f"{where}: cluster.domain must be a lowercase DNS name such as lab.example.invalid")
 
     check_source(settings["source"], where)
+    check_slo(settings["slo"], where)
 
     modules = settings["modules"]
     if not isinstance(modules, dict):
@@ -71,6 +78,23 @@ def check_source(source, where):
     if not good_tag(ref):
         raise Invalid(f"{where}: source.ref must be a tag name git accepts, in printable ASCII (such as v0.1.0), "
                       "or a full commit hash")
+
+
+def check_slo(slo, where):
+    """The gateway's service-level objectives: two shares of requests, and a latency threshold that
+    is one of the gateway's histogram bounds."""
+    if not isinstance(slo, dict):
+        raise Invalid(f"{where}: [slo] must be a table")
+    exact_keys(slo, ("availability", "latency_seconds", "latency"), f"{where} [slo]")
+    low, high = OBJECTIVE
+    for key in ("availability", "latency"):
+        value = slo[key]
+        if not isinstance(value, float) or not low <= value <= high:
+            raise Invalid(f"{where}: slo.{key} must be a share between {low} and {high}, such as 0.995")
+    seconds = slo["latency_seconds"]
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or float(seconds) not in GATEWAY_BOUNDS:
+        raise Invalid(f"{where}: slo.latency_seconds must be one of the gateway's histogram bounds: "
+                      + ", ".join(f"{b:g}" for b in GATEWAY_BOUNDS))
 
 
 def good_url(url):

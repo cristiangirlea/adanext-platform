@@ -1,6 +1,8 @@
 """The values modules read as ${PLATFORM_...} placeholders, and the ConfigMap Flux substitutes from."""
 import json
 
+from .common import Invalid
+
 CONFIGMAP_NAME = "platform-values"
 CONFIGMAP_NAMESPACE = "flux-system"
 
@@ -9,7 +11,41 @@ VALUES = {
     "PLATFORM_PROFILE": lambda s: s["profile"],
     "PLATFORM_DOMAIN": lambda s: s["cluster"]["domain"],
     "PLATFORM_MODULES": lambda s: ",".join(s["modules"]["enabled"]),
+    "PLATFORM_SLO_AVAILABILITY": lambda s: number(s["slo"]["availability"]),
+    "PLATFORM_SLO_LATENCY_SECONDS": lambda s: number(s["slo"]["latency_seconds"]),
+    "PLATFORM_SLO_LATENCY": lambda s: number(s["slo"]["latency"]),
 }
+
+
+def number(value):
+    """A number the way the metrics store writes a histogram bound in its `le` label (1, 2.5, 0.001),
+    so a rule can name that bucket, and PromQL reads it as the same number."""
+    return format(float(value), ".15g")
+
+
+def substitute(text, settings):
+    """`text` as Flux renders it from these settings: "$$" becomes one literal "$", and each
+    ${...} its platform value. Any other ${...}, or one never closed, is an error, as the lint
+    refuses it."""
+    out = []
+    i = 0
+    while i < len(text):
+        if text.startswith("$$", i):
+            out.append("$")
+            i += 2
+        elif text.startswith("${", i):
+            end = text.find("}", i + 2)
+            if end < 0:
+                raise Invalid("an unclosed ${")
+            name = text[i + 2:end]
+            if name not in VALUES:
+                raise Invalid(f"${{{name}}} is not a platform value")
+            out.append(VALUES[name](settings))
+            i = end + 1
+        else:
+            out.append(text[i])
+            i += 1
+    return "".join(out)
 
 
 def render(settings):

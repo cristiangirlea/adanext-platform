@@ -49,6 +49,9 @@ every value it lists. Each value comes from the configuration:
 | `PLATFORM_PROFILE` | `profile` |
 | `PLATFORM_DOMAIN` | `cluster.domain` |
 | `PLATFORM_MODULES` | `modules.enabled`, comma-separated |
+| `PLATFORM_SLO_AVAILABILITY` | `slo.availability`, such as `0.995` |
+| `PLATFORM_SLO_LATENCY_SECONDS` | `slo.latency_seconds`, written as the metrics store writes a histogram bound (`1`, `2.5`) |
+| `PLATFORM_SLO_LATENCY` | `slo.latency`, such as `0.95` |
 
 A module that needs a new setting adds it to the configuration schema, to
 `config/platform.example.toml` and to this table in the same change.
@@ -87,7 +90,7 @@ Gateway API resource definitions for `gateway-controller`.
    ```
 
    Both files are git-ignored, since they hold the user's settings. A settings file written before
-   `[source]` existed is refused until the table is added (copy it from the example). A module
+   `[source]` or `[slo]` existed is refused until the table is added (copy it from the example). A module
    removed from `modules.enabled` leaves its Kustomization behind on the cluster until the user
    deletes it (`kubectl -n flux-system delete kustomization platform-<module>`), which removes what
    it applied.

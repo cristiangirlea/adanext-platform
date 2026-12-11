@@ -16,12 +16,15 @@ FIXTURES = os.path.join(HERE, "fixtures", "modules")
 EXAMPLE = os.path.join(ROOT, "config", "platform.example.toml")
 
 
-SOURCE = '[source]\nurl = "https://git.example.invalid/platform.git"\nref = "v0.1.0"\n'
+# The [source] and [slo] tables every settings file needs.
+SOURCE = ('[source]\nurl = "https://git.example.invalid/platform.git"\nref = "v0.1.0"\n'
+          '[slo]\navailability = 0.995\nlatency_seconds = 2.5\nlatency = 0.95\n')
 
 
 def config(profile="local", domain="lab.example.invalid", enabled=None, ref="v0.1.0",
            url="https://git.example.invalid/platform.git"):
     return {"profile": profile, "cluster": {"domain": domain}, "source": {"url": url, "ref": ref},
+            "slo": {"availability": 0.995, "latency_seconds": 2.5, "latency": 0.95},
             "modules": {"enabled": enabled or []}}
 
 
@@ -148,7 +151,10 @@ class ValuesTest(unittest.TestCase):
             "data:\n"
             '  PLATFORM_PROFILE: "local"\n'
             '  PLATFORM_DOMAIN: "lab.example.invalid"\n'
-            '  PLATFORM_MODULES: "a,b"\n'))
+            '  PLATFORM_MODULES: "a,b"\n'
+            '  PLATFORM_SLO_AVAILABILITY: "0.995"\n'
+            '  PLATFORM_SLO_LATENCY_SECONDS: "2.5"\n'
+            '  PLATFORM_SLO_LATENCY: "0.95"\n'))
 
 
 class LintTest(Workspace):
@@ -258,6 +264,79 @@ class SourceTest(Workspace):
         cfg = config()
         cfg["source"] = "x"
         self.assertInvalid(cfg, "[source] must be a table")
+
+
+class SloTest(Workspace):
+    def assertInvalid(self, cfg, words):
+        with self.assertRaises(common.Invalid) as e:
+            settings.check(cfg, self.modules)
+        self.assertIn(words, str(e.exception))
+
+    def slo(self, **change):
+        cfg = config()
+        cfg["slo"].update(change)
+        return cfg
+
+    def test_objectives_within_their_bounds_and_a_gateway_bound_are_accepted(self):
+        for change in ({}, {"availability": 0.9, "latency": 0.9999}, {"latency_seconds": 1},
+                       {"latency_seconds": 0.001}, {"latency_seconds": 80.0}):
+            with self.subTest(change):
+                settings.check(self.slo(**change), self.modules)
+
+    def test_an_objective_outside_its_bounds_or_not_a_share_is_refused(self):
+        for key in ("availability", "latency"):
+            for bad in (0.89, 1.0, 0.99999, 1, "0.995", True, None):
+                with self.subTest(key=key, value=bad):
+                    self.assertInvalid(self.slo(**{key: bad}),
+                                       f"slo.{key} must be a share between 0.9 and 0.9999, such as 0.995")
+
+    def test_a_latency_threshold_that_is_not_a_gateway_bound_is_refused(self):
+        for bad in (2.0, 0, -1, 100, "2.5", True):
+            with self.subTest(value=bad):
+                self.assertInvalid(self.slo(latency_seconds=bad),
+                                   "slo.latency_seconds must be one of the gateway's histogram bounds: "
+                                   "0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 80")
+
+    def test_the_slo_table_is_exact(self):
+        cfg = config()
+        cfg["slo"] = 0.995
+        self.assertInvalid(cfg, "[slo] must be a table")
+        cfg = config()
+        del cfg["slo"]["latency"]
+        self.assertInvalid(cfg, "missing setting latency")
+        cfg = config()
+        cfg["slo"]["window"] = "14d"
+        self.assertInvalid(cfg, "unknown setting window")
+
+    def test_numbers_are_written_as_the_store_writes_a_bucket_bound(self):
+        for value, text in ((1.0, "1"), (1, "1"), (2.5, "2.5"), (80.0, "80"), (0.001, "0.001"),
+                            (0.025, "0.025"), (0.995, "0.995"), (0.9999, "0.9999")):
+            with self.subTest(value=value):
+                self.assertEqual(values.number(value), text)
+
+    def test_substitute_replaces_platform_values_and_refuses_unknown_ones(self):
+        cfg = config()
+        cfg["slo"]["latency_seconds"] = 1.0
+        self.assertEqual(values.substitute('le="${PLATFORM_SLO_LATENCY_SECONDS}" > ${PLATFORM_SLO_AVAILABILITY}', cfg),
+                         'le="1" > 0.995')
+        self.assertEqual(values.substitute("$labels {{ $value }} $x", cfg), "$labels {{ $value }} $x")
+        # "$$" is Flux's escape for one literal "$", even before a platform value's name.
+        self.assertEqual(values.substitute("$${PLATFORM_SLO_LATENCY} $${PLATFORM_NOPE} a$$b", cfg),
+                         "${PLATFORM_SLO_LATENCY} ${PLATFORM_NOPE} a$b")
+        # And scanning goes on after it, as in Flux: the inner value is still substituted.
+        self.assertEqual(values.substitute("$${a-${PLATFORM_SLO_LATENCY}}", cfg), "${a-0.95}")
+        for text, words in (("${PLATFORM_NOPE}", "${PLATFORM_NOPE} is not a platform value"),
+                            ("${other}", "${other} is not a platform value"),
+                            ("x ${PLATFORM_SLO_LATENCY", "an unclosed ${")):
+            with self.subTest(text=text):
+                with self.assertRaises(common.Invalid) as e:
+                    values.substitute(text, cfg)
+                self.assertEqual(str(e.exception), words)
+
+    def test_a_settings_file_without_the_slo_table_is_refused(self):
+        cfg = config()
+        del cfg["slo"]
+        self.assertInvalid(cfg, "missing setting slo")
 
 
 class InstallTest(Workspace):
@@ -401,6 +480,7 @@ class CliTest(CliWorkspace):
         self.assertIn("name: platform-sample\n", out)
         bad = self.cfg_file('profile = "local"\n[cluster]\ndomain = "lab.example.invalid"\n'
                             '[source]\nurl = "https://git.example.invalid/p.git"\nref = "refs/heads/main"\n'
+                            '[slo]\navailability = 0.995\nlatency_seconds = 2.5\nlatency = 0.95\n'
                             '[modules]\nenabled = ["sample"]\n')
         code, out, err = self.run_main("flux", "--settings", bad, "--modules", self.modules)
         self.assertEqual((code, out), (1, ""))
@@ -430,7 +510,7 @@ class CliTest(CliWorkspace):
         bad = self.cfg_file('profile = "local"\n[cluster]\ndomain = "lab.example.invalid"\n[modules]\nenabled = []\n')
         code, out, err = self.run_main("flux", "--settings", bad, "--modules", self.modules, "--out", target)
         self.assertEqual((code, out), (1, ""))
-        self.assertIn("missing setting source", err)
+        self.assertIn("missing setting slo, source", err)
         with open(target, encoding="utf-8") as f:
             self.assertEqual(f.read(), "earlier output\n")
 
