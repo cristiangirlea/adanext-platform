@@ -61,8 +61,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   metrics there). The gateway labels its request metrics with the caller's company; the collector
   drops every label, exemplar or attribute that could name a user, and
   `modules/telemetry/tests/acceptance.py` checks the result on a cluster.
+- Traces: the `traces` module (a Tempo store that takes traces over OTLP and keeps them for 72
+  hours) and a traces pipeline in the `telemetry` module. The gateway traces a tenth of new calls
+  (every call on the `local` profile) and every call its caller already traces, and each call's
+  span carries the caller's company. The collector removes query strings, credential-like
+  attributes and token-like values before anything is stored, and
+  `modules/telemetry/tests/traces_acceptance.py` checks the stored traces on a cluster.
 
 ### Changed
+
+- The `telemetry` module needs the `traces` module: settings that enable `telemetry` must enable
+  `traces` too. Its gateway policy `metrics-labels` is replaced by `telemetry`, which holds both
+  the metrics label and the tracing settings.
 
 - The `identity` module runs Keycloak in production mode: two replicas on a two-instance
   PostgreSQL database, with a disruption budget and network policies per workload. It now needs
