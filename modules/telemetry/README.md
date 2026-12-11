@@ -35,13 +35,18 @@ It needs the gateway and the three stores. Settings written before the log store
   - It receives the gateway's traces over OTLP/gRPC on port 4317, at most 4 MiB a message.
   - **The trace guard** (`transform/secrets`) removes what could hold a secret, whatever the
     gateway sends. Users may appear in traces (decision 0005); secrets may not:
-    - `url.query` is removed from spans and the resource, and the query string is cut from
-      `http.path`, `url.full`, `mcp.resource.uri` and the span's name. The gateway records the
-      query, and a client may put a token in it;
+    - nested maps and lists in span, event and resource attributes are first flattened into
+      dotted keys (`headers.authorization`, `token.0`), so the rules below reach every value;
+    - `url.query` is removed from spans and the resource with anything below it, and the query
+      string is cut from `url.path`, `http.path`, `url.full`, `mcp.resource.uri` and the span's
+      name. The gateway records the query, and a client may put a token in it;
+    - the error texts are removed from spans and the resource: `error` and `mcp.error.message`
+      with anything below them, except `error.type`, and the span's status message. The gateway writes the request's error there, and the error of a refused
+      call names the resource it asked for, query and all. The status code and `error.type` stay;
     - span, event and resource attributes whose key looks like a credential (authorization,
       cookie, password, secret, API key, credential, bearer, or a key ending in `token` in any
-      case, such as `accessToken`) are removed. The gateway's token counts
-      (`gen_ai.usage.*_tokens`) stay;
+      case, such as `accessToken`, also with what was flattened below it) are removed. The
+      gateway's token counts (`gen_ai.usage.*_tokens`) stay;
     - any span, event or resource value holding a token in the JWT form is replaced by
       `[redacted]`;
     - the instrumentation scope is replaced by a fixed one.
@@ -119,8 +124,9 @@ None.
   every user label, keeps only the target's resource attributes, and fails closed;
 - the scrape limits, no redirects, and the metric-name filter;
 - every traces pipeline runs the memory limiter, then the trace guard, then batching; the guard is
-  exactly its statements, removes every credential-like key in the test's list and keeps the
-  gateway's own keys, redacts token-like values and cuts query strings;
+  exactly its statements, reaches flattened keys, removes every credential-like key in the test's
+  list, the error texts and the status message, keeps the gateway's own keys and `error.type`,
+  redacts token-like values and cuts query strings;
 - traces come in only over OTLP/gRPC and go only to the trace store;
 - every logs pipeline runs the memory limiter, then the same guard's log statements, and its
   exporter batches by bytes in batches that fit the log store's `local` burst; logs come in only over OTLP/gRPC and go only to the log store;
@@ -182,10 +188,11 @@ python modules/telemetry/tests/traces_acceptance.py --tempo http://127.0.0.1:320
 ```
 
 It reads the newest 20 gateway traces and fails unless there is at least one, each call's span has
-`company`, no span keeps `url.query`, a query string in its name, `http.path`, `url.full` or
-`mcp.resource.uri`, a credential-like key or a token-like value, the resource has none of those
-either, and the scope is the guard's. It reads the guard's
-patterns from `collector.json`. `tests/telemetry_traces_acceptance_test.py` runs it against a fake
+`company`, no span keeps `url.query`, an error text or a status message, a query string in its
+name, `url.path`, `http.path`, `url.full` or `mcp.resource.uri`, a credential-like key or a
+token-like value, the resource has none of those either, and the scope is the guard's. It reads
+the guard's credential and token patterns from `collector.json`, and it names a span by its trace
+id and its place in the trace, never by its name, keys or values. `tests/telemetry_traces_acceptance_test.py` runs it against a fake
 store; against the pinned store it passed on guarded traces and failed on one sent around the
 guard.
 

@@ -100,8 +100,9 @@
         {
           "context": "resource",
           "statements": [
-            "delete_key(resource.attributes, \"url.query\")",
-            "delete_matching_keys(resource.attributes, \"(?i)(authorization|cookie|passw|secret|api[_.-]?key|credential|bearer|token$)\")",
+            "flatten(resource.attributes)",
+            "delete_matching_keys(resource.attributes, \"(?s)^((url[.]query|mcp[.]error[.]message)([.]|$)|error($|[.]($|[^t]|t($|[^y])|ty($|[^p])|typ($|[^e])|type.)))\")",
+            "delete_matching_keys(resource.attributes, \"(?i)(authorization|cookie|passw|secret|api[_.-]?key|credential|bearer|token([.]|$))\")",
             "replace_all_patterns(resource.attributes, \"value\", \"eyJ[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]*\", \"[redacted]\")"
           ]
         },
@@ -116,19 +117,23 @@
         {
           "context": "span",
           "statements": [
-            "delete_key(span.attributes, \"url.query\")",
-            "delete_matching_keys(span.attributes, \"(?i)(authorization|cookie|passw|secret|api[_.-]?key|credential|bearer|token$)\")",
+            "flatten(span.attributes)",
+            "delete_matching_keys(span.attributes, \"(?s)^((url[.]query|mcp[.]error[.]message)([.]|$)|error($|[.]($|[^t]|t($|[^y])|ty($|[^p])|typ($|[^e])|type.)))\")",
+            "delete_matching_keys(span.attributes, \"(?i)(authorization|cookie|passw|secret|api[_.-]?key|credential|bearer|token([.]|$))\")",
+            "replace_pattern(span.attributes[\"url.path\"], \"(?s)[?].*\", \"\")",
             "replace_pattern(span.attributes[\"http.path\"], \"(?s)[?].*\", \"\")",
             "replace_pattern(span.attributes[\"url.full\"], \"(?s)[?].*\", \"\")",
             "replace_pattern(span.attributes[\"mcp.resource.uri\"], \"(?s)[?].*\", \"\")",
             "replace_pattern(span.name, \"(?s)[?].*\", \"\")",
-            "replace_all_patterns(span.attributes, \"value\", \"eyJ[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]*\", \"[redacted]\")"
+            "replace_all_patterns(span.attributes, \"value\", \"eyJ[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]*\", \"[redacted]\")",
+            "set(span.status.message, \"\")"
           ]
         },
         {
           "context": "spanevent",
           "statements": [
-            "delete_matching_keys(spanevent.attributes, \"(?i)(authorization|cookie|passw|secret|api[_.-]?key|credential|bearer|token$)\")",
+            "flatten(spanevent.attributes)",
+            "delete_matching_keys(spanevent.attributes, \"(?i)(authorization|cookie|passw|secret|api[_.-]?key|credential|bearer|token([.]|$))\")",
             "replace_all_patterns(spanevent.attributes, \"value\", \"eyJ[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]*\", \"[redacted]\")"
           ]
         }

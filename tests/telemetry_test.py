@@ -16,14 +16,12 @@ TRACES = os.path.join(ROOT, "modules", "traces")
 LOGS = os.path.join(ROOT, "modules", "logs")
 GUARD = "transform/labels"
 SECRETS = "transform/secrets"
-# The trace guard's patterns, exactly as collector.json holds them (character classes, no escapes).
-CRED = "(?i)(authorization|cookie|passw|secret|api[_.-]?key|credential|bearer|token$)"
+# The guard's patterns, exactly as collector.json holds them (character classes, no escapes). A key
+# that ends in "token" also matches with what was flattened below it ("token.0", "token.value").
+CRED = "(?i)(authorization|cookie|passw|secret|api[_.-]?key|credential|bearer|token([.]|$))"
 JWT = "eyJ[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]*"
 # The log exporter batches by encoded bytes, within the log store's local burst.
 LOG_BATCH = {"batch": {"sizer": "bytes", "min_size": 262144, "max_size": 3145728, "flush_timeout": "5s"}}
-# The log guard's credential pattern: a key that ends in "token" also matches with what was flattened
-# below it ("token.0", "token.value").
-LOG_CRED = "(?i)(authorization|cookie|passw|secret|api[_.-]?key|credential|bearer|token([.]|$))"
 # Access log keys the gateway writes at the pinned version that must survive the log guard: all of
 # them but the query, the resource URI and the error texts, which the policy removes, and the two
 # model timing fields whose names end in "token" (agw.ai.time_per_output_token,
@@ -55,11 +53,15 @@ SECRET_KEYS = ["authorization", "http.request.header.authorization", "http.reque
                "client_secret", "password", "db.password", "passwd", "access_token", "refresh_token",
                "token", "auth.token", "x-auth-token", "credentials", "proxy-authorization", "bearer",
                "accessToken", "refreshToken", "idToken", "jwt.rawToken", "sessionToken"]
-# Span attribute keys the gateway sets at the pinned version that must survive the guard.
+# Span and resource keys removed by name: the query and the error texts, with what is flattened below
+# them; only error.type stays (RE2 has no lookahead, so "below error but type" is spelled out).
+SPAN_NAMED = "(?s)^((url[.]query|mcp[.]error[.]message)([.]|$)|error($|[.]($|[^t]|t($|[^y])|ty($|[^p])|typ($|[^e])|type.)))"
+# Span attribute keys the gateway sets at the pinned version that must survive the guard (the token
+# type is a metric label only, which this pattern never sees).
 SPAN_KEYS = ["company", "jwt.sub", "agentgateway.user", "mcp.session.id", "mcp.method.name",
              "gen_ai.tool.name", "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens",
              "gen_ai.usage.cache_read.input_tokens", "gen_ai.usage.reasoning_tokens",
-             "gen_ai.token.type", "http.path", "url.path", "http.response.status_code",
+             "http.path", "url.path", "http.response.status_code",
              "client.address", "error.type", "route", "gateway"]
 # Every label the gateway's metrics carry at the pinned version (its label sets, and a live scrape).
 GATEWAY_LABELS = ["action", "ate_router_outcome", "ate_router_resume", "backend", "bind", "error_type",
@@ -199,23 +201,45 @@ class TraceGuardTest(unittest.TestCase):
         self.assertEqual({"error_mode": guard["error_mode"], "trace_statements": guard["trace_statements"]},
                          {"error_mode": "propagate", "trace_statements": [
             {"context": "resource", "statements": [
-                'delete_key(resource.attributes, "url.query")',
+                'flatten(resource.attributes)',
+                f'delete_matching_keys(resource.attributes, "{SPAN_NAMED}")',
                 f'delete_matching_keys(resource.attributes, "{CRED}")',
                 f'replace_all_patterns(resource.attributes, "value", "{JWT}", "[redacted]")']},
             {"context": "scope", "statements": [
                 'keep_matching_keys(scope.attributes, "^$")', 'set(scope.name, "gateway")',
                 'set(scope.version, "")']},
             {"context": "span", "statements": [
-                'delete_key(span.attributes, "url.query")',
+                # Nested maps and lists become top-level keys first, so the key and value rules reach them.
+                'flatten(span.attributes)',
+                # The query and the error texts with whatever is below them; error.type stays.
+                f'delete_matching_keys(span.attributes, "{SPAN_NAMED}")',
                 f'delete_matching_keys(span.attributes, "{CRED}")',
+                'replace_pattern(span.attributes["url.path"], "(?s)[?].*", "")',
                 'replace_pattern(span.attributes["http.path"], "(?s)[?].*", "")',
                 'replace_pattern(span.attributes["url.full"], "(?s)[?].*", "")',
                 'replace_pattern(span.attributes["mcp.resource.uri"], "(?s)[?].*", "")',
                 'replace_pattern(span.name, "(?s)[?].*", "")',
-                f'replace_all_patterns(span.attributes, "value", "{JWT}", "[redacted]")']},
+                f'replace_all_patterns(span.attributes, "value", "{JWT}", "[redacted]")',
+                # The status text is the request's error, which can quote a refused resource.
+                'set(span.status.message, "")']},
             {"context": "spanevent", "statements": [
+                'flatten(spanevent.attributes)',
                 f'delete_matching_keys(spanevent.attributes, "{CRED}")',
                 f'replace_all_patterns(spanevent.attributes, "value", "{JWT}", "[redacted]")']}]})
+
+    def test_the_span_key_rules_reach_flattened_keys_and_keep_the_gateways(self):
+        named, cred = re.compile(SPAN_NAMED), re.compile(CRED)
+        for key in ("url.query", "url.query.0", "error", "error.", "error.1", "error.message", "error.0.message",
+                    "error.t", "error.ty", "error.typ", "error.types", "error.type.0", "error.type.message", "error.type\nx",
+                    "mcp.error.message", "mcp.error.message.0"):
+            self.assertTrue(named.search(key), key)
+        for key in ("token.0", "x.session_token.1", "headers.authorization", "api_key.0"):
+            self.assertTrue(cred.search(key), key)
+        for key in ("errors", "error_type", "mcp.error.code"):
+            self.assertIsNone(named.search(key), key)
+        for key in SPAN_KEYS:
+            self.assertIsNone(named.search(key), key)
+            self.assertIsNone(cred.search(key), key)
 
 
 class LogGuardTest(unittest.TestCase):
@@ -234,7 +258,7 @@ class LogGuardTest(unittest.TestCase):
                 # Nested maps and lists become top-level keys first, so the key and value rules reach them.
                 'flatten(resource.attributes)',
                 'delete_matching_keys(resource.attributes, "^url[.]query([.]|$)")',
-                f'delete_matching_keys(resource.attributes, "{LOG_CRED}")',
+                f'delete_matching_keys(resource.attributes, "{CRED}")',
                 f'replace_all_patterns(resource.attributes, "value", "{JWT}", "[redacted]")']},
             {"context": "scope", "statements": [
                 'keep_matching_keys(scope.attributes, "^$")', 'set(scope.name, "gateway")',
@@ -243,7 +267,7 @@ class LogGuardTest(unittest.TestCase):
                 'flatten(log.attributes)',
                 # The query and the error texts, with whatever was flattened below them.
                 'delete_matching_keys(log.attributes, "^(url[.]query|mcp[.]error[.]message|error)([.]|$)")',
-                f'delete_matching_keys(log.attributes, "{LOG_CRED}")',
+                f'delete_matching_keys(log.attributes, "{CRED}")',
                 'replace_pattern(log.attributes["url.path"], "(?s)[?].*", "")',
                 'replace_pattern(log.attributes["http.path"], "(?s)[?].*", "")',
                 'replace_pattern(log.attributes["url.full"], "(?s)[?].*", "")',
@@ -256,7 +280,7 @@ class LogGuardTest(unittest.TestCase):
 
     def test_the_key_rules_reach_flattened_keys(self):
         groups = collector()["processors"][SECRETS]["log_statements"]
-        cred = re.compile(LOG_CRED)
+        cred = re.compile(CRED)
         named = re.compile(re.search(r'"(\^\(url.*?)"', groups[2]["statements"][1]).group(1))
         for key in ("token.0", "x.session_token.1", "headers.authorization", "refreshToken", "token",
                     "http.request.header.cookie.0", "api_key.0"):
