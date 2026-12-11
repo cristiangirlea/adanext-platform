@@ -156,6 +156,7 @@ It needs the gateway and the three stores. Settings written before the log store
   | `GatewayBackendDown` (critical) | every request to a backend failed over the last 5 minutes, at least 5 of them, for 5 minutes |
   | `GatewayBackendErrors` | more than 10% of a backend's requests failed over 30 minutes, at least 20 of them, for 15 minutes (not while `GatewayBackendDown` fires for it) |
   | `GatewayBackendSlow` | more than a quarter of a backend's requests, GET streams and a client's errors (4xx) aside, took longer than the settings' `latency_seconds` over 30 minutes, at least 20 of them, for 15 minutes |
+  | `GatewayCompanyLimited` | the gateway's rate limits refused more than 10% of a company's calls over 30 minutes (calls with a refused token aside), at least 20 refused calls, for 15 minutes (the recording rule `gateway:company_limited:ratio_rate30m`; a refused call has `reason="RateLimit"`, mostly with status 200 and 429 for a request without a JSON-RPC id, see the gateway module's README) |
   | `ComponentMissing`, `ComponentDown` (critical) | a health job has no series for 10 minutes; a component does not answer for 5 |
   | `CollectorRefusingData` | a receiver refuses data for 10 minutes (the memory limit) |
   | `CollectorDroppingData` (critical) | an exporter fails to send or queue data for 5 minutes |
@@ -196,7 +197,8 @@ It needs the gateway and the three stores. Settings written before the log store
   ([decision 0015](../../docs/decisions/0015-gateway-objectives-and-burn-rate-alerts.md)):
   **availability**, the share of requests not answered with a 5xx status, and **latency**, the
   share of requests other than GET (mostly event streams kept open) answered within
-  `latency_seconds`. Recording rules hold each objective's error ratio over 5 minutes, 30 minutes,
+  `latency_seconds`. Calls the gateway's rate limits refused (`reason="RateLimit"`) are left out of
+  both (decision 0016). Recording rules hold each objective's error ratio over 5 minutes, 30 minutes,
   1 hour, 6 hours, 3 days and 14 days (`gateway:slo_availability_errors:ratio_rate1h`,
   `gateway:slo_latency_errors:ratio_rate14d`, ...) and the targets
   (`gateway:slo_availability:objective`, `gateway:slo_latency:objective`); the burn-rate alerts

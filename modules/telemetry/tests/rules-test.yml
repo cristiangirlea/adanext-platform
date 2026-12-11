@@ -126,9 +126,50 @@ tests:
           - exp_labels: {severity: critical}
             exp_annotations:
               summary: "The gateway's availability error budget is burning fast."
-              description: "10% of the gateway's requests failed with a server error over the last 1h, and the share over the last 5m is above the alert's threshold too; at that pace they spend at least 2% of the 14-day error budget in an hour. The objective is the share answered without a server error, from the settings' [slo] table."
+              description: "10% of the gateway's requests (calls its rate limits refused aside) failed with a server error over the last 1h, and the share over the last 5m is above the alert's threshold too; at that pace they spend at least 2% of the 14-day error budget in an hour. The objective is the share answered without a server error, from the settings' [slo] table."
       - eval_time: 10m
         alertname: GatewayAvailabilityBudgetBurning
+        exp_alerts: []
+  # The same failures under a flood of calls the rate limits refused (answered 200, reason RateLimit):
+  # they are left out of both objectives, so they neither hide the failures nor, however slow,
+  # spend the latency budget.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", status="200"}'
+        values: '0+54x40'
+      - series: 'agentgateway_requests_total{job="gateway", status="500"}'
+        values: '0+6x40'
+      - series: 'agentgateway_requests_total{job="gateway", status="200", reason="RateLimit"}'
+        values: '0+6000x40'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="2.5"}'
+        values: '0+60x40'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="+Inf"}'
+        values: '0+60x40'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", reason="RateLimit", le="2.5"}'
+        values: '0x40'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", reason="RateLimit", le="+Inf"}'
+        values: '0+6000x40'
+    promql_expr_test:
+      - expr: gateway:slo_availability_errors:ratio_rate5m
+        eval_time: 10m
+        exp_samples:
+          - labels: 'gateway:slo_availability_errors:ratio_rate5m'
+            value: 0.1
+      - expr: gateway:slo_latency_errors:ratio_rate5m
+        eval_time: 10m
+        exp_samples:
+          - labels: 'gateway:slo_latency_errors:ratio_rate5m'
+            value: 0
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayAvailabilityBudgetBurningFast
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "The gateway's availability error budget is burning fast."
+              description: "10% of the gateway's requests (calls its rate limits refused aside) failed with a server error over the last 1h, and the share over the last 5m is above the alert's threshold too; at that pace they spend at least 2% of the 14-day error budget in an hour. The objective is the share answered without a server error, from the settings' [slo] table."
+      - eval_time: 10m
+        alertname: GatewayLatencyBudgetBurningFast
         exp_alerts: []
   # Two in a hundred fail: too slow for the fast burn, the six-hour burn after 15 minutes.
   - interval: 1m
@@ -144,7 +185,7 @@ tests:
           - exp_labels: {severity: critical}
             exp_annotations:
               summary: "The gateway's availability error budget is burning."
-              description: "2% of the gateway's requests failed with a server error over the last 6h, and the share over the last 30m is above the alert's threshold too; at that pace they spend at least 5% of the 14-day error budget in six hours. The objective is the share answered without a server error, from the settings' [slo] table."
+              description: "2% of the gateway's requests (calls its rate limits refused aside) failed with a server error over the last 6h, and the share over the last 30m is above the alert's threshold too; at that pace they spend at least 5% of the 14-day error budget in six hours. The objective is the share answered without a server error, from the settings' [slo] table."
       - eval_time: 20m
         alertname: GatewayAvailabilityBudgetBurningFast
         exp_alerts: []
@@ -162,7 +203,7 @@ tests:
           - exp_labels: {severity: warning}
             exp_annotations:
               summary: "The gateway's availability error budget will run out before the window ends."
-              description: "0.8% of the gateway's requests failed with a server error over the last 3d, and the share over the last 6h is above the alert's threshold too; at that pace they would spend the whole 14-day error budget before the window ends. The objective is the share answered without a server error, from the settings' [slo] table."
+              description: "0.8% of the gateway's requests (calls its rate limits refused aside) failed with a server error over the last 3d, and the share over the last 6h is above the alert's threshold too; at that pace they would spend the whole 14-day error budget before the window ends. The objective is the share answered without a server error, from the settings' [slo] table."
       - eval_time: 90m
         alertname: GatewayAvailabilityBudgetBurning
         exp_alerts: []
@@ -440,7 +481,7 @@ tests:
           - exp_labels: {severity: critical}
             exp_annotations:
               summary: "The gateway's latency error budget is burning fast."
-              description: "50% of the gateway's requests (other than GET streams) took longer than the latency threshold over the last 1h, and the share over the last 5m is above the alert's threshold too; at that pace they spend at least 2% of the 14-day error budget in an hour. The objective is the share answered within the latency threshold, from the settings' [slo] table."
+              description: "50% of the gateway's requests (other than GET streams and calls its rate limits refused) took longer than the latency threshold over the last 1h, and the share over the last 5m is above the alert's threshold too; at that pace they spend at least 2% of the 14-day error budget in an hour. The objective is the share answered within the latency threshold, from the settings' [slo] table."
   # One in five is slow: the six-hour burn, not the fast one.
   - interval: 1m
     input_series:
@@ -455,7 +496,7 @@ tests:
           - exp_labels: {severity: critical}
             exp_annotations:
               summary: "The gateway's latency error budget is burning."
-              description: "20% of the gateway's requests (other than GET streams) took longer than the latency threshold over the last 6h, and the share over the last 30m is above the alert's threshold too; at that pace they spend at least 5% of the 14-day error budget in six hours. The objective is the share answered within the latency threshold, from the settings' [slo] table."
+              description: "20% of the gateway's requests (other than GET streams and calls its rate limits refused) took longer than the latency threshold over the last 6h, and the share over the last 30m is above the alert's threshold too; at that pace they spend at least 5% of the 14-day error budget in six hours. The objective is the share answered within the latency threshold, from the settings' [slo] table."
       - eval_time: 20m
         alertname: GatewayLatencyBudgetBurningFast
         exp_alerts: []
@@ -473,7 +514,7 @@ tests:
           - exp_labels: {severity: warning}
             exp_annotations:
               summary: "The gateway's latency error budget will run out before the window ends."
-              description: "7% of the gateway's requests (other than GET streams) took longer than the latency threshold over the last 3d, and the share over the last 6h is above the alert's threshold too; at that pace they would spend the whole 14-day error budget before the window ends. The objective is the share answered within the latency threshold, from the settings' [slo] table."
+              description: "7% of the gateway's requests (other than GET streams and calls its rate limits refused) took longer than the latency threshold over the last 3d, and the share over the last 6h is above the alert's threshold too; at that pace they would spend the whole 14-day error budget before the window ends. The objective is the share answered within the latency threshold, from the settings' [slo] table."
       - eval_time: 90m
         alertname: GatewayLatencyBudgetBurning
         exp_alerts: []
@@ -702,6 +743,56 @@ tests:
         exp_alerts: []
       - eval_time: 50m
         alertname: GatewayBackendSlow
+        exp_alerts: []
+
+  # The gateway's limits. A quarter of alpha's calls are refused (answered 200 with reason RateLimit):
+  # the warning names alpha, and refused tokens (401) do not dilute its share. Beta's few refusals are
+  # not enough, and gamma, never refused, has a share of 0.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", company="alpha", backend="tools/search", method="POST", status="200", reason="Upstream"}'
+        values: '0+30x60'
+      - series: 'agentgateway_requests_total{job="gateway", company="alpha", backend="unknown", method="POST", status="200", reason="RateLimit"}'
+        values: '0+10x60'
+      - series: 'agentgateway_requests_total{job="gateway", company="beta", backend="tools/search", method="POST", status="200", reason="Upstream"}'
+        values: '0+30x60'
+      - series: 'agentgateway_requests_total{job="gateway", company="beta", backend="unknown", method="POST", status="200", reason="RateLimit"}'
+        values: '0+0.5x60'
+      - series: 'agentgateway_requests_total{job="gateway", company="alpha", backend="unknown", method="POST", status="401", reason="JwtAuth"}'
+        values: '0+600x60'
+      - series: 'agentgateway_requests_total{job="gateway", company="gamma", backend="tools/search", method="POST", status="200", reason="Upstream"}'
+        values: '0+30x60'
+    promql_expr_test:
+      - expr: gateway:company_limited:ratio_rate30m
+        eval_time: 50m
+        exp_samples:
+          - labels: 'gateway:company_limited:ratio_rate30m{company="alpha"}'
+            value: 0.25
+          - labels: 'gateway:company_limited:ratio_rate30m{company="beta"}'
+            value: 0.016393442622950821
+          - labels: 'gateway:company_limited:ratio_rate30m{company="gamma"}'
+            value: 0
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: GatewayCompanyLimited
+        exp_alerts:
+          - exp_labels: {severity: warning, company: alpha}
+            exp_annotations:
+              summary: "The gateway's limits refuse many of a company's calls."
+              description: "25% of the calls from company alpha (calls with a refused token aside) over the last 30 minutes were refused by the gateway's rate limits, the company's or one of its users'. If that traffic is expected, raise the settings' [limits]; otherwise look for a client that retries too fast."
+  # A burst of refusals that ended, and a company with few calls: too few to warn about.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", company="alpha", backend="tools/search", method="POST", status="200", reason="Upstream"}'
+        values: '0+1x60'
+      - series: 'agentgateway_requests_total{job="gateway", company="alpha", backend="unknown", method="POST", status="200", reason="RateLimit"}'
+        values: '0+1x15 15x45'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: GatewayCompanyLimited
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: GatewayCompanyLimited
         exp_alerts: []
 
   # The components' health jobs.

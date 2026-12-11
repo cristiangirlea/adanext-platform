@@ -14,6 +14,11 @@ VALUES = {
     "PLATFORM_SLO_AVAILABILITY": lambda s: number(s["slo"]["availability"]),
     "PLATFORM_SLO_LATENCY_SECONDS": lambda s: number(s["slo"]["latency_seconds"]),
     "PLATFORM_SLO_LATENCY": lambda s: number(s["slo"]["latency"]),
+    "PLATFORM_LIMITS_USER_REQUESTS": lambda s: str(s["limits"]["user_requests_per_second"]),
+    "PLATFORM_LIMITS_USER_BURST": lambda s: str(s["limits"]["user_burst"]),
+    "PLATFORM_LIMITS_COMPANY_REQUESTS": lambda s: str(s["limits"]["company_requests_per_second"]),
+    "PLATFORM_LIMITS_COMPANY_BURST": lambda s: str(s["limits"]["company_burst"]),
+    "PLATFORM_LIMITS_MESSAGE_BYTES": lambda s: str(s["limits"]["message_bytes"]),
 }
 
 

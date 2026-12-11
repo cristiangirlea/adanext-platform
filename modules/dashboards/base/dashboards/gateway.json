@@ -153,7 +153,7 @@
       "id": 4,
       "type": "stat",
       "title": "Refused calls per second",
-      "description": "",
+      "description": "Calls answered with a client error (4xx), such as a call without a valid token. Most calls refused by the limits are answered 200 on an MCP route: \"Calls refused by rate limits, by company\" shows them all.",
       "datasource": {
         "type": "prometheus",
         "uid": "metrics"
@@ -470,6 +470,40 @@
           },
           "expr": "histogram_quantile(0.95, sum by (backend, le) (rate(agentgateway_request_duration_seconds_bucket{company=~\"$company\", backend!=\"unknown\", method!=\"GET\", status!~\"4..\"}[$__rate_interval])))",
           "legendFormat": "{{backend}}"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Calls refused by rate limits, by company",
+      "description": "Calls the gateway refused because a user, or their company, sent more than the settings' [limits] allow. On an MCP route most are answered 200 with a JSON-RPC or tool error, so the panels by status miss them. Each gateway replica counts on its own.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "metrics"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 36,
+        "w": 24,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "metrics"
+          },
+          "expr": "sum by (company) (rate(agentgateway_requests_total{company=~\"$company\", reason=\"RateLimit\"}[$__rate_interval]))",
+          "legendFormat": "{{company}}"
         }
       ]
     }
