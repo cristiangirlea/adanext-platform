@@ -1,9 +1,11 @@
 """What the platform's internal services may reach: each workload's egress policy as rendered, the
 destinations it names, the destinations' own ingress policies, which must admit the caller, and the
 addresses the workloads' configurations use, which must lead to an allowed port."""
+import json
 import os
 import sys
 import unittest
+from urllib.parse import urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rendered  # noqa: E402
@@ -11,7 +13,7 @@ import rendered  # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODULES = os.path.join(ROOT, "modules")
 # The modules whose workloads have an egress policy.
-LIMITED = ["metrics", "logs", "traces", "dashboards", "ratelimit"]
+LIMITED = ["metrics", "logs", "traces", "dashboards", "ratelimit", "telemetry"]
 DNS = ("kube-system", "DNS", "kube-dns")
 DNS_PEER = {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}},
             "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}}}
@@ -23,6 +25,23 @@ TEMPO = ("traces", "StatefulSet", "tempo")
 GRAFANA = ("dashboards", "StatefulSet", "grafana")
 RATELIMIT = ("ratelimit", "Deployment", "ratelimit")
 STORE = ("ratelimit", "Deployment", "ratelimit-store")
+COLLECTOR = ("telemetry", "Deployment", "otel-collector")
+PROXY = ("agentgateway-system", "Gateway", "agentgateway-proxy")
+DATABASE = ("keycloak", "Cluster", "keycloak-db")
+DATABASE_JOBS = ("keycloak", "Cluster jobs", "keycloak-db")
+
+# Pods an operator makes from a rendered object: their labels and declared ports as the pinned
+# operators write them (the gateway's controller for a Gateway, the PostgreSQL operator for a Cluster).
+MADE = {
+    PROXY: ({"app.kubernetes.io/instance": "agentgateway-proxy", "app.kubernetes.io/name": "agentgateway-proxy",
+             "gateway.networking.k8s.io/gateway-name": "agentgateway-proxy"},
+            {"metrics": ("TCP", 15020), 15020: ("TCP", 15020)}),
+    DATABASE: ({"cnpg.io/cluster": "keycloak-db", "cnpg.io/podRole": "instance"},
+               {"postgresql": ("TCP", 5432), 5432: ("TCP", 5432), "metrics": ("TCP", 9187), 9187: ("TCP", 9187),
+                "status": ("TCP", 8000), 8000: ("TCP", 8000)}),
+    # Its jobs (initialising, joining a replica) carry the cluster's label but serve nothing.
+    DATABASE_JOBS: ({"cnpg.io/cluster": "keycloak-db", "cnpg.io/jobRole": "join"}, {}),
+}
 
 # What each workload reaches: (namespace, kind, name) -> {(namespace, kind, name, protocol, port)}.
 EXPECTED = {
@@ -33,6 +52,10 @@ EXPECTED = {
               PROMETHEUS + ("TCP", 9090), LOKI + ("TCP", 3102), TEMPO + ("TCP", 3200)},
     RATELIMIT: {DNS + ("UDP", 53), DNS + ("TCP", 53), STORE + ("TCP", 6379)},
     STORE: set(),
+    COLLECTOR: {DNS + ("UDP", 53), DNS + ("TCP", 53), PROXY + ("TCP", 15020), PROMETHEUS + ("TCP", 9090),
+                LOKI + ("TCP", 3100), TEMPO + ("TCP", 4317), TEMPO + ("TCP", 3101), TEMPO + ("TCP", 9100),
+                ("keycloak", "Deployment", "keycloak", "TCP", 9000), DATABASE + ("TCP", 9187),
+                RATELIMIT + ("TCP", 9090)},
 }
 
 # The addresses each workload's configuration uses: (file, text it holds, Service namespace, name, port).
@@ -132,6 +155,12 @@ class EgressTest(unittest.TestCase):
             found = workloads(cls.docs[m])
             assert not set(found) & set(cls.workloads), set(found) & set(cls.workloads)
             cls.workloads.update(found)
+        for key, made in MADE.items():
+            namespace, kind, name = key
+            kind = kind.split()[0]
+            assert [d for m in modules for d in cls.docs[m] if d.get("kind") == kind and d["metadata"]["name"] == name
+                    and d["metadata"].get("namespace") == namespace], key
+            cls.workloads[key] = made
         cls.services = {(d["metadata"]["namespace"], d["metadata"]["name"]): d["spec"]
                         for m in modules for d in cls.docs[m] if d.get("kind") == "Service"}
         cls.policies = [d for m in modules for d in cls.docs[m] if d.get("kind") == "NetworkPolicy"]
@@ -199,14 +228,43 @@ class EgressTest(unittest.TestCase):
                 with self.subTest(workload=key, address=text):
                     with open(os.path.join(MODULES, path), encoding="utf-8") as f:
                         self.assertIn(text, f.read())
-                    spec = self.services[(namespace, service)]
-                    (entry,) = [p for p in spec["ports"] if p["port"] == port]
-                    target = entry.get("targetPort", port)
-                    (pod,) = [w for w, (labels, _) in self.workloads.items()
-                              if w[0] == namespace and selects({"matchLabels": spec["selector"]}, labels)]
-                    protocol, pod_port = self.workloads[pod][1][target]
-                    self.assertEqual(entry.get("protocol", "TCP"), protocol)
-                    self.assertIn(pod + (protocol, pod_port), EXPECTED[key])
+                    self.assertIn(self.lead(namespace, service, port), EXPECTED[key])
+
+    def lead(self, namespace, service, port):
+        """The pod and port a Service's port leads to: (namespace, kind, name, protocol, pod port)."""
+        spec = self.services[(namespace, service)]
+        (entry,) = [p for p in spec["ports"] if p["port"] == port]
+        target = entry.get("targetPort", port)
+        (pod,) = [w for w, (labels, _) in self.workloads.items()
+                  if w[0] == namespace and selects({"matchLabels": spec["selector"]}, labels)]
+        protocol, pod_port = self.workloads[pod][1][target]
+        self.assertEqual(entry.get("protocol", "TCP"), protocol)
+        return pod + (protocol, pod_port)
+
+    def test_each_address_the_collector_uses_leads_to_a_port_it_may_reach(self):
+        with open(os.path.join(MODULES, "telemetry", "base", "collector.json"), encoding="utf-8") as f:
+            config = json.load(f)
+        addresses = []
+        for receiver in config["receivers"].values():
+            for job in receiver.get("config", {}).get("scrape_configs", []):
+                # Found by name, or its own metrics on loopback: no other way of finding targets.
+                self.assertLessEqual({k for k in job if k.endswith("_sd_configs") or k == "static_configs"},
+                                     {"dns_sd_configs", "static_configs"}, job["job_name"])
+                for sd in job.get("dns_sd_configs", []):
+                    addresses += [(name, sd["port"]) for name in sd["names"]]
+                for static in job.get("static_configs", []):
+                    self.assertEqual(static["targets"], ["127.0.0.1:8888"], job["job_name"])
+        for exporter in config["exporters"].values():
+            (url,) = [v for k, v in exporter.items() if k == "endpoint" or k.endswith("_endpoint")]
+            parts = urlsplit(url if "://" in url else "grpc://" + url)
+            addresses.append((parts.hostname, parts.port))
+        # Eight jobs found by name and three exporters.
+        self.assertEqual(len(addresses), 11)
+        for host, port in addresses:
+            with self.subTest(address=f"{host}:{port}"):
+                service, namespace, suffix = host.split(".")
+                self.assertEqual(suffix, "svc")
+                self.assertIn(self.lead(namespace, service, port), EXPECTED[COLLECTOR])
 
 
 class HelpersTest(unittest.TestCase):

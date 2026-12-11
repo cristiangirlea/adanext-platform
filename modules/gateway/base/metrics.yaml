@@ -1,0 +1,17 @@
+# The proxy's pods by name, for the telemetry collector: a headless Service whose DNS name answers
+# with each proxy pod's address, so the collector finds every replica without reading the
+# Kubernetes API. Only the gateway's proxy pods carry this label; the controller's do not.
+apiVersion: v1
+kind: Service
+metadata:
+  name: agentgateway-proxy-metrics
+  namespace: agentgateway-system
+spec:
+  clusterIP: None
+  # Ready or not: a replica that stops answering stays a target, so its `up` falls to 0 and
+  # GatewayDown can fire, instead of the target quietly leaving the list.
+  publishNotReadyAddresses: true
+  selector:
+    gateway.networking.k8s.io/gateway-name: agentgateway-proxy
+  ports:
+    - {name: metrics, port: 15020, targetPort: 15020}

@@ -117,11 +117,16 @@ It needs the gateway and the three stores. Settings written before the log store
     text body loses any query string and token-like value. If the guard fails, the lines are
     dropped. It sends them over OTLP/HTTP to `loki.logs.svc:3100`.
   - It runs as a non-root user with a read-only root filesystem and no capabilities.
-- ServiceAccount `otel-collector`, with a Role in `agentgateway-system` to get, list and watch pods
-  there. It has no cluster-wide role.
+- ServiceAccount `otel-collector`, with no role and no token mounted: the collector finds every
+  target by a Service's DNS name, the gateway's pods through the gateway module's headless Service
+  `agentgateway-proxy-metrics`, so it never reads the Kubernetes API.
 - Service `otel-collector` (4317), inside the cluster only.
 - NetworkPolicy `otel-collector`: only the gateway's pods reach the collector, and only on 4317.
-  The gateway module's NetworkPolicy lets only the collector read the gateway's metrics port.
+  The gateway module's NetworkPolicy lets only the collector read the gateway's metrics port. The
+  collector reaches only the cluster's DNS, the gateway's pods on 15020, each store on its intake
+  and metrics ports (Prometheus 9090, Loki 3100, Tempo 4317, 3101 and 9100), Keycloak on 9000, its
+  database instances (not the operator's job pods) on 9187 and the rate-limit service on 9090; any
+  other connection it opens is refused (decision 0018).
 - AgentgatewayPolicy `telemetry` on the gateway:
   - metrics: the gateway's request metrics get the label `company`, from the token's `company`
     claim. A call without a valid token, or with no `company` claim, is labelled `unknown`. Metrics
@@ -282,7 +287,8 @@ None.
   the families the acceptance check lists, and its guard the label keys it lists; each store's job finds the
   rendered Service of that module by name and port, and the module's network policy lets the
   collector reach that port; the collector serves its own metrics on loopback only;
-- the collector's role covers only reading pods in the gateway's namespace;
+- the collector has no role and mounts no token; the gateway's job finds the proxy pods through
+  the gateway module's headless Service, which the gateway's policy admits the collector to;
 - the network policies of the collector, the gateway and the three stores, and the reference grant;
 - the rendered ConfigMap is the file the tests read.
 

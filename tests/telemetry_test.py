@@ -178,11 +178,12 @@ class CollectorTest(unittest.TestCase):
     def test_it_scrapes_only_the_gateways_metrics_port(self):
         jobs = collector()["receivers"]["prometheus"]["config"]["scrape_configs"]
         self.assertEqual([j["job_name"] for j in jobs], ["gateway"])
-        sd = jobs[0]["kubernetes_sd_configs"]
-        self.assertEqual([s["namespaces"]["names"] for s in sd], [["agentgateway-system"]])
-        self.assertEqual(jobs[0]["relabel_configs"],
-                         [{"source_labels": ["__meta_kubernetes_pod_container_port_name"],
-                           "regex": "metrics", "action": "keep"}])
+        # By the gateway module's headless Service: each proxy pod's address, no API access.
+        self.assertEqual(jobs[0]["dns_sd_configs"],
+                         [{"names": ["agentgateway-proxy-metrics.agentgateway-system.svc"], "type": "A",
+                           "port": 15020, "refresh_interval": "30s"}])
+        self.assertNotIn("kubernetes_sd_configs", jobs[0])
+        self.assertNotIn("relabel_configs", jobs[0])
 
     def test_one_scrape_is_bounded_and_never_redirected(self):
         job = collector()["receivers"]["prometheus"]["config"]["scrape_configs"][0]
@@ -539,20 +540,32 @@ class RenderTest(unittest.TestCase):
         hashed = re.search(r"^  name: (otel-collector-config-[a-z0-9]{10})$", doc, re.M).group(1)
         self.assertIn(f"name: {hashed}", self.one("telemetry", "Deployment", "otel-collector"))
 
-    def test_the_collector_may_only_read_pods_in_the_gateways_namespace(self):
+    def test_the_collector_has_no_access_to_the_kubernetes_api(self):
         roles = [d for d in self.docs["telemetry"] if re.search(r"^kind: (Cluster)?Role(Binding)?$", d, re.M)]
-        self.assertFalse([d for d in roles if "kind: Cluster" in d])
-        role = self.one("telemetry", "Role", "telemetry-read-pods")
-        self.assertIn("namespace: agentgateway-system", role)
-        self.assertEqual(re.findall(r"resources:\n\s+- (\S+)", role), ["pods"])
-        self.assertEqual(re.findall(r"- (get|list|watch|create|update|patch|delete)\b", role), ["get", "list", "watch"])
+        self.assertEqual(roles, [])
+        self.assertIn("\n      automountServiceAccountToken: false\n", self.one("telemetry", "Deployment", "otel-collector"))
+
+    def test_the_gateway_names_its_proxy_pods_for_the_collector(self):
+        svc = self.one("gateway", "Service", "agentgateway-proxy-metrics")
+        self.assertIn("\n  namespace: agentgateway-system\n", svc)
+        self.assertIn("\n  clusterIP: None\n", svc)
+        # A replica that is not ready stays a target, so GatewayDown sees its up fall to 0.
+        self.assertIn("\n  publishNotReadyAddresses: true\n", svc)
+        self.assertRegex(svc, r"\n  selector:\n    gateway.networking.k8s.io/gateway-name: agentgateway-proxy(\n|$)")
+        self.assertEqual(svc.count("\n    gateway.networking.k8s.io/gateway-name:"), 1)
+        self.assertIn("\n  ports:\n  - name: metrics\n    port: 15020\n    targetPort: 15020\n", svc)
+        self.assertEqual(re.findall(r"\n    port: (\d+)", svc), ["15020"])
+        # The gateway's own policy admits the collector on that port.
+        policy = self.one("gateway", "NetworkPolicy", "agentgateway-proxy")
+        self.assertRegex(policy, r"app: otel-collector\n    ports:\n    - port: 15020\n")
 
     def test_only_the_gateways_pods_reach_the_collector_and_only_to_send_traces(self):
         doc = self.one("telemetry", "NetworkPolicy", "otel-collector")
         self.assertEqual(doc.count("- from:"), 1)
-        self.assertRegex(doc, r"kubernetes.io/metadata.name: agentgateway-system\n\s+podSelector:\n\s+matchLabels:\n"
-                              r"\s+gateway.networking.k8s.io/gateway-name: agentgateway-proxy")
-        self.assertEqual(re.findall(r"port: (\d+)", doc), ["4317"])
+        ingress = doc[doc.index("\n  ingress:\n"):doc.index("\n  podSelector:\n")]
+        self.assertRegex(ingress, r"kubernetes.io/metadata.name: agentgateway-system\n\s+podSelector:\n\s+matchLabels:\n"
+                                  r"\s+gateway.networking.k8s.io/gateway-name: agentgateway-proxy")
+        self.assertEqual(re.findall(r"port: (\d+)", ingress), ["4317"])
         self.assertNotIn("ipBlock", doc)
 
     def test_the_collectors_service_offers_only_otlp(self):

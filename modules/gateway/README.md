@@ -26,6 +26,11 @@ in (RFC 9728 protected resource metadata).
 - NetworkPolicy `agentgateway-proxy`: any pod may reach the listener (port 80) and the readiness
   port; only the telemetry module's collector may read the metrics port, since its metrics are
   labelled by company. A new listener's port must be added there.
+- Service `agentgateway-proxy-metrics`: headless, it answers with each proxy pod's address on the
+  metrics port (15020), so the telemetry collector finds every replica by name without reading the
+  Kubernetes API. It lists pods that are not ready too, so a replica that stops answering is still
+  scraped and `GatewayDown` fires for it. Only the proxy's pods carry its selector's label; the
+  controller's do not.
 - AgentgatewayPolicy `access-log` on the whole Gateway: one console line per request in the OTel
   field set, each with the caller's `company` (`unknown` without a valid token). It removes the
   query string (`url.query`; a client may put a token or key there), the MCP resource URI (it may
