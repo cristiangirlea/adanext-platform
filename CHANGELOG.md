@@ -84,9 +84,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   about requests. The trace store serves its metrics on an internal listener (3101) without its
   query API, and only the collector may reach it. `modules/telemetry/tests/health_acceptance.py`
   checks on a cluster that every component is up and sending its health.
+- Alerting: modules ship alerting rules as a ConfigMap `rules-<module>` that the metrics store
+  loads (decision 0013). An `alerts` module runs Alertmanager, which sends alerts to the webhook
+  address in the Secret `alertmanager-receiver` that you create, and an always-firing Watchdog to a
+  second address in it that a service outside the platform watches, so a stopped metrics store or
+  Alertmanager is noticed too. `modules/alerts/tests/acceptance.py` checks on a cluster that a test
+  alert reaches your receiver.
+- The `telemetry` module's alerting rules watch the gateway (missing, down, answering without
+  metrics, server errors), the collector (refused or dropped data, full queues), and the metrics,
+  log and trace stores (down, disk or volume nearly full, failing writes or flushes, refused data,
+  blocks not completed or cleared, retention stalled). Its README lists each alert.
+- The trace store's pod reports the free space of its volume, which the store itself does not:
+  a read-only sidecar on port 9100, read by the collector as the health job `trace-store-volume`.
+- `make rules`, part of `make check`, runs every module's rule tests with the metrics store's pinned
+  promtool. `make check` now needs Docker.
 
 ### Changed
 
+- The metrics store evaluates the modules' alerting rules, sends alerts to the `alerts` module's
+  Alertmanager when it is installed, and reloads its configuration and rules when they change.
 - The `telemetry` module needs the `traces` module: settings that enable `telemetry` must enable
   `traces` too. Its gateway policy `metrics-labels` is replaced by `telemetry`, which holds both
   the metrics label and the tracing settings.
