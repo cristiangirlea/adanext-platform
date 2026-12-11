@@ -38,7 +38,8 @@ per company wait for isolation per company in the stores.
   The files are the only source: a change made in the browser is not saved, and a dashboard whose
   file is removed is removed. A dashboard changes through a commit.
   - **Gateway:** calls per second, server errors and refused calls, and call duration, per company
-    and in total.
+    and in total; and per backend, for the chosen companies: calls per second, the share that
+    failed (as the backend alerts count it), and the 95th-percentile duration, GET streams aside.
   - **Platform health:** each component's health job; the collector's refused and failed data and
     its queues; the metrics store's size and failures; the log store's intake, discards, disk and
     retention; the trace store's intake, discards, volume, blocks, flushes and retention; Keycloak's

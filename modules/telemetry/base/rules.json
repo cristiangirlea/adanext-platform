@@ -193,6 +193,67 @@
       ]
     },
     {
+      "name": "gateway-backends",
+      "rules": [
+        {
+          "record": "gateway:backend_requests:rate5m",
+          "expr": "sum by (backend) (rate(agentgateway_requests_total{job=\"gateway\",backend!=\"unknown\"}[5m]))"
+        },
+        {
+          "record": "gateway:backend_errors:ratio_rate5m",
+          "expr": "(sum by (backend) (rate(agentgateway_requests_total{job=\"gateway\",backend!=\"unknown\",status=~\"5..\",reason=~\"Upstream|UpstreamFailure|Timeout|NoHealthyBackend|MCP\"}[5m])) or gateway:backend_requests:rate5m * 0) / gateway:backend_requests:rate5m"
+        },
+        {
+          "record": "gateway:backend_requests:rate30m",
+          "expr": "sum by (backend) (rate(agentgateway_requests_total{job=\"gateway\",backend!=\"unknown\"}[30m]))"
+        },
+        {
+          "record": "gateway:backend_errors:ratio_rate30m",
+          "expr": "(sum by (backend) (rate(agentgateway_requests_total{job=\"gateway\",backend!=\"unknown\",status=~\"5..\",reason=~\"Upstream|UpstreamFailure|Timeout|NoHealthyBackend|MCP\"}[30m])) or gateway:backend_requests:rate30m * 0) / gateway:backend_requests:rate30m"
+        },
+        {
+          "record": "gateway:backend_slow:ratio_rate30m",
+          "expr": "1 - sum by (backend) (rate(agentgateway_request_duration_seconds_bucket{job=\"gateway\",backend!=\"unknown\",method!=\"GET\",status!~\"4..\",le=\"${PLATFORM_SLO_LATENCY_SECONDS}\"}[30m])) / sum by (backend) (rate(agentgateway_request_duration_seconds_bucket{job=\"gateway\",backend!=\"unknown\",method!=\"GET\",status!~\"4..\",le=\"+Inf\"}[30m]))"
+        },
+        {
+          "alert": "GatewayBackendDown",
+          "expr": "gateway:backend_errors:ratio_rate5m == 1 and gateway:backend_requests:rate5m * 300 >= 5",
+          "for": "5m",
+          "labels": {
+            "severity": "critical"
+          },
+          "annotations": {
+            "summary": "A backend of the gateway fails every request.",
+            "description": "Every request the gateway sent to {{ $labels.backend }} over the last 5 minutes failed: the backend answered with a server error, refused the connection or timed out. Its MCP server, or the service behind it, may be down."
+          }
+        },
+        {
+          "alert": "GatewayBackendErrors",
+          "expr": "gateway:backend_errors:ratio_rate30m > 0.1 and gateway:backend_requests:rate30m * 1800 >= 20 unless on (backend) ALERTS{alertname=\"GatewayBackendDown\",alertstate=\"firing\"}",
+          "for": "15m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "A backend of the gateway fails more than 10% of its requests.",
+            "description": "{{ $value | humanizePercentage }} of the requests the gateway sent to {{ $labels.backend }} failed over the last 30 minutes (a server error, a refused connection or a timeout)."
+          }
+        },
+        {
+          "alert": "GatewayBackendSlow",
+          "expr": "gateway:backend_slow:ratio_rate30m > 0.25 and sum by (backend) (increase(agentgateway_request_duration_seconds_bucket{job=\"gateway\",backend!=\"unknown\",method!=\"GET\",status!~\"4..\",le=\"+Inf\"}[30m])) >= 20",
+          "for": "15m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "A backend of the gateway is often slow.",
+            "description": "{{ $value | humanizePercentage }} of the requests (other than GET streams and a client's errors) the gateway sent to {{ $labels.backend }} took longer than the settings' latency threshold over the last 30 minutes."
+          }
+        }
+      ]
+    },
+    {
       "name": "components",
       "rules": [
         {

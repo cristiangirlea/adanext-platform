@@ -370,6 +370,108 @@
           "legendFormat": "p99"
         }
       ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Calls per second, by backend",
+      "description": "Requests the gateway sent to each backend (an MCP server or a service behind it). Requests the gateway refused before choosing a backend are left out.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "metrics"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 28,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "metrics"
+          },
+          "expr": "sum by (backend) (rate(agentgateway_requests_total{company=~\"$company\", backend!=\"unknown\"}[$__rate_interval]))",
+          "legendFormat": "{{backend}}"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Backend failures, by backend",
+      "description": "The share of each backend's requests that failed: a server error it answered, a refused connection, a timeout, or no healthy endpoint. A client's errors (4xx) and the gateway's own errors are not counted. The backend alerts read the same share over 5 and 30 minutes and need some traffic; the telemetry module's README gives their conditions.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "metrics"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 28,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "metrics"
+          },
+          "expr": "(sum by (backend) (rate(agentgateway_requests_total{company=~\"$company\", backend!=\"unknown\", status=~\"5..\", reason=~\"Upstream|UpstreamFailure|Timeout|NoHealthyBackend|MCP\"}[$__rate_interval])) or sum by (backend) (rate(agentgateway_requests_total{company=~\"$company\", backend!=\"unknown\"}[$__rate_interval])) * 0) / sum by (backend) (rate(agentgateway_requests_total{company=~\"$company\", backend!=\"unknown\"}[$__rate_interval]))",
+          "legendFormat": "{{backend}}"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Call duration, 95th percentile, by backend",
+      "description": "The duration that 95% of each backend's requests finished within (an estimate from the gateway's histogram), GET streams aside, since their duration is how long a client listens, and a client's errors (4xx) aside. GatewayBackendSlow compares a backend's requests with the settings' latency threshold over 30 minutes; the telemetry module's README gives its conditions.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "metrics"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 28,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "metrics"
+          },
+          "expr": "histogram_quantile(0.95, sum by (backend, le) (rate(agentgateway_request_duration_seconds_bucket{company=~\"$company\", backend!=\"unknown\", method!=\"GET\", status!~\"4..\"}[$__rate_interval])))",
+          "legendFormat": "{{backend}}"
+        }
+      ]
     }
   ]
 }

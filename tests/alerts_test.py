@@ -158,7 +158,20 @@ class RulesTest(unittest.TestCase):
                 for kind, name in names(rule["expr"]):
                     if kind == "regex":
                         self.fail(f"{label(rule)}: a name regex ({name}) can match series nobody checked")
+                    if name == "ALERTS":
+                        continue  # the rule engine's own; test_alerts_reads_name_a_defined_alert checks it
                     self.assertTrue(allowed(name), f"{label(rule)}: {name} is not a series the store receives")
+
+    def test_alerts_reads_name_a_defined_alert(self):
+        defined = {r["alert"] for _, _, r in rules() if "alert" in r}
+        for module, group, rule in rules():
+            for selector in re.findall(r"\bALERTS\{([^}]*)\}", rule["expr"]):
+                with self.subTest(rule=label(rule), selector=selector):
+                    alertname = re.findall(r'alertname\s*=\s*"([^"]*)"', selector)
+                    self.assertEqual(len(alertname), 1, "ALERTS must name one alert with alertname=")
+                    self.assertIn(alertname[0], defined)
+                    self.assertIn('alertstate="firing"', selector.replace(" ", ""))
+            self.assertNotRegex(rule["expr"], r"\bALERTS\b(?!\{)", f"{label(rule)}: a bare ALERTS reads every alert")
 
     def test_each_rule_selects_only_jobs_that_exist(self):
         for module, group, rule in rules():
