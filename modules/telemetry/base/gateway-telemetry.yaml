@@ -1,0 +1,49 @@
+# What the gateway reports, and to whom. Metrics: request metrics carry the caller's company from the
+# token, "unknown" without a valid one; a user's id is never a label, it would make a series per user.
+# Traces: a tenth of new calls, and every call whose caller already traces it, go to the collector,
+# each with the company. The collector removes secrets before the store sees them.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: telemetry
+  namespace: agentgateway-system
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: agentgateway-proxy
+  frontend:
+    metrics:
+      attributes:
+        add:
+          - name: company
+            expression: jwt.company
+    tracing:
+      backendRef:
+        kind: Service
+        name: otel-collector
+        namespace: telemetry
+        port: 4317
+      protocol: GRPC
+      randomSampling: "0.1"
+      attributes:
+        add:
+          - name: company
+            expression: coalesce(jwt.company, "unknown")
+---
+# Lets the gateway's policy name the collector's Service, for controllers that require a grant
+# for a reference from a policy to another namespace.
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: gateway-telemetry
+  namespace: telemetry
+spec:
+  from:
+    - group: agentgateway.dev
+      kind: AgentgatewayPolicy
+      namespace: agentgateway-system
+  to:
+    - group: ""
+      kind: Service
+      name: otel-collector

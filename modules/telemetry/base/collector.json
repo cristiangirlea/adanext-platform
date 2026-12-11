@@ -52,6 +52,14 @@
           }
         ]
       }
+    },
+    "otlp": {
+      "protocols": {
+        "grpc": {
+          "endpoint": "0.0.0.0:4317",
+          "max_recv_msg_size_mib": 4
+        }
+      }
     }
   },
   "processors": {
@@ -86,6 +94,46 @@
         }
       ]
     },
+    "transform/secrets": {
+      "error_mode": "propagate",
+      "trace_statements": [
+        {
+          "context": "resource",
+          "statements": [
+            "delete_key(resource.attributes, \"url.query\")",
+            "delete_matching_keys(resource.attributes, \"(?i)(authorization|cookie|passw|secret|api[_.-]?key|credential|bearer|token$)\")",
+            "replace_all_patterns(resource.attributes, \"value\", \"eyJ[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]*\", \"[redacted]\")"
+          ]
+        },
+        {
+          "context": "scope",
+          "statements": [
+            "keep_matching_keys(scope.attributes, \"^$\")",
+            "set(scope.name, \"gateway\")",
+            "set(scope.version, \"\")"
+          ]
+        },
+        {
+          "context": "span",
+          "statements": [
+            "delete_key(span.attributes, \"url.query\")",
+            "delete_matching_keys(span.attributes, \"(?i)(authorization|cookie|passw|secret|api[_.-]?key|credential|bearer|token$)\")",
+            "replace_pattern(span.attributes[\"http.path\"], \"(?s)[?].*\", \"\")",
+            "replace_pattern(span.attributes[\"url.full\"], \"(?s)[?].*\", \"\")",
+            "replace_pattern(span.attributes[\"mcp.resource.uri\"], \"(?s)[?].*\", \"\")",
+            "replace_pattern(span.name, \"(?s)[?].*\", \"\")",
+            "replace_all_patterns(span.attributes, \"value\", \"eyJ[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]*\", \"[redacted]\")"
+          ]
+        },
+        {
+          "context": "spanevent",
+          "statements": [
+            "delete_matching_keys(spanevent.attributes, \"(?i)(authorization|cookie|passw|secret|api[_.-]?key|credential|bearer|token$)\")",
+            "replace_all_patterns(spanevent.attributes, \"value\", \"eyJ[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]*\", \"[redacted]\")"
+          ]
+        }
+      ]
+    },
     "batch": {
       "send_batch_size": 8192,
       "send_batch_max_size": 8192,
@@ -95,6 +143,12 @@
   "exporters": {
     "otlp_http/metrics": {
       "metrics_endpoint": "http://prometheus.metrics.svc:9090/api/v1/otlp/v1/metrics"
+    },
+    "otlp_grpc/traces": {
+      "endpoint": "tempo.traces.svc:4317",
+      "tls": {
+        "insecure": true
+      }
     }
   },
   "service": {
@@ -113,6 +167,19 @@
         ],
         "exporters": [
           "otlp_http/metrics"
+        ]
+      },
+      "traces": {
+        "receivers": [
+          "otlp"
+        ],
+        "processors": [
+          "memory_limiter",
+          "transform/secrets",
+          "batch"
+        ],
+        "exporters": [
+          "otlp_grpc/traces"
         ]
       }
     }
