@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The health metrics' acceptance check: each component the collector watches (the collector itself,
 the metrics, log and trace stores, which the telemetry module needs, and the identity module's
-Keycloak and PostgreSQL, which the gateway needs) is up in the metrics store on every ready
+Keycloak and PostgreSQL and the ratelimit module's service, which the gateway needs) is up in the metrics store on every ready
 replica, each replica sends its health now, a job sends only the metric families this check lists,
 and its series carry only the label keys listed for it, never a request or a user.
 
@@ -31,7 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import route_words  # noqa: E402
 
 JOBS = ("collector", "metrics-store", "log-store", "trace-store", "trace-store-volume", "identity",
-        "identity-database")
+        "identity-database", "ratelimit")
 # The targets each job scrapes: one, except the identity module's, which runs two replicas of each
 # and whose Services list only ready ones.
 TARGETS = {"identity": 2, "identity-database": 2}
@@ -95,6 +95,12 @@ FAMILIES = {
         "cnpg_collector_up", "cnpg_collector_pg_wal", "cnpg_pg_replication_lag", "cnpg_pg_replication_in_recovery",
         "cnpg_pg_wal_receiver_streaming", "cnpg_pg_database_size_bytes",
     ],
+    # The shared rate-limit count: how long its answers to the gateway and its store's commands
+    # take, and the store connections it lost. Its counts per user or company are not exported.
+    "ratelimit": [
+        "ratelimit_service_response_time_seconds", "ratelimit_redis_cmd_time_seconds",
+        "ratelimit_redis_pool_cx_local_close_error",
+    ],
 }
 SUFFIXES = "(_total|_bucket|_count|_sum)?"
 # The label keys these families carry: their builds, the parts of a component they count (a
@@ -103,13 +109,15 @@ SUFFIXES = "(_total|_bucket|_count|_sum)?"
 # a caller chose (an unknown path is NOT_FOUND, an unknown method UNKNOWN), a method, a status and
 # its outcome; its pool, the data source's name. PostgreSQL's carry the cluster's name, a database's
 # name and which value of the write-ahead log a series is. None names a request or a user. The
-# identity jobs have keys of their own; every other job has LABELS.
+# rate-limit service's carry the gRPC method it answered and its store's pool. The identity and
+# ratelimit jobs have keys of their own; every other job has LABELS.
 LABELS = ["alertmanager", "block_type", "branch", "data_type", "device", "device_error", "exporter", "format", "fstype",
           "goarch", "goos", "goversion", "is_internal_stream", "mountpoint", "otel_signal", "policy", "processor", "reason",
           "receiver", "retention_hours", "revision", "rule_group", "server_address", "server_port", "tags", "tenant",
           "transport", "type", "url_path", "version"]
 JOB_LABELS = {"identity": ["datasource", "method", "outcome", "status", "uri"],
-              "identity-database": ["cluster", "datname", "value"]}
+              "identity-database": ["cluster", "datname", "value"],
+              "ratelimit": ["grpc_method", "pool"]}
 # Keycloak's routes: a fallback for a path no route matched, or a route whose parts are templates
 # (`{realm}`, `{path:.*}`) or the static words of the pinned Keycloak's routes, kept in
 # keycloak-route-words.txt (route_words.py writes it from the image). The first part is one of
@@ -155,6 +163,8 @@ REQUIRED = {
     "identity": ["http_server_requests_seconds", "agroal_available_count", "agroal_awaiting_count"],
     "identity-database": ["cnpg_collector_up", "cnpg_pg_replication_in_recovery", "cnpg_pg_wal_receiver_streaming",
                           "cnpg_pg_database_size_bytes", "cnpg_collector_pg_wal"],
+    # Both appear once the gateway has asked for a count; the lost connections only after a loss.
+    "ratelimit": ["ratelimit_service_response_time_seconds", "ratelimit_redis_cmd_time_seconds"],
 }
 # Values a replica must report now: PostgreSQL up in each instance, not only its manager.
 # Required families the rules and panels read by their exact name: a summary's or counter's

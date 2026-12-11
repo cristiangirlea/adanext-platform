@@ -163,7 +163,9 @@ class ValuesTest(unittest.TestCase):
             '  PLATFORM_LIMITS_USER_BURST: "50"\n'
             '  PLATFORM_LIMITS_COMPANY_REQUESTS: "100"\n'
             '  PLATFORM_LIMITS_COMPANY_BURST: "500"\n'
-            '  PLATFORM_LIMITS_MESSAGE_BYTES: "2097152"\n'))
+            '  PLATFORM_LIMITS_MESSAGE_BYTES: "2097152"\n'
+            '  PLATFORM_LIMITS_USER_PER_MINUTE: "350"\n'
+            '  PLATFORM_LIMITS_COMPANY_PER_MINUTE: "6500"\n'))
 
 
 class LintTest(Workspace):
@@ -408,7 +410,16 @@ class LimitsTest(Workspace):
                     for name, fn in values.VALUES.items() if name.startswith("PLATFORM_LIMITS_")}
         self.assertEqual(rendered, {"PLATFORM_LIMITS_USER_REQUESTS": "7", "PLATFORM_LIMITS_USER_BURST": "50",
                                     "PLATFORM_LIMITS_COMPANY_REQUESTS": "100", "PLATFORM_LIMITS_COMPANY_BURST": "500",
-                                    "PLATFORM_LIMITS_MESSAGE_BYTES": "1048576"})
+                                    "PLATFORM_LIMITS_MESSAGE_BYTES": "1048576",
+                                    "PLATFORM_LIMITS_USER_PER_MINUTE": "470", "PLATFORM_LIMITS_COMPANY_PER_MINUTE": "6500"})
+
+    def test_the_shared_minute_counts_hold_a_minute_of_calls_and_one_burst(self):
+        for user, burst, expected in ((1, 0, "60"), (100000, 1000000, "7000000"), (5, 50, "350")):
+            with self.subTest(user=user, burst=burst):
+                lim = self.limits(user_requests_per_second=user, user_burst=burst,
+                                  company_requests_per_second=100000, company_burst=1000000)
+                self.assertEqual(values.VALUES["PLATFORM_LIMITS_USER_PER_MINUTE"](lim), expected)
+                self.assertEqual(values.VALUES["PLATFORM_LIMITS_COMPANY_PER_MINUTE"](lim), "7000000")
 
 
 class InstallTest(Workspace):

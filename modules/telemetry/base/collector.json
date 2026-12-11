@@ -241,6 +241,33 @@
                 "action": "keep"
               }
             ]
+          },
+          {
+            "job_name": "ratelimit",
+            "scrape_interval": "30s",
+            "dns_sd_configs": [
+              {
+                "names": [
+                  "ratelimit-metrics.ratelimit.svc"
+                ],
+                "type": "A",
+                "port": 9090,
+                "refresh_interval": "30s"
+              }
+            ],
+            "follow_redirects": false,
+            "body_size_limit": "10MB",
+            "sample_limit": 20000,
+            "label_limit": 32,
+            "metric_relabel_configs": [
+              {
+                "source_labels": [
+                  "__name__"
+                ],
+                "regex": "(ratelimit_service_response_time_seconds|ratelimit_redis_cmd_time_seconds|ratelimit_redis_pool_cx_local_close_error)(_total|_bucket|_count|_sum)?",
+                "action": "keep"
+              }
+            ]
           }
         ]
       }
@@ -306,9 +333,10 @@
         {
           "context": "datapoint",
           "statements": [
-            "keep_matching_keys(datapoint.attributes, \"^(alertmanager|block_type|branch|data_type|device|device_error|exporter|format|fstype|goarch|goos|goversion|is_internal_stream|mountpoint|otel_signal|policy|processor|reason|receiver|retention_hours|revision|rule_group|server_address|server_port|tags|tenant|transport|type|url_path|version)$\") where resource.attributes[\"service.name\"] != \"identity\" and resource.attributes[\"service.name\"] != \"identity-database\"",
+            "keep_matching_keys(datapoint.attributes, \"^(alertmanager|block_type|branch|data_type|device|device_error|exporter|format|fstype|goarch|goos|goversion|is_internal_stream|mountpoint|otel_signal|policy|processor|reason|receiver|retention_hours|revision|rule_group|server_address|server_port|tags|tenant|transport|type|url_path|version)$\") where resource.attributes[\"service.name\"] != \"identity\" and resource.attributes[\"service.name\"] != \"identity-database\" and resource.attributes[\"service.name\"] != \"ratelimit\"",
             "keep_matching_keys(datapoint.attributes, \"^(datasource|method|outcome|status|uri)$\") where resource.attributes[\"service.name\"] == \"identity\"",
             "keep_matching_keys(datapoint.attributes, \"^(cluster|datname|value)$\") where resource.attributes[\"service.name\"] == \"identity-database\"",
+            "keep_matching_keys(datapoint.attributes, \"^(grpc_method|pool)$\") where resource.attributes[\"service.name\"] == \"ratelimit\"",
             "set(datapoint.exemplars, nil) where metric.type != METRIC_DATA_TYPE_SUMMARY"
           ]
         }

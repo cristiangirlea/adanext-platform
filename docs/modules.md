@@ -57,6 +57,8 @@ every value it lists. Each value comes from the configuration:
 | `PLATFORM_LIMITS_COMPANY_REQUESTS` | `limits.company_requests_per_second`, such as `100` |
 | `PLATFORM_LIMITS_COMPANY_BURST` | `limits.company_burst`, such as `500` |
 | `PLATFORM_LIMITS_MESSAGE_BYTES` | `limits.message_bytes`, such as `2097152` |
+| `PLATFORM_LIMITS_USER_PER_MINUTE` | `limits.user_requests_per_second` × 60 + `limits.user_burst`, such as `350` |
+| `PLATFORM_LIMITS_COMPANY_PER_MINUTE` | `limits.company_requests_per_second` × 60 + `limits.company_burst`, such as `6500` |
 
 A module that needs a new setting adds it to the configuration schema, to
 `config/platform.example.toml` and to this table in the same change.

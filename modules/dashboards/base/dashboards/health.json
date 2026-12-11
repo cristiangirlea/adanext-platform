@@ -39,7 +39,7 @@
       "id": 1,
       "type": "stat",
       "title": "Up",
-      "description": "1 while the collector reads the component's metrics; 0 or missing means the ComponentDown or ComponentMissing alert, or for the identity module IdentityReplicaDown, IdentityUnavailable, IdentityDatabaseInstanceDown or IdentityMetricsMissing. PostgreSQL is 0 when its instance answers but the database does not.",
+      "description": "1 while the collector reads the component's metrics; 0 or missing means the ComponentDown or ComponentMissing alert, or for the identity module IdentityReplicaDown, IdentityUnavailable, IdentityDatabaseInstanceDown or IdentityMetricsMissing, and for the rate-limit service RateLimitDown (its store down takes it off the panel). PostgreSQL is 0 when its instance answers but the database does not.",
       "datasource": {
         "type": "prometheus",
         "uid": "metrics"
@@ -64,7 +64,7 @@
             "type": "prometheus",
             "uid": "metrics"
           },
-          "expr": "up{job=~\"gateway|collector|metrics-store|log-store|trace-store|trace-store-volume|identity|identity-database\"}",
+          "expr": "up{job=~\"gateway|collector|metrics-store|log-store|trace-store|trace-store-volume|identity|identity-database|ratelimit\"}",
           "legendFormat": "{{job}} {{instance}}"
         },
         {

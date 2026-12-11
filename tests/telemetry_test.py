@@ -226,21 +226,23 @@ class HealthTest(unittest.TestCase):
                 'server\\\\.address|server\\\\.port|url\\\\.scheme)$")']},
             {"context": "scope", "statements": [
                 'keep_matching_keys(scope.attributes, "^$")', 'set(scope.name, "health")', 'set(scope.version, "")']},
-            # Only the label keys the acceptance check has checked, per job: the identity jobs have
-            # their own, every other job the shared list. A summary's points have no exemplars:
+            # Only the label keys the acceptance check has checked, per job: the identity and ratelimit
+            # jobs have their own, every other job the shared list. A summary's points have no exemplars:
             # setting them fails, and the guard, failing closed, would drop the scrape.
             {"context": "datapoint", "statements": [
                 'keep_matching_keys(datapoint.attributes, "^(' + "|".join(HEALTH_CHECK.LABELS) + ')$") where '
                 'resource.attributes["service.name"] != "identity" and resource.attributes["service.name"] != '
-                '"identity-database"',
+                '"identity-database" and resource.attributes["service.name"] != "ratelimit"',
                 'keep_matching_keys(datapoint.attributes, "^(' + "|".join(HEALTH_CHECK.JOB_LABELS["identity"])
                 + ')$") where resource.attributes["service.name"] == "identity"',
                 'keep_matching_keys(datapoint.attributes, "^(' + "|".join(HEALTH_CHECK.JOB_LABELS["identity-database"])
                 + ')$") where resource.attributes["service.name"] == "identity-database"',
+                'keep_matching_keys(datapoint.attributes, "^(' + "|".join(HEALTH_CHECK.JOB_LABELS["ratelimit"])
+                + ')$") where resource.attributes["service.name"] == "ratelimit"',
                 "set(datapoint.exemplars, nil) where metric.type != METRIC_DATA_TYPE_SUMMARY"]}]})
         for keys in (HEALTH_CHECK.LABELS, *HEALTH_CHECK.JOB_LABELS.values()):
             self.assertRegex("|".join(keys), r"^[a-z_|]+$")
-        self.assertEqual(set(HEALTH_CHECK.JOB_LABELS), {"identity", "identity-database"})
+        self.assertEqual(set(HEALTH_CHECK.JOB_LABELS), {"identity", "identity-database", "ratelimit"})
 
     def test_each_job_keeps_only_its_components_metrics_and_is_bounded(self):
         jobs = collector()["receivers"]["prometheus/health"]["config"]["scrape_configs"]

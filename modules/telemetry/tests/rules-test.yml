@@ -1732,3 +1732,55 @@ tests:
             exp_annotations:
               summary: "An identity database volume is more than four fifths full."
               description: "The databases and write-ahead log at 10.0.2.1:9187 take 83.98% of the 1 GiB volume. An estimate: PostgreSQL's other files are not counted. A full volume stops PostgreSQL."
+
+  # The ratelimit module's service: ready, not ready (its Service lists it no longer), or down.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x15'
+      - series: 'up{job="ratelimit", instance="10.0.3.1:9090"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RateLimitDown
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x15'
+      - series: 'up{job="ratelimit", instance="10.0.3.1:9090"}'
+        values: '1x3'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: RateLimitDown
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: RateLimitDown
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "The shared rate-limit count is not ready."
+              description: "For 5 minutes the collector has found no ready rate-limit service that answers it. Its health check fails while its store does not answer. If the service is not ready, the gateway's replicas let calls through on their own buckets only, and each user and each company may send up to the limits once per gateway replica. If the service and its store run, check that the ratelimit module's network policy admits the collector."
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x15'
+      - series: 'up{job="ratelimit", instance="10.0.3.1:9090"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: RateLimitDown
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "The shared rate-limit count is not ready."
+              description: "For 5 minutes the collector has found no ready rate-limit service that answers it. Its health check fails while its store does not answer. If the service is not ready, the gateway's replicas let calls through on their own buckets only, and each user and each company may send up to the limits once per gateway replica. If the service and its store run, check that the ratelimit module's network policy admits the collector."
+  # Without the collector nothing is scraped: that is ComponentMissing, not the count down.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="metrics-store", instance="10.0.0.2:9090"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RateLimitDown
+        exp_alerts: []

@@ -78,6 +78,12 @@ GOOD = [
         dict(target("identity-database", i), __name__="cnpg_pg_wal_receiver_streaming"),
         dict(target("identity-database", i), __name__="cnpg_pg_database_size_bytes", datname="keycloak"),
         dict(target("identity-database", i), __name__="cnpg_collector_pg_wal", value="size"))),
+    # The rate-limit service, as the pinned image names its histograms.
+    dict(target("ratelimit", "10.42.0.40:9090"), __name__="up"),
+    dict(target("ratelimit", "10.42.0.40:9090"), __name__="ratelimit_service_response_time_seconds_count",
+         grpc_method="ShouldRateLimit"),
+    dict(target("ratelimit", "10.42.0.40:9090"), __name__="ratelimit_redis_cmd_time_seconds_bucket", pool="redis_pool",
+         le="0.005"),
 ]
 
 
@@ -166,7 +172,7 @@ class HealthAcceptanceTest(unittest.TestCase):
         code, text = self.run_against(GOOD)
         self.assertEqual(code, 0, text)
         self.assertIn("PASS collector, metrics-store, log-store, trace-store, trace-store-volume, identity, "
-                      "identity-database", text)
+                      "identity-database, ratelimit", text)
 
     def test_the_store_s_own_alert_series_are_not_a_job_s_metrics(self):
         # A firing or pending alert on a health job is stored as ALERTS with that job's label.

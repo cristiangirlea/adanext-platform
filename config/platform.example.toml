@@ -33,7 +33,9 @@ latency = 0.95
 
 [limits]
 # What one user, and one company with all its users, may send through the gateway. Each gateway
-# replica counts on its own, so with two replicas a user may get up to twice these.
+# replica keeps buckets of these for bursts; the ratelimit module counts once for all replicas, in
+# one-minute windows of a minute's requests plus one burst. If it does not answer, the replicas'
+# buckets are the limit.
 # A user's sustained requests a second (1 to 100000), and how many more may come at once.
 user_requests_per_second = 5
 user_burst = 50

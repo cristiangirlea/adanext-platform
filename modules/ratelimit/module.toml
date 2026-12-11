@@ -1,0 +1,6 @@
+name = "ratelimit"
+description = "The shared rate-limit count: every gateway replica asks it before a call, so each user's and each company's limits hold across replicas."
+needs = []
+provides = ["rate-limit-service"]
+values = ["PLATFORM_LIMITS_USER_PER_MINUTE", "PLATFORM_LIMITS_COMPANY_PER_MINUTE"]
+profiles = ["local"]
