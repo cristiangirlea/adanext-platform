@@ -107,6 +107,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The `telemetry` collector batches traces by size (at most 3 MiB) instead of by count, so a batch
   always fits the trace store's 4 MiB message limit. A larger batch was refused and its spans lost.
+- The trace store check (`modules/traces/tests/store_acceptance.py`) reports an answer cut off
+  before its announced length, or one that is not HTTP, as "cannot read it" for that path
+  instead of stopping with a traceback.
 
 ### Security
 
