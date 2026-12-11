@@ -89,6 +89,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   second, a 4 MiB burst) and compacts each block at most twice, so 72 hours of traces fit its
   volume on storage that does not enforce a claim's size; spans past the limit are refused. The
   trace store cuts blocks every 5 minutes instead of every 30 seconds.
+- The `telemetry` module's access log is a policy of its own, `telemetry-access-log`, on the
+  gateway's listener; its `telemetry` policy keeps the metrics and tracing settings.
 
 - The `identity` module runs Keycloak in production mode: two replicas on a two-instance
   PostgreSQL database, with a disruption budget and network policies per workload. It now needs
@@ -119,5 +121,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `error` and `mcp.error.message` attributes (keeping `error.type`): the gateway writes a refused
   call's error there, and it names the resource asked for, query string included. The guard also
   reaches nested trace attributes now, as the log guard does.
+- Without the `telemetry` module too, the gateway's console access log no longer records a
+  request's query string, the MCP resource URI or error texts: the `gateway` module now has its own
+  access-log policy, which the `telemetry` module replaces per listener with the same fields and
+  the export to its collector (decision 0012).
 
 [Unreleased]: https://github.com/cristiangirlea/adanext-platform/commits/main
