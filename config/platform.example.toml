@@ -10,6 +10,8 @@ profile = "local"
 
 [cluster]
 # Services are reached at <service>.<domain>. Use a domain you control; example.invalid never resolves.
+# It must not be svc.cluster.local, a name under it or one above it (cluster.local): those are the
+# cluster's service names, which only the internal issuer vouches for.
 domain = "lab.example.invalid"
 
 [source]

@@ -8,6 +8,11 @@ in (RFC 9728 protected resource metadata).
 
 - Certificate `mcp-tls` for `mcp.<domain>`, from the issuer `platform` (the certificates module),
   which cert-manager renews.
+- Certificate `agentgateway-backend-client`, the gateway's client certificate for its backends,
+  from the issuer `platform-internal` (decision 0020): a backend module sets it on its static MCP
+  target (`static.policies.tls.mtlsCertificateRef`), so the gateway presents it and checks the backend's own
+  certificate against the internal CA in the same Secret. Its usage is client authentication only.
+  The controller passes a renewed certificate to the proxy without a restart.
 - Gateway `agentgateway-proxy` in `agentgateway-system` (class `agentgateway`), with one plain-HTTP
   listener; TLS ends in front of it. Its Service is ClusterIP: the ingress is the only way in.
   Its AgentgatewayParameters run two replicas, spread over nodes where there are several, with a

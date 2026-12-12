@@ -25,6 +25,16 @@ BURST = (0, 1_000_000)
 MESSAGE_BYTES = (1_048_576, 33_554_432)
 
 
+# The cluster's service names, which only the internal issuer may vouch for (decision 0020): the
+# platform CA allows the platform's domain and the names under it, so the two must not meet.
+SERVICE_DOMAIN = "svc.cluster.local"
+
+
+def overlaps(a, b):
+    """Whether one domain is the other or lies under it."""
+    return a == b or a.endswith("." + b) or b.endswith("." + a)
+
+
 def check(settings, modules_dir, where="settings"):
     """Raise Invalid unless the settings match the schema and name modules that can be enabled."""
     exact_keys(settings, ("profile", "cluster", "source", "slo", "limits", "modules"), where)
@@ -37,6 +47,8 @@ def check(settings, modules_dir, where="settings"):
     exact_keys(cluster, ("domain",), f"{where} [cluster]")
     if not isinstance(cluster["domain"], str) or not DOMAIN.fullmatch(cluster["domain"]):
         raise Invalid(f"{where}: cluster.domain must be a lowercase DNS name such as lab.example.invalid")
+    if overlaps(cluster["domain"], SERVICE_DOMAIN):
+        raise Invalid(f"{where}: cluster.domain must not overlap the cluster's service names ({SERVICE_DOMAIN})")
 
     check_source(settings["source"], where)
     check_slo(settings["slo"], where)

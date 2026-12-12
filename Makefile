@@ -32,7 +32,7 @@ render:
 
 ## scripts: shell scripts parse.
 scripts:
-	@for f in scripts/*.sh .claude/hooks/*.sh; do bash -n "$$f"; done
+	@for f in scripts/*.sh .claude/hooks/*.sh modules/*/base/*.sh; do bash -n "$$f"; done
 
 ## rules: every module's alerting rules parse and pass their unit tests, with the pinned promtool.
 rules:

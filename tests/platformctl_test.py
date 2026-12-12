@@ -98,6 +98,16 @@ class ConfigTest(Workspace):
             with self.subTest(domain=bad):
                 self.assertInvalid(config(domain=bad), "cluster.domain")
 
+    def test_domain_must_not_overlap_the_cluster_s_service_names(self):
+        for bad in ("svc.cluster.local", "cluster.local", "mcp-test.svc.cluster.local", "a.b.svc.cluster.local"):
+            with self.subTest(domain=bad):
+                self.assertInvalid(config(domain=bad), "cluster.domain must not overlap the cluster's service names")
+        # Only whole labels count: a name that merely ends in the same letters is apart.
+        for good in ("lab.example.invalid", "svc.cluster.local.example.invalid", "xsvc.cluster.local",
+                     "a.xsvc.cluster.local", "xcluster.local"):
+            with self.subTest(domain=good):
+                settings.check(config(domain=good), self.modules)
+
     def test_tables_must_be_tables(self):
         cfg = config()
         cfg["cluster"] = "lab.example.invalid"
