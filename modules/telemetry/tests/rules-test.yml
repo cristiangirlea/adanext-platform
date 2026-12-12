@@ -1784,3 +1784,125 @@ tests:
       - eval_time: 10m
         alertname: RateLimitDown
         exp_alerts: []
+  # The gateway's replicas: exactly two answering for the whole window is quiet, and so is a third
+  # that joins during a rolling update and stays for a whole window.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="127.0.0.1:8888"}'
+        values: '1x30'
+      - series: 'up{job="gateway", instance="10.42.0.1:15020"}'
+        values: '1x30'
+      - series: 'up{job="gateway", instance="10.42.0.2:15020"}'
+        values: '1x30'
+      - series: 'up{job="gateway", instance="10.42.0.3:15020"}'
+        values: '_x11 1x19'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayReplicasMissing
+        exp_alerts: []
+      - eval_time: 22m
+        alertname: GatewayReplicasMissing
+        exp_alerts: []
+  # One replica answering, the other listed but not answering: pending until 10 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="127.0.0.1:8888"}'
+        values: '1x30'
+      - series: 'up{job="gateway", instance="10.42.0.1:15020"}'
+        values: '1x15'
+      - series: 'up{job="gateway", instance="10.42.0.2:15020"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: GatewayReplicasMissing
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: GatewayReplicasMissing
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "Fewer gateway replicas answer than the module runs."
+              description: "Fewer than 2 gateway replicas have answered their metrics scrape for 10 minutes; 1 answer now. A pod cannot be scheduled, was evicted, or does not answer."
+  # One replica never scheduled: it has no address, so only one is listed.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="127.0.0.1:8888"}'
+        values: '1x30'
+      - series: 'up{job="gateway", instance="10.42.0.1:15020"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayReplicasMissing
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "Fewer gateway replicas answer than the module runs."
+              description: "Fewer than 2 gateway replicas have answered their metrics scrape for 10 minutes; 1 answer now. A pod cannot be scheduled, was evicted, or does not answer."
+  # None listed at all counts as 0.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="127.0.0.1:8888"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayReplicasMissing
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "Fewer gateway replicas answer than the module runs."
+              description: "Fewer than 2 gateway replicas have answered their metrics scrape for 10 minutes; 0 answer now. A pod cannot be scheduled, was evicted, or does not answer."
+  # The only replica moves to a new address at 5 minutes: still one, so the timer runs on;
+  # a second replica answering at 12 minutes clears it.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="127.0.0.1:8888"}'
+        values: '1x30'
+      - series: 'up{job="gateway", instance="10.42.0.1:15020"}'
+        values: '1x4 stale'
+      - series: 'up{job="gateway", instance="10.42.0.2:15020"}'
+        values: '_x5 1x20'
+      - series: 'up{job="gateway", instance="10.42.0.3:15020"}'
+        values: '_x12 1x13'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayReplicasMissing
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "Fewer gateway replicas answer than the module runs."
+              description: "Fewer than 2 gateway replicas have answered their metrics scrape for 10 minutes; 1 answer now. A pod cannot be scheduled, was evicted, or does not answer."
+      - eval_time: 13m
+        alertname: GatewayReplicasMissing
+        exp_alerts: []
+  # A second replica answering for one minute at 5 minutes resets the timer.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="127.0.0.1:8888"}'
+        values: '1x30'
+      - series: 'up{job="gateway", instance="10.42.0.1:15020"}'
+        values: '1x30'
+      - series: 'up{job="gateway", instance="10.42.0.2:15020"}'
+        values: '_x5 1 stale'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayReplicasMissing
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: GatewayReplicasMissing
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: GatewayReplicasMissing
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "Fewer gateway replicas answer than the module runs."
+              description: "Fewer than 2 gateway replicas have answered their metrics scrape for 10 minutes; 1 answer now. A pod cannot be scheduled, was evicted, or does not answer."
+  # Without the collector nothing is scraped: that is ComponentMissing.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="metrics-store", instance="10.0.0.2:9090"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: GatewayReplicasMissing
+        exp_alerts: []

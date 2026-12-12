@@ -28,6 +28,18 @@
           }
         },
         {
+          "alert": "GatewayReplicasMissing",
+          "expr": "(count(up{job=\"gateway\"} == 1) or vector(0)) < 2 unless on () absent(up{job=\"collector\"})",
+          "for": "10m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "Fewer gateway replicas answer than the module runs.",
+            "description": "Fewer than 2 gateway replicas have answered their metrics scrape for 10 minutes; {{ $value }} answer now. A pod cannot be scheduled, was evicted, or does not answer."
+          }
+        },
+        {
           "alert": "GatewaySendsNoMetrics",
           "expr": "scrape_samples_post_metric_relabeling{job=\"gateway\"} == 0 and on (instance) up{job=\"gateway\"} == 1",
           "for": "10m",

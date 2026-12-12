@@ -545,6 +545,17 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(roles, [])
         self.assertIn("\n      automountServiceAccountToken: false\n", self.one("telemetry", "Deployment", "otel-collector"))
 
+    def test_the_replica_alert_counts_the_gateway_s_replicas(self):
+        """The rule copies the gateway module's replica count: a change to one must change the rule too."""
+        params = self.one("gateway", "AgentgatewayParameters", "agentgateway-proxy")
+        self.assertIn("\n  deployment:\n    spec:\n      replicas: 2\n", params)
+        with open(os.path.join(TELEMETRY, "base", "rules.json"), encoding="utf-8") as f:
+            rules = {r["alert"]: r for g in json.load(f)["groups"] for r in g["rules"] if "alert" in r}
+        rule = rules["GatewayReplicasMissing"]
+        self.assertEqual(rule["expr"], '(count(up{job="gateway"} == 1) or vector(0)) < 2'
+                                       ' unless on () absent(up{job="collector"})')
+        self.assertIn("Fewer than 2 gateway replicas", rule["annotations"]["description"])
+
     def test_the_gateway_names_its_proxy_pods_for_the_collector(self):
         svc = self.one("gateway", "Service", "agentgateway-proxy-metrics")
         self.assertIn("\n  namespace: agentgateway-system\n", svc)

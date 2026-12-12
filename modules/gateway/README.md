@@ -13,7 +13,8 @@ in (RFC 9728 protected resource metadata).
   Its AgentgatewayParameters run two replicas, spread over nodes where there are several, with a
   disruption budget that drains one at a time. Any replica serves any call: the controller gives
   every replica the same key for session ids, and the limits are counted once for all (decision
-  0017).
+  0017). The telemetry module's `GatewayReplicasMissing` warns when fewer than two answer; change
+  that rule with the count.
 - AgentgatewayPolicy `mcp-auth` on the whole Gateway, so every route is closed unless the call
   carries a token that:
   - is signed by the identity module's realm (keys fetched in the cluster through the `keycloak`
