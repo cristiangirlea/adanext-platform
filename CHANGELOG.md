@@ -231,6 +231,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   call without a company `unknown`. Run `companies.py prepare` again on an installed realm; the
   identity module's README ("Changes to an existing realm") says how to move a company already
   linked under that name.
+- The settings refuse a `cluster.domain` that is, contains or lies under `svc.cluster.local`, the
+  cluster's service names.
 
 ### Fixed
 
@@ -264,5 +266,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request's query string, the MCP resource URI or error texts: the `gateway` module now has its own
   access-log policy, which the `telemetry` module replaces per listener with the same fields and
   the export to its collector (decision 0012).
+- The gateway and its backends use mutual TLS (decision 0020). The `certificates` module adds a
+  second CA, the `platform-internal` issuer, limited to cluster service names; the gateway presents
+  a client certificate from it, and the `mcp-test` server is reachable only through a TLS sidecar
+  that accepts that certificate alone and takes up renewed certificates without a restart.
 
 [Unreleased]: https://github.com/cristiangirlea/adanext-platform/commits/main
