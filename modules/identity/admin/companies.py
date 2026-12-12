@@ -50,11 +50,14 @@ SERVICE = "http://keycloak.keycloak.svc:8080"
 BACK_CHANNEL = ("tokenUrl", "jwksUrl", "userInfoUrl")
 # A company is a lowercase name: also the provider's alias and part of the vault key.
 COMPANY = re.compile(r"[a-z]([a-z0-9-]{0,38}[a-z0-9])?")
+# The gateway's metrics, traces and access log label a call without a company `unknown`, so a
+# company of that name would be counted with them.
+RESERVED = "unknown"
 COMPANY_ATTRIBUTE = {
     "name": "company",
     "displayName": "Company",
-    "validations": {"pattern": {"pattern": "^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$",
-                                "error-message": "A company is a lowercase name."}},
+    "validations": {"pattern": {"pattern": "^(?!unknown$)[a-z]([a-z0-9-]{0,38}[a-z0-9])?$",
+                                "error-message": "A company is a lowercase name other than unknown."}},
     "permissions": {"view": ["admin", "user"], "edit": ["admin"]},
     "multivalued": False,
 }
@@ -178,10 +181,14 @@ def printable(text):
     return isinstance(text, str) and bool(text) and all(0x20 <= ord(c) <= 0x7e for c in text)
 
 
-def check_company(company):
+def check_company(company, reserved_ok=False):
+    """reserved_ok: only to switch off a link made before the name was reserved."""
     if not isinstance(company, str) or not COMPANY.fullmatch(company):
         raise Failed(f"--company {company!r}: a lowercase name of letters, digits and dashes, "
                      "starting with a letter, not ending with a dash, at most 40 characters")
+    if company == RESERVED and not reserved_ok:
+        raise Failed(f"--company {RESERVED}: reserved, the gateway labels calls without a company "
+                     f"{RESERVED}; link the company under another name")
 
 
 def check_issuer(issuer):
@@ -449,9 +456,12 @@ def switch(run, say, company, on, vault_missing=None):
     """Switch a link on or off. On needs a complete link: both mappers, the vault key, the first
     sign-in flow, and the secret file in every Keycloak pod (`vault_missing(company)` lists the pods
     without it)."""
-    check_company(company)
+    # A link named before the name was reserved may still be switched off.
+    check_company(company, reserved_ok=not on)
     current = provider_named(run, company)
     if current is None:
+        if company == RESERVED:
+            raise Failed(f"no provider named {RESERVED} to disable")
         raise Failed(f"company {company} has no provider; link it first")
     if on:
         present = check_mappers(run, company)
