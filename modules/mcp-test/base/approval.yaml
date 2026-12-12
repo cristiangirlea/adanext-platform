@@ -1,0 +1,32 @@
+# Tools of this server that run only after a fresh sign-in (decision 0021): a call to one is passed
+# on only with a token whose auth_time is at most approval.max_age seconds old. A client gets one by
+# signing the user in again with OpenID Connect max_age=0; the identity module passes that on to the
+# user's company, which asks the user again. A token without auth_time (a service account) never
+# approves. Other tools are unchanged, and marked tools stay listed.
+#
+# get-env stands in for a tool that changes something, so the gateway's acceptance check can show
+# the refusal and the approval.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: mcp-test-approval
+  namespace: agentgateway-system
+spec:
+  targetRefs:
+    - group: agentgateway.dev
+      kind: AgentgatewayBackend
+      name: mcp-test
+  backend:
+    mcp:
+      guardrails:
+        processors:
+          - methods:
+              tools/call: Request
+            expression:
+              condition: >-
+                mcp.params.name in ["get-env"] &&
+                !(has(jwt.auth_time) &&
+                timestamp(int(jwt.auth_time)) + duration("${PLATFORM_APPROVAL_MAX_AGE}s") >= request.startTime)
+              reject: >-
+                This tool needs a fresh sign-in: sign in again (OpenID Connect max_age=0) and call it
+                within ${PLATFORM_APPROVAL_MAX_AGE} seconds.

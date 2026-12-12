@@ -59,6 +59,7 @@ every value it lists. Each value comes from the configuration:
 | `PLATFORM_LIMITS_MESSAGE_BYTES` | `limits.message_bytes`, such as `2097152` |
 | `PLATFORM_LIMITS_USER_PER_MINUTE` | `limits.user_requests_per_second` × 60 + `limits.user_burst`, such as `350` |
 | `PLATFORM_LIMITS_COMPANY_PER_MINUTE` | `limits.company_requests_per_second` × 60 + `limits.company_burst`, such as `6500` |
+| `PLATFORM_APPROVAL_MAX_AGE` | `approval.max_age`, seconds, such as `300` |
 
 A module that needs a new setting adds it to the configuration schema, to
 `config/platform.example.toml` and to this table in the same change.
@@ -97,9 +98,9 @@ Gateway API resource definitions for `gateway-controller`.
    ```
 
    Both files are git-ignored, since they hold the user's settings. A settings file written before
-   `[source]`, `[slo]` or `[limits]` existed is refused until the table is added (copy it from the example). A module
-   removed from `modules.enabled` leaves its Kustomization behind on the cluster until the user
-   deletes it (`kubectl -n flux-system delete kustomization platform-<module>`), which removes what
+   `[source]`, `[slo]`, `[limits]` or `[approval]` existed is refused until the table is added
+   (copy it from the example). A module removed from `modules.enabled` leaves its Kustomization
+   behind on the cluster until the user deletes it (`kubectl -n flux-system delete kustomization platform-<module>`), which removes what
    it applied.
 
 Flux replaces **every** `${...}` in what a module applies (everything under `base/` and

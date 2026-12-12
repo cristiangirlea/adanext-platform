@@ -218,6 +218,182 @@ class VerdictTest(unittest.TestCase):
         self.assertIn("FAIL  valid token -> tools/call echo", out.getvalue())
 
 
+TOOL_REFUSAL = {"isError": True, "content": [{"type": "text", "text": (
+    "This tool needs a fresh sign-in: sign in again (OpenID Connect max_age=0) and call it within 300 seconds.")}]}
+
+
+def marked(list_get_env=True, refusal=TOOL_REFUSAL, echo=True):
+    """The test server behind a gateway that marks get-env for approval: a token without auth_time
+    gets `refusal` for it; echo answers when `echo` is on."""
+    def answer(g, url, headers):
+        msg = json.loads(g.data) if g.data else {}
+        params = msg.get("params") or {}
+        if msg.get("method") == "tools/list":
+            tools = [{"name": "echo"}] + ([{"name": "get-env"}] if list_get_env else [])
+            result = {"tools": tools}
+        elif msg.get("method") == "tools/call" and params.get("name") == "get-env":
+            tok = headers.get("authorization", "").removeprefix("Bearer ")
+            fresh = "auth_time" in acceptance.claims(tok)
+            result = {"content": [{"type": "text", "text": "{}"}]} if fresh or refusal is None else refusal
+            if isinstance(result, dict) and "error" in result:
+                return 200, {}, json.dumps({"jsonrpc": "2.0", "id": msg["id"], **result})
+        elif msg.get("method") == "tools/call":
+            text = params["arguments"]["message"] if echo else "unavailable"
+            result = {"content": [{"type": "text", "text": f"Echo: {text}"}], "isError": not echo}
+        else:
+            result = {"protocolVersion": "2025-06-18"}
+        return 200, {"mcp-session-id": "s1"}, json.dumps({"jsonrpc": "2.0", "id": msg.get("id"), "result": result})
+    return answer
+
+
+def run_approval(answer, auth_time=False):
+    g = Fake(answer)
+    if auth_time:
+        minted = g.token
+        g.token = lambda client_id: _with_auth_time(minted(client_id))
+    with contextlib.redirect_stdout(io.StringIO()) as out:
+        acceptance.approval(g)
+    return g.results, out.getvalue()
+
+
+def _with_auth_time(tok):
+    head, body, sig = tok.split(".")
+    return f"{head}.{acceptance.b64({**acceptance.claims(tok), 'auth_time': 1})}.{sig}"
+
+
+class ApprovalTest(unittest.TestCase):
+    def test_a_marked_tool_refused_with_its_words_passes(self):
+        results, out = run_approval(marked())
+        self.assertEqual(results, [True, True], out)
+
+    def test_a_json_rpc_error_with_its_words_is_a_refusal_too(self):
+        refusal = {"error": {"code": -32001, "message": "This tool needs a fresh sign-in: sign in again"}}
+        self.assertEqual(run_approval(marked(refusal=refusal))[0], [True, True])
+
+    def test_a_marked_tool_that_answers_fails(self):
+        results, out = run_approval(marked(refusal=None))
+        self.assertEqual(results, [True, False])
+        self.assertIn("not refused", out)
+
+    def test_another_error_is_not_the_refusal(self):
+        other = {"isError": True, "content": [{"type": "text", "text": "Tool get-env not found"}]}
+        self.assertEqual(run_approval(marked(refusal=other))[0], [True, False])
+
+    def test_a_refusal_with_the_server_down_fails(self):
+        results, out = run_approval(marked(echo=False))
+        self.assertEqual(results, [True, False])
+        self.assertIn("control not served", out)
+
+    def test_a_hidden_marked_tool_fails_the_listing(self):
+        self.assertEqual(run_approval(marked(list_get_env=False))[0], [False, True])
+
+    def test_the_refusal_needs_a_token_without_auth_time(self):
+        results, out = run_approval(marked(refusal=TOOL_REFUSAL), auth_time=True)
+        self.assertFalse(results[1])
+        self.assertIn("but the token has auth_time", out)
+
+    def test_a_gateway_that_answers_nothing_fails_both(self):
+        results, _ = run_approval(lambda g, url, headers: (503, {}, "upstream unavailable"))
+        self.assertEqual(results, [False, False])
+
+
+COMPANY_LOGIN = '<form id="kc-form-login" action="https://auth.lab.example.invalid/realms/acme/login-actions/authenticate?x=1&amp;y=2">'
+
+
+def company(asks_again=True, password="right", auth_time=True, refusal=TOOL_REFUSAL):
+    """The identity provider and the marked test server, for a person at company acme. `asks_again`
+    off: the company keeps its session and auth_time on a second max_age=0 sign-in."""
+    state = {"signed_in": False, "signed_at": None}
+    tools = marked(refusal=refusal)
+
+    def fetch_for(g):
+        def fetch(url, form=None):
+            if "/realms/mcp/protocol/openid-connect/auth?" in url:
+                assert "max_age=0" in url and "kc_idp_hint=acme" in url, url
+                if state["signed_in"] and not asks_again:
+                    return 302, {"location": "http://localhost:53682/callback?code=c"}, ""
+                return 200, {}, COMPANY_LOGIN
+            if "/realms/acme/login-actions/authenticate" in url:
+                assert "&amp;" not in url, url
+                if form != {"username": "worker", "password": password}:
+                    return 200, {}, COMPANY_LOGIN
+                state["signed_in"], state["signed_at"] = True, int(g.now)
+                return 302, {"location": "http://localhost:53682/callback?code=c&state=s"}, ""
+            return 404, {}, ""
+        return fetch
+
+    def answer(g, url, headers):
+        if url.endswith("/protocol/openid-connect/token"):
+            body = {"sub": "p", "aud": g.mcp, "exp": g.now + 300}
+            if auth_time:
+                body["auth_time"] = state["signed_at"]
+            tok = f"{acceptance.b64({'alg': 'RS256'})}.{acceptance.b64(body)}.{SIG}"
+            return 200, {}, json.dumps({"access_token": tok})
+        tok = headers.get("authorization", "").removeprefix("Bearer ")
+        if json.loads(g.data or "{}").get("params", {}).get("name") == "get-env" and "auth_time" in acceptance.claims(tok):
+            msg = json.loads(g.data)
+            return 200, {}, json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": (
+                refusal if refusal is not TOOL_REFUSAL and refusal is not None else
+                {"content": [{"type": "text", "text": "{}"}]})})
+        return tools(g, url, headers)
+    return fetch_for, answer
+
+
+def run_sign_in(fetch_for, answer, person=("acme", "worker", "right")):
+    g = Fake(answer)
+    g.browser = lambda: fetch_for(g)
+    with contextlib.redirect_stdout(io.StringIO()) as out:
+        acceptance.approval_with_sign_in(g, person)
+    return g, out.getvalue()
+
+
+class ApprovalSignInTest(unittest.TestCase):
+    def test_a_fresh_sign_in_is_served_and_max_age_asks_again(self):
+        g, out = run_sign_in(*company())
+        self.assertEqual(g.results, [True, True], out)
+        self.assertEqual(g.slept, [1.5])
+
+    def test_without_a_test_user_it_is_reported_as_not_run(self):
+        for person in ((None, None, None), ("acme", "worker", None), ("acme", "worker", "")):
+            g, out = run_sign_in(*company(), person=person)
+            self.assertEqual((g.results, g.not_run), ([], ["fresh sign-in"]))
+            self.assertIn("NOT RUN", out)
+
+    def test_a_company_that_does_not_ask_again_fails(self):
+        g, out = run_sign_in(*company(asks_again=False))
+        self.assertEqual(g.results, [True, False], out)
+        self.assertIn("auth_time not renewed", out)
+
+    def test_a_wrong_password_fails_and_is_named(self):
+        g, out = run_sign_in(*company(password="other"))
+        self.assertEqual(g.results, [False, False])
+        self.assertIn("wrong username or password", out)
+        self.assertNotIn("right", out.replace("served", ""))
+
+    def test_a_token_without_auth_time_fails(self):
+        g, out = run_sign_in(*company(auth_time=False))
+        self.assertFalse(g.results[0])
+        self.assertIn("auth_time missing or old", out)
+
+    def test_a_gateway_that_refuses_a_fresh_sign_in_fails(self):
+        g, out = run_sign_in(*company(refusal={"isError": True, "content": [{"type": "text", "text": (
+            "This tool needs a fresh sign-in")}]}))
+        self.assertFalse(g.results[0])
+        self.assertIn("refused", out)
+
+    def test_main_reads_the_test_user_from_the_environment(self):
+        env = {"MCP_SMOKE_SECRET": "x", "APPROVAL_COMPANY": "acme", "APPROVAL_USERNAME": "worker",
+               "APPROVAL_PASSWORD": "pw"}
+        with mock.patch.object(acceptance, "approval_with_sign_in") as signed, \
+                mock.patch.object(acceptance, "limits"), mock.patch.object(acceptance, "shared_count"), \
+                mock.patch.object(acceptance, "discovery"), mock.patch.object(acceptance, "sign_in"), \
+                mock.patch.object(acceptance, "let_through"), mock.patch.object(acceptance, "refuse"), \
+                mock.patch.object(acceptance, "approval"), mock.patch.dict(os.environ, env), \
+                contextlib.redirect_stdout(io.StringIO()):
+            acceptance.main(["--domain", DOMAIN, "--user-requests", "5", "--user-burst", "10",
+                             "--message-bytes", "1000"])
+        self.assertEqual(signed.call_args.args[1], ("acme", "worker", "pw"))
+
 
 LIMITS = {"user_requests_per_second": 5, "user_burst": 10, "message_bytes": 1000}
 REFUSED = ('{"jsonrpc":"2.0","id":1,"error":{"code":-32003,"message":"rate limit exceeded",'
@@ -462,6 +638,7 @@ class SharedCountTest(unittest.TestCase):
                 mock.patch.object(acceptance, "shared_count") as shared, \
                 mock.patch.object(acceptance, "discovery"), mock.patch.object(acceptance, "sign_in"), \
                 mock.patch.object(acceptance, "let_through"), mock.patch.object(acceptance, "refuse"), \
+                mock.patch.object(acceptance, "approval") as approval, \
                 mock.patch.dict(os.environ, {"MCP_SMOKE_SECRET": "x"}), \
                 contextlib.redirect_stdout(io.StringIO()):
             acceptance.main(["--domain", DOMAIN, "--user-requests", "5", "--user-burst", "10",
@@ -469,6 +646,7 @@ class SharedCountTest(unittest.TestCase):
         self.assertEqual(shared.call_args.args[1:], ({"user_requests_per_second": 5, "user_burst": 10,
                                                       "message_bytes": 1000}, RL, "tok"))
         lim.assert_called_once()
+        approval.assert_called_once()
 
 
 class LimitsFromTest(SettingsFile):

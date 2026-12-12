@@ -32,6 +32,7 @@ class FakeKeycloak:
     def __init__(self, issuer=ISSUER, page=companies.PAGE):
         self.profile = copy.deepcopy(DEFAULT_PROFILE)
         self.scope_mappers = [{"id": "aud", "name": "mcp-audience"}]
+        self.basic_mappers = [{"id": "sub", "name": "sub", "protocolMapper": "oidc-sub-mapper"}]
         self.link_action = {"alias": "idp_link", "name": "Linking Identity Provider", "enabled": True}
         self.flows = []
         self.executions = []
@@ -67,6 +68,15 @@ class FakeKeycloak:
             return ""
         if path.startswith(models + "/") and verb == "update":
             self.scope_mappers = [body if m["id"] == body["id"] else m for m in self.scope_mappers]
+            return ""
+        basic = "client-scopes/s-basic/protocol-mappers/models"
+        if path == basic:
+            if verb == "get":
+                return json.dumps(self.basic_mappers)
+            self.basic_mappers.append(dict(body, id=f"b{len(self.basic_mappers)}"))
+            return ""
+        if path.startswith(basic + "/") and verb == "update":
+            self.basic_mappers = [body if m["id"] == body["id"] else m for m in self.basic_mappers]
             return ""
         if path == "authentication/required-actions/idp_link":
             if verb == "update":
@@ -188,6 +198,24 @@ class PrepareTest(unittest.TestCase):
         self.assertEqual([a for a in kc.profile["attributes"] if a["name"] == "company"],
                          [companies.COMPANY_ATTRIBUTE])
 
+    def test_the_auth_time_claim_is_added_to_the_basic_scope_corrected_and_never_doubled(self):
+        kc = FakeKeycloak()
+        self.prepare(kc)
+        self.assertEqual([m["name"] for m in kc.basic_mappers], ["sub", "auth_time"])
+        self.assertTrue(companies.same(kc.basic_mappers[1], companies.AUTH_TIME_CLAIM))
+        kc.basic_mappers[1]["config"]["access.token.claim"] = "false"
+        self.prepare(kc)
+        self.assertEqual(kc.writes[-1][0:2], ("update", "client-scopes/s-basic/protocol-mappers/models/b1"))
+        self.assertTrue(companies.same(kc.basic_mappers[1], companies.AUTH_TIME_CLAIM))
+        kc.writes.clear()
+        self.prepare(kc)
+        self.assertEqual([w for w in kc.writes if "s-basic" in w[1]], [])
+        kc.basic_mappers.append(dict(companies.AUTH_TIME_CLAIM, id="b9"))
+        kc.writes.clear()
+        with self.assertRaisesRegex(companies.Failed, "client scope basic has 2 mappers named auth_time"):
+            self.prepare(kc)
+        self.assertEqual(kc.writes, [])
+
     def test_the_claim_is_added_to_an_existing_mcp_scope(self):
         kc = FakeKeycloak()
         self.prepare(kc)
@@ -297,6 +325,7 @@ class LinkTest(unittest.TestCase):
         self.assertEqual((c["validateSignature"], c["useJwksUrl"]), ("true", "true"))
         self.assertEqual((c["pkceEnabled"], c["pkceMethod"]), ("true", "S256"))
         self.assertEqual(c["jwksUrl"], ISSUER + "/certs")
+        self.assertEqual(c["passMaxAge"], "true")
 
     def test_the_company_comes_from_the_link_on_every_sign_in(self):
         kc = FakeKeycloak()
@@ -600,6 +629,18 @@ class SwitchTest(unittest.TestCase):
             companies.switch(kc.run, lambda line: None, "acme", True)
         self.assertFalse(kc.providers["acme"]["enabled"])
 
+    def test_enable_needs_max_age_passed_on(self):
+        kc = FakeKeycloak()
+        link(kc)
+        del kc.providers["acme"]["config"]["passMaxAge"]
+        with self.assertRaisesRegex(companies.Failed, "does not pass max_age on"):
+            companies.switch(kc.run, lambda line: None, "acme", True)
+        self.assertFalse(kc.providers["acme"]["enabled"])
+        link(kc)
+        self.assertEqual(kc.providers["acme"]["config"]["passMaxAge"], "true")
+        companies.switch(kc.run, lambda line: None, "acme", True)
+        self.assertTrue(kc.providers["acme"]["enabled"])
+
     def test_enable_needs_a_basic_flow(self):
         kc = FakeKeycloak()
         link(kc)
@@ -662,7 +703,8 @@ class ListTest(unittest.TestCase):
         kc.writes.clear()
         companies.listing(kc.run, lines.append)
         self.assertEqual(lines, [f"acme: company=acme, enabled, issuer {ISSUER}",
-                                 "stray: company=NOT LINKED (0 company mappers), disabled, issuer https://x.example.invalid"])
+                                 "stray: company=NOT LINKED (0 company mappers), disabled, issuer "
+                                 "https://x.example.invalid, max_age NOT PASSED ON"])
         self.assertEqual(kc.writes, [])
 
 
@@ -676,6 +718,13 @@ class RealmTest(unittest.TestCase):
         scope = [s for s in realm["clientScopes"] if s["name"] == "mcp"][0]
         self.assertEqual([m for m in scope["protocolMappers"] if m["name"] == "company"],
                          [companies.COMPANY_CLAIM])
+
+    def test_the_basic_scope_holds_the_tools_auth_time_claim(self):
+        with open(os.path.join(ROOT, "modules", "identity", "base", "realm.json"), encoding="utf-8") as f:
+            realm = json.load(f)
+        scope = [s for s in realm["clientScopes"] if s["name"] == "basic"][0]
+        self.assertEqual([m for m in scope["protocolMappers"] if m["name"] == "auth_time"],
+                         [companies.AUTH_TIME_CLAIM])
 
     def test_no_client_takes_a_password_alone(self):
         # Keycloak's built-in admin-cli allows the password grant unless the realm declares it.

@@ -22,6 +22,7 @@ VALUES = {
     # The shared count's windows are whole minutes: a minute's sustained calls plus one burst.
     "PLATFORM_LIMITS_USER_PER_MINUTE": lambda s: per_minute(s["limits"], "user"),
     "PLATFORM_LIMITS_COMPANY_PER_MINUTE": lambda s: per_minute(s["limits"], "company"),
+    "PLATFORM_APPROVAL_MAX_AGE": lambda s: str(s["approval"]["max_age"]),
 }
 
 

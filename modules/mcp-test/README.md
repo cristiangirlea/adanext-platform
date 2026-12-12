@@ -37,6 +37,13 @@ Streamable HTTP, served at `https://mcp.<domain>/mcp`.
   presents the gateway's client certificate (`agentgateway-backend-client`, the gateway module) and
   checks the server's against the internal CA.
 
+- AgentgatewayPolicy `mcp-test-approval` ([base/approval.yaml](base/approval.yaml)), which marks
+  the tool `get-env` for approval (decision 0021): a call to it is passed on only with a token
+  whose `auth_time` is at most `approval.max_age` seconds old. A token without `auth_time` (a
+  service account) is refused it; the refusal is a tool error that asks for a fresh sign-in
+  (OpenID Connect `max_age=0`). The tool stays listed, and other tools are unchanged. A module
+  of your own marks its tools the same way, on its own backend.
+
 It needs the [certificates](../certificates/) module for the issuer `platform-internal`.
 
 It is for testing the platform; leave it out of a platform that serves real users.
@@ -51,7 +58,7 @@ target; then run the gateway module's acceptance check.
 
 ## Values
 
-None.
+`PLATFORM_APPROVAL_MAX_AGE` (`approval.max_age`): how recent a sign-in a marked tool needs.
 
 ## Secrets
 

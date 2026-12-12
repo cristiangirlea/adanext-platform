@@ -153,7 +153,14 @@ those calls are counted in the shared count.
   from `--user-requests`, `--user-burst` and `--message-bytes`, else `[limits]` in
   `config/platform.local.toml`.
 - The registration probe uses a redirect URI no client may have, so even an open registration
-  would leave no client behind. It needs Python 3.11+ and nothing else, changes
+  would leave no client behind.
+- Tools marked for approval (decision 0021): the test server's `get-env` stays listed and is
+  refused to the acceptance client, whose tokens carry no `auth_time`, while `echo` is still
+  served. With `APPROVAL_COMPANY`, `APPROVAL_USERNAME` and `APPROVAL_PASSWORD` set for a test user
+  at a linked company, it also signs that user in as a client would (`kc_idp_hint`, `max_age=0`,
+  PKCE), checks that `get-env` is served with the fresh token, and signs in again to check that
+  the company asks again and `auth_time` is renewed. Without them that check is reported as not
+  run. The password is read from the environment only and never printed. It needs Python 3.11+ and nothing else, changes
 nothing, and takes about 90 seconds (it waits for a token to expire):
 
 ```sh
