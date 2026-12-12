@@ -53,15 +53,16 @@ spec:
           command: [node, /app/node_modules/@modelcontextprotocol/server-everything/dist/index.js, streamableHttp]
           env:
             - {name: PORT, value: "3001"}
-            # It binds loopback by default; the gateway reaches it through the Service.
-            - {name: HOST, value: 0.0.0.0}
+            # Loopback only: the gateway reaches it through the TLS sidecar below (decision 0020).
+            - {name: HOST, value: 127.0.0.1}
             # gzip-file-as-resource fetches any public URL unless names are listed: list none that resolve.
             - {name: GZIP_ALLOWED_DOMAINS, value: example.invalid}
-          ports:
-            - {name: mcp, containerPort: 3001}
+          # A probe from the node cannot reach a loopback port: the probe connects from the pod.
           readinessProbe:
-            tcpSocket: {port: mcp}
-            periodSeconds: 5
+            exec:
+              command: [node, -e, "require('net').connect(3001, '127.0.0.1').on('connect', () => process.exit(0)).on('error', () => process.exit(1))"]
+            periodSeconds: 10
+            timeoutSeconds: 5
           resources:
             requests: {cpu: 20m, memory: 64Mi}
             limits: {memory: 256Mi}
@@ -71,12 +72,45 @@ spec:
               drop: [ALL]
           volumeMounts:
             - {name: app, mountPath: /app, readOnly: true}
+        # Mutual TLS in front of the server (decision 0020): it accepts only the gateway's client
+        # certificate from the internal CA and passes the call to the server on loopback.
+        - name: tls
+          image: nginxinc/nginx-unprivileged:1.30.6-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+          command: [sh, /etc/nginx/mtls/run.sh]
+          ports:
+            - {name: mcp, containerPort: 3443}
+          readinessProbe:
+            tcpSocket: {port: mcp}
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 5m, memory: 16Mi}
+            limits: {memory: 64Mi}
+          securityContext:
+            runAsUser: 101
+            runAsGroup: 101
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: tls-config, mountPath: /etc/nginx/mtls, readOnly: true}
+            - {name: tls-certificate, mountPath: /etc/tls, readOnly: true}
+            - {name: tls-tmp, mountPath: /tmp}
       volumes:
         - name: src
           configMap:
             name: mcp-test-packages
         - name: app
           emptyDir: {}
+        - name: tls-config
+          configMap:
+            name: mcp-test-tls
+        # Mounted whole, not by subPath, so a renewed certificate reaches the sidecar, which reloads.
+        - name: tls-certificate
+          secret:
+            secretName: mcp-everything-tls
+        - name: tls-tmp
+          emptyDir: {sizeLimit: 16Mi}
 ---
 apiVersion: v1
 kind: Service
@@ -87,7 +121,7 @@ spec:
   selector:
     app: mcp-everything
   ports:
-    - {name: mcp, port: 3001, targetPort: mcp}
+    - {name: mcp, port: 3443, targetPort: mcp}
 ---
 # Only the gateway's proxy may call the test server: any other pod, even in the gateway's
 # namespace, would skip the token check.
@@ -108,7 +142,7 @@ spec:
             matchLabels:
               gateway.networking.k8s.io/gateway-name: agentgateway-proxy
       ports:
-        - {port: 3001}
+        - {port: 3443}
 ---
 # What the server's pod reaches; anything else is refused. A policy applies to the whole pod, so
 # the server may reach the npm registry too, though only its install step needs it.

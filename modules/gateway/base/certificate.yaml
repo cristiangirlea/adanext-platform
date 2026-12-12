@@ -17,3 +17,29 @@ spec:
     name: platform
     kind: ClusterIssuer
     group: cert-manager.io
+---
+# The gateway's client certificate for its backends, from the internal issuer (decision 0020).
+# Each backend accepts a call only with a certificate from that CA naming the gateway; its usage is
+# client authentication only, so it cannot serve as a backend's certificate. The Secret's ca.crt
+# is the internal CA, which the gateway checks each backend's certificate against.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: agentgateway-backend-client
+  namespace: agentgateway-system
+spec:
+  secretName: agentgateway-backend-client
+  commonName: agentgateway-proxy.agentgateway-system.svc.cluster.local
+  dnsNames:
+    - agentgateway-proxy.agentgateway-system.svc.cluster.local
+  usages:
+    - client auth
+    - digital signature
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    name: platform-internal
+    kind: ClusterIssuer
+    group: cert-manager.io

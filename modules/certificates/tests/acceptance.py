@@ -1,8 +1,8 @@
 """The certificates module's acceptance check, against a running cluster, read-only (kubectl get and
 one TLS connection per host; it changes nothing and reads no Secret):
 
-- the ClusterIssuer platform is ready;
-- every Certificate issued by platform is ready and stays valid for at least a week (cert-manager
+- the ClusterIssuers platform and platform-internal are ready;
+- every Certificate issued by either is ready and stays valid for at least a week (cert-manager
   renews it well before that);
 - every host a Certificate from platform names, and every host given with --expect, has an
   Ingress TLS entry, and every TLS entry for it names the Secret of a Certificate from platform in
@@ -30,6 +30,9 @@ import subprocess
 import sys
 
 ISSUER = "platform"
+# The issuer for cluster service names (decision 0020): its certificates are checked for readiness
+# only, since no Ingress serves them.
+INTERNAL = "platform-internal"
 MIN_VALID = datetime.timedelta(days=7)
 
 
@@ -55,9 +58,9 @@ def ready(obj):
                for c in obj.get("status", {}).get("conditions", []))
 
 
-def from_platform(cert):
+def from_platform(cert, issuer=ISSUER):
     ref = cert.get("spec", {}).get("issuerRef", {})
-    return (ref.get("name") == ISSUER and ref.get("kind") == "ClusterIssuer"
+    return (ref.get("name") == issuer and ref.get("kind") == "ClusterIssuer"
             and ref.get("group", "cert-manager.io") == "cert-manager.io")
 
 
@@ -82,12 +85,13 @@ def check(run, connect, now=None, expect=()):
     `connect(host)` returns the served certificate's expiry once the CA verifies it, or raises Failed."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     results = []
-    issuer = json.loads(run(["get", "clusterissuers.cert-manager.io", ISSUER, "-o", "json"]))
-    results.append((f"issuer {ISSUER} ready", ready(issuer), "Ready" if ready(issuer) else "not Ready"))
+    for name in (ISSUER, INTERNAL):
+        issuer = json.loads(run(["get", "clusterissuers.cert-manager.io", name, "-o", "json"]))
+        results.append((f"issuer {name} ready", ready(issuer), "Ready" if ready(issuer) else "not Ready"))
 
     items = json.loads(run(["get", "certificates.cert-manager.io", "-A", "-o", "json"])).get("items", [])
     certs = [c for c in items if from_platform(c)]
-    for c in certs:
+    for c in certs + [c for c in items if from_platform(c, INTERNAL)]:
         name = f"{c['metadata'].get('namespace')}/{c['metadata']['name']}"
         not_after = c.get("status", {}).get("notAfter")
         try:

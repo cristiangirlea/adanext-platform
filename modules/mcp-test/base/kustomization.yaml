@@ -2,6 +2,7 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - server.yaml
+  - certificate.yaml
   - route.yaml
 configMapGenerator:
   - name: mcp-test-packages
@@ -9,3 +10,8 @@ configMapGenerator:
     files:
       - packages/package.json
       - packages/package-lock.json
+  - name: mcp-test-tls
+    namespace: mcp-test
+    files:
+      - nginx.conf=tls.conf
+      - run.sh=tls-run.sh

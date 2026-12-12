@@ -1,5 +1,5 @@
 name = "certificates"
-description = "The issuer every module requests its TLS certificates from (platform): on the local profile, a CA of the cluster's own, limited to the platform's domain."
+description = "The issuers every module requests its TLS certificates from: platform for names under the platform's domain and platform-internal for cluster service names; on the local profile, CAs of the cluster's own."
 needs = ["cert-manager"]
 provides = ["certificate-issuer"]
 values = ["PLATFORM_DOMAIN"]

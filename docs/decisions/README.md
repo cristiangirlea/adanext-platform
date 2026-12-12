@@ -24,3 +24,4 @@ it. A decision is changed by a new record that supersedes the old one, never by 
 | [0017](0017-one-shared-count-for-every-gateway-replica.md) | One shared count for every gateway replica, and a second replica | Accepted |
 | [0018](0018-egress-per-workload.md) | Each workload may reach only what it needs | Superseded in part by 0019 |
 | [0019](0019-port-443-outside-the-cluster.md) | Workloads that reach outside the cluster get TCP 443 outside the private ranges only | Accepted |
+| [0020](0020-mutual-tls-between-the-gateway-and-its-backends.md) | The gateway and its backends use mutual TLS, with a TLS sidecar per backend and an internal CA | Accepted |

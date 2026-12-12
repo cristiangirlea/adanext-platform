@@ -1,6 +1,6 @@
 name = "mcp-test"
 description = "A small MCP server behind the gateway, which the gateway's acceptance check calls."
-needs = ["gateway"]
+needs = ["gateway", "certificates"]
 provides = ["mcp-test-server"]
 values = []
 profiles = ["local"]

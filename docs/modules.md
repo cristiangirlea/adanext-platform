@@ -47,7 +47,7 @@ every value it lists. Each value comes from the configuration:
 | Value | From the configuration |
 |---|---|
 | `PLATFORM_PROFILE` | `profile` |
-| `PLATFORM_DOMAIN` | `cluster.domain` |
+| `PLATFORM_DOMAIN` | `cluster.domain` (not overlapping `svc.cluster.local`) |
 | `PLATFORM_MODULES` | `modules.enabled`, comma-separated |
 | `PLATFORM_SLO_AVAILABILITY` | `slo.availability`, such as `0.995` |
 | `PLATFORM_SLO_LATENCY_SECONDS` | `slo.latency_seconds`, written as the metrics store writes a histogram bound (`1`, `2.5`) |
