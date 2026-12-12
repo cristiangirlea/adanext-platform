@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import subprocess
 import unittest
 from unittest import mock
@@ -156,6 +157,28 @@ class PrepareTest(unittest.TestCase):
         self.assertEqual(kc.profile["attributes"][-1]["permissions"],
                          {"view": ["admin", "user"], "edit": ["admin"]})
         self.assertEqual(kc.profile["groups"], DEFAULT_PROFILE["groups"])
+
+    def test_an_installed_realm_gets_the_reserved_name_refused_by_prepare_once(self):
+        kc = FakeKeycloak()
+        old = copy.deepcopy(companies.COMPANY_ATTRIBUTE)
+        old["validations"] = {"pattern": {"pattern": "^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$",
+                                          "error-message": "A company is a lowercase name."}}
+        kc.profile["attributes"].append(old)
+        self.prepare(kc)
+        (stored,) = [a for a in kc.profile["attributes"] if a["name"] == "company"]
+        self.assertEqual(stored["validations"]["pattern"]["pattern"], "^(?!unknown$)[a-z]([a-z0-9-]{0,38}[a-z0-9])?$")
+        kc.writes.clear()
+        self.prepare(kc)
+        self.assertEqual([w for w in kc.writes if w[1] == "users/profile"], [])
+
+    def test_the_attribute_accepts_the_names_the_tool_accepts(self):
+        """Keycloak checks the whole value against this pattern (Java regex; the lookahead reads the
+        same in Python), so a user's company is always one the tool could link."""
+        pattern = re.compile(companies.COMPANY_ATTRIBUTE["validations"]["pattern"]["pattern"])
+        for name in ("acme", "a", "a1", "acme-ltd", "a" * 40, "unknownx", "xunknown", "unknown-ltd", "unknow"):
+            self.assertTrue(pattern.fullmatch(name), name)
+        for name in ("unknown", "Acme", "1acme", "acme-", "ac_me", "a" * 41, "", "acme.x", "unknown\n"):
+            self.assertFalse(pattern.fullmatch(name), name)
 
     def test_a_company_attribute_users_can_edit_is_corrected_and_never_doubled(self):
         kc = FakeKeycloak()
@@ -449,7 +472,7 @@ class LinkTest(unittest.TestCase):
         self.assertTrue(kc.providers["acme"]["enabled"])
 
     def test_bad_companies_are_refused_before_anything_is_written(self):
-        for bad in ("Acme", "1acme", "acme-", "ac_me", "a" * 41, "", "acme.x", "acmé"):
+        for bad in ("Acme", "1acme", "acme-", "ac_me", "a" * 41, "", "acme.x", "acmé", "unknown"):
             kc = FakeKeycloak()
             with self.assertRaises(companies.Failed, msg=bad):
                 link(kc, company=bad)
@@ -613,6 +636,19 @@ class SwitchTest(unittest.TestCase):
         companies.switch(kc.run, lambda line: None, "acme", False)
         self.assertFalse(kc.providers["acme"]["enabled"])
 
+    def test_the_reserved_name_cannot_be_switched_on_but_an_old_link_can_be_switched_off(self):
+        kc = FakeKeycloak()
+        kc.providers["unknown"] = {"alias": "unknown", "enabled": True}
+        with self.assertRaisesRegex(companies.Failed, "^--company unknown: reserved"):
+            companies.switch(kc.run, lambda line: None, "unknown", True)
+        self.assertEqual(kc.writes, [])
+        companies.switch(kc.run, lambda line: None, "unknown", False)
+        self.assertFalse(kc.providers["unknown"]["enabled"])
+
+    def test_disabling_the_reserved_name_without_a_provider_says_there_is_none(self):
+        with self.assertRaisesRegex(companies.Failed, "^no provider named unknown to disable$"):
+            companies.switch(FakeKeycloak().run, lambda line: None, "unknown", False)
+
     def test_an_unknown_company_is_refused(self):
         with self.assertRaisesRegex(companies.Failed, "has no provider"):
             companies.switch(FakeKeycloak().run, lambda line: None, "acme", True)
@@ -707,6 +743,23 @@ class KcadmTest(unittest.TestCase):
         with mock.patch.object(companies.subprocess, "run", side_effect=FileNotFoundError("kubectl")):
             with self.assertRaises(companies.Failed):
                 companies.kcadm(None, "p")(["get", "x"])
+
+    def test_main_refuses_the_reserved_name_in_one_line_before_any_call(self):
+        def never(context, pod):
+            def run(args, body=None):
+                raise AssertionError(f"called kcadm.sh {args}")
+            return run
+        for argv in (["link", "--company", "unknown", "--issuer", ISSUER, "--client-id", "platform"],
+                     ["enable", "--company", "unknown"]):
+            with self.subTest(argv=argv[0]):
+                out, err = io.StringIO(), io.StringIO()
+                with mock.patch.object(companies, "kcadm", never), mock.patch.object(companies, "vault_check", lambda c: None), \
+                        contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
+                    code = companies.main(["--pod", "p"] + argv)
+                self.assertEqual(code, 1)
+                self.assertEqual(out.getvalue(), "")
+                self.assertEqual(err.getvalue().count("\n"), 1, err.getvalue())
+                self.assertIn("--company unknown: reserved", err.getvalue())
 
     def test_main_reports_a_failure_on_stderr_with_exit_one(self):
         def broken(context, pod):

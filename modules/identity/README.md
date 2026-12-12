@@ -96,6 +96,11 @@ that link, whatever the provider sends. A brokered user is `<company>.<subject>`
 never linked by email or by the user, and a first sign-in whose username or email already exists
 is refused. One issuer serves one company, and a company keeps its issuer.
 
+A company's name is lowercase letters, digits and dashes, starting with a letter and not ending
+with a dash, at most 40 characters: it is also the provider's alias. `unknown` is reserved: the gateway's metrics, traces
+and access log label a call without a company `unknown`, so a company of that name would be counted
+with them. The tool refuses it, and so does the `company` attribute.
+
 Email addresses are unique in the realm, so a first sign-in is also refused when the provider
 sends an address another account already has. A provider that sends addresses that are not its
 own people's can therefore keep those people (of any company) from signing in for the first time:
@@ -372,6 +377,22 @@ with its name.
     && k get "clients/$id" \
          --fields clientId,directAccessGrantsEnabled,standardFlowEnabled,implicitFlowEnabled,serviceAccountsEnabled
   ```
+
+- **`unknown` is not a company name.** Run `prepare` again
+  (`python modules/identity/admin/companies.py --pod <pod> prepare`): it sets the `company`
+  attribute's pattern that refuses it for new values. It changes no provider, user or session.
+
+  If a company was linked as `unknown`, move it as a migration (Adding a company): until its
+  provider is gone, a sign-in through it still sets `company` to `unknown`, and the provider keeps
+  its issuer, so `link` refuses that issuer under another name. `disable --company unknown` (the
+  one command that still takes the name); sign its users out (signing out ends their Keycloak
+  sessions; an access token already issued still works for the rest of its 5-minute lifetime,
+  plus the gateway's allowance for clock skew);
+  remove its users, since a first sign-in through the new link is refused while an account with the
+  same email exists: their usernames start `unknown.`, but remove only an account whose
+  `k get users/<id>/federated-identity` lists `identityProvider` `unknown`, so no local account
+  with that prefix goes; remove the provider (`k delete identity-provider/instances/unknown`, with
+  `k` as above); then link the company under its new name.
 
 ## Upgrading from the development-mode version
 
