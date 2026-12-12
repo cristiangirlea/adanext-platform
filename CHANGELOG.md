@@ -152,6 +152,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Any other connection they open is refused. Decision record 0018.
 - The gateway module's headless Service `agentgateway-proxy-metrics`, which lists every proxy
   replica (ready or not) on its metrics port, so the telemetry collector finds them by name.
+- Limits on what Keycloak, Alertmanager and the MCP test server reach: the cluster's DNS, their
+  destinations inside the cluster, and TCP 443 on addresses outside the private, shared, loopback
+  and link-local ranges (for the companies' identity providers, the alert receivers and the npm
+  registry). Any other connection they open is refused. Decision record 0019.
 
 ### Changed
 
@@ -212,6 +216,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   mounted. It reaches only the cluster's DNS, the gateway's metrics port, the stores, Keycloak, the
   identity database's instances and the rate-limit service; any other connection it opens is
   refused.
+- After this update, a company identity provider, an alert receiver or a package mirror on a
+  private address, or on a port other than 443, is refused until you add an egress rule for it in
+  your profile (decision record 0019). Give alert receivers as `https://` addresses on the default
+  port.
 
 ### Fixed
 
