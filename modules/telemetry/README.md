@@ -160,6 +160,7 @@ It needs the gateway and the three stores. Settings written before the log store
   | Alert | Fires when |
   |---|---|
   | `GatewayMetricsMissing`, `GatewayDown` (critical) | no gateway is scraped for 10 minutes; a gateway pod does not answer for 5 |
+  | `GatewayReplicasMissing` | fewer than the gateway module's 2 replicas have answered their metrics scrape for 10 minutes (none counts as 0); a replica that cannot be scheduled has no address, so it is never listed |
   | `GatewaySendsNoMetrics` | a gateway pod answers its scrape with none of the metrics the collector keeps, for 10 minutes |
   | `GatewayErrors` | more than 5% of requests end with a 5xx status for 10 minutes, with some traffic |
   | `GatewayAvailabilityBudgetBurningFast`, `GatewayLatencyBudgetBurningFast` (critical) | over the last hour and over the last 5 minutes alike, the objective's errors spend at least 2% of its 14-day budget an hour, for 2 minutes |
