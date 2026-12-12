@@ -57,8 +57,10 @@ by commit and digest). It keeps its counts in an in-memory store (Valkey `9.2.2`
   turn of a minute. The replicas' buckets still shape each burst.
 - **Fail open.** If the service, or its store, does not answer, the gateway lets the call through
   and keeps to its own buckets (measured): the limits then hold per replica, not shared. While
-  the service is not ready, the telemetry module's `RateLimitDown` says so; a gateway that cannot
-  reach a ready service only logs a warning per call.
+  the service is not ready, the telemetry module's `RateLimitDown` says so. While it is ready but
+  the gateway serves calls and the service counts none (a removed ReferenceGrant, a changed network
+  policy, a policy whose reference does not resolve), `RateLimitUnreachable` says so, and the
+  gateway logs a warning per call.
 
 ## Scaling
 

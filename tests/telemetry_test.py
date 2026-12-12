@@ -7,11 +7,14 @@ import json
 import os
 import re
 import subprocess
+import sys
 import importlib.util
 import itertools
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+from platformctl.settings import GATEWAY_BOUNDS  # noqa: E402
 TELEMETRY = os.path.join(ROOT, "modules", "telemetry")
 METRICS = os.path.join(ROOT, "modules", "metrics")
 TRACES = os.path.join(ROOT, "modules", "traces")
@@ -492,7 +495,8 @@ class RenderTest(unittest.TestCase):
     def setUpClass(cls):
         out = {}
         for name, module in (("telemetry", TELEMETRY), ("metrics", METRICS), ("traces", TRACES), ("logs", LOGS),
-                             ("gateway", os.path.join(ROOT, "modules", "gateway"))):
+                             ("gateway", os.path.join(ROOT, "modules", "gateway")),
+                             ("ratelimit", os.path.join(ROOT, "modules", "ratelimit"))):
             r = subprocess.run(["kubectl", "kustomize", os.path.join(module, "profiles", "local")],
                                capture_output=True, text=True, timeout=120)
             if r.returncode != 0:
@@ -555,6 +559,38 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(rule["expr"], '(count(up{job="gateway"} == 1) or vector(0)) < 2'
                                        ' unless on () absent(up{job="collector"})')
         self.assertIn("Fewer than 2 gateway replicas", rule["annotations"]["description"])
+
+    def test_the_unreached_count_alert_reads_what_the_gateway_and_the_service_report(self):
+        """The rule compares the gateway's calls with the service's answers, and names the objects that
+        let the gateway reach the service: each must still be there."""
+        with open(os.path.join(TELEMETRY, "base", "rules.json"), encoding="utf-8") as f:
+            rules = {r["alert"]: r for g in json.load(f)["groups"] for r in g["rules"] if "alert" in r}
+        rule = rules["RateLimitUnreachable"]
+        answers = 'ratelimit_service_response_time_seconds_count{job="ratelimit",grpc_method="ShouldRateLimit"}'
+        self.assertEqual(rule["expr"],
+                         'sum(increase(agentgateway_request_duration_seconds_bucket'
+                         '{job="gateway",route!="unknown",reason!~"JwtAuth|DirectResponse|Overload|RateLimit",le="10"}[10m])) >= 10'
+                         f' and on () ((sum(increase({answers}[11m])) or vector(0))'
+                         f' + (sum(last_over_time({answers}[11m]) unless {answers} offset 11m) or vector(0))) == 0'
+                         ' and on () count(up{job="ratelimit"} == 1) > 0 unless on () absent(up{job="collector"})')
+        # A bound of the gateway's duration histogram.
+        self.assertIn(10.0, GATEWAY_BOUNDS)
+        # The collector keeps the service's answers and, for the ratelimit job, their method.
+        self.assertIn("ratelimit_service_response_time_seconds", HEALTH_CHECK.FAMILIES["ratelimit"])
+        self.assertIn('keep_matching_keys(datapoint.attributes, "^(grpc_method|pool)$") '
+                      'where resource.attributes["service.name"] == "ratelimit"', json.dumps(collector()).replace('\\"', '"'))
+        # The whole Gateway asks the ratelimit Service's gRPC port and lets a call through when it cannot.
+        policy = self.one("gateway", "AgentgatewayPolicy", "mcp-limits")
+        self.assertIn("\n  targetRefs:\n  - group: gateway.networking.k8s.io\n    kind: Gateway\n"
+                      "    name: agentgateway-proxy\n", policy)
+        self.assertRegex(policy, r"\n      global:\n        backendRef:\n          kind: Service\n"
+                                 r"          name: ratelimit\n          namespace: ratelimit\n          port: 8081\n")
+        self.assertIn("\n        failureMode: FailOpen\n", policy)
+        description = rule["annotations"]["description"]
+        for kind, name in (("ReferenceGrant", "agentgateway-ratelimit"), ("NetworkPolicy", "ratelimit")):
+            self.one("ratelimit", kind, name)
+            self.assertIn(f"`{name}`", description)
+        self.assertIn("`mcp-limits`", description)
 
     def test_the_gateway_names_its_proxy_pods_for_the_collector(self):
         svc = self.one("gateway", "Service", "agentgateway-proxy-metrics")

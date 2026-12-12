@@ -61,8 +61,9 @@ for all replicas by the [ratelimit](../ratelimit/) module's service: for each us
 a one-minute window holds `requests_per_second × 60 + burst` calls. A call it refuses gets the same
 answer as one a bucket refuses. If the service does not answer, the call goes on (fail open) and
 each replica's buckets are the limit until it is back. While the service is not ready the telemetry
-module's `RateLimitDown` says so; a replica that cannot reach a ready service only logs a warning
-per call. The ratelimit module's README says how the counts work.
+module's `RateLimitDown` says so; while it is ready but counts none of the calls the gateway serves,
+`RateLimitUnreachable` does, and the gateway logs a warning per call. The ratelimit module's README
+says how the counts work.
 
 What the pinned gateway does, measured against a test server:
 
@@ -80,6 +81,11 @@ So a refused call is visible by its reason, not its status: the telemetry module
 The service-level objectives leave refused calls out: the platform did not fail them, and a client
 retrying in a loop must not hide real failures among thousands of refusals, nor spend the latency
 budget when a slow upload is refused late (decision 0016).
+
+Two more reasons come before the limits, in the pinned gateway's source: the resource metadata
+(`/.well-known/oauth-protected-resource`) that `mcp-auth` answers itself, without a token, is
+counted with `reason="DirectResponse"`, and a path no route matches with `status="404"`,
+`reason="NotFound"` and `route="unknown"`. Neither is charged to a bucket.
 
 Limits to know:
 

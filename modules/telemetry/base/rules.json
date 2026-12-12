@@ -748,6 +748,18 @@
             "summary": "The shared rate-limit count is not ready.",
             "description": "For 5 minutes the collector has found no ready rate-limit service that answers it. Its health check fails while its store does not answer. If the service is not ready, the gateway's replicas let calls through on their own buckets only, and each user and each company may send up to the limits once per gateway replica. If the service and its store run, check that the ratelimit module's network policy admits the collector."
           }
+        },
+        {
+          "alert": "RateLimitUnreachable",
+          "expr": "sum(increase(agentgateway_request_duration_seconds_bucket{job=\"gateway\",route!=\"unknown\",reason!~\"JwtAuth|DirectResponse|Overload|RateLimit\",le=\"10\"}[10m])) >= 10 and on () ((sum(increase(ratelimit_service_response_time_seconds_count{job=\"ratelimit\",grpc_method=\"ShouldRateLimit\"}[11m])) or vector(0)) + (sum(last_over_time(ratelimit_service_response_time_seconds_count{job=\"ratelimit\",grpc_method=\"ShouldRateLimit\"}[11m]) unless ratelimit_service_response_time_seconds_count{job=\"ratelimit\",grpc_method=\"ShouldRateLimit\"} offset 11m) or vector(0))) == 0 and on () count(up{job=\"ratelimit\"} == 1) > 0 unless on () absent(up{job=\"collector\"})",
+          "for": "5m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "The gateway serves calls but the shared rate-limit count answers none.",
+            "description": "The gateway ended {{ printf \"%.0f\" $value }} calls within 10 seconds in the last 10 minutes that matched a route and passed its token check and its own buckets, and a ready rate-limit service counted none of them, for 5 minutes. The gateway lets those calls through on each replica's buckets only (fail open), so each user and each company may send up to the limits once per gateway replica. Check the gateway's limits policy (`mcp-limits`), the ReferenceGrant `agentgateway-ratelimit` in `ratelimit` that lets it use the `ratelimit` Service, and that module's network policy `ratelimit`; the gateway logs a warning for each call it could not count."
+          }
         }
       ]
     }
