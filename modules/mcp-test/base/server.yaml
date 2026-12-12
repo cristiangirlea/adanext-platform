@@ -109,3 +109,41 @@ spec:
               gateway.networking.k8s.io/gateway-name: agentgateway-proxy
       ports:
         - {port: 3001}
+---
+# What the server's pod reaches; anything else is refused. A policy applies to the whole pod, so
+# the server may reach the npm registry too, though only its install step needs it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mcp-everything-egress
+  namespace: mcp-test
+spec:
+  podSelector:
+    matchLabels:
+      app: mcp-everything
+  policyTypes: [Egress]
+  egress:
+    # The cluster's DNS, for the registry's name.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    # The npm registry, outside the cluster: TCP 443 to any address outside the private, shared,
+    # loopback and link-local ranges, where a cluster's nodes, pods and Services and a cloud's
+    # metadata endpoint usually are; this filters addresses and a port, not names or protocols
+    # (decision 0019).
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16]
+        - ipBlock:
+            cidr: "::/0"
+            except: ["::1/128", "fc00::/8", "fd00::/9", "fd80::/9", "fe80::/10"]
+      ports:
+        - {protocol: TCP, port: 443}

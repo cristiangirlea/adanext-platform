@@ -24,8 +24,11 @@ which none of them can report themselves
     and a memory limit, without a service account token, and with no peers (one replica).
 - Service `alertmanager` (port 9093), inside the cluster only. The metrics store finds it by this
   name.
-- NetworkPolicy `alertmanager`: only the metrics store reaches it. Its notifications leave the
-  cluster, so egress is not limited.
+- NetworkPolicy `alertmanager`: only the metrics store reaches it. It reaches only the cluster's
+  DNS and, for the receivers, TCP 443 on addresses outside the private, shared, loopback and link-local ranges; any other connection it opens is refused
+  (decision 0019). The policy filters addresses and the port, not the protocol: give `url` and
+  `watchdog-url` as `https://` addresses on the default port. A receiver on a private network or
+  another port needs an egress rule added in your profile.
 - ConfigMap `rules-alerts` in namespace `metrics`: the Watchdog rule, which the metrics store loads.
 
 The rules for the gateway and the observability components are the [telemetry](../telemetry/)
@@ -66,7 +69,9 @@ Treat both as secrets: an address often holds a token. They never go in git or i
 with no input. `tests/alerts_test.py` checks that:
 - each module's rules reach the metrics store under the name it loads, and the store finds this
   Alertmanager by its Service;
-- only the metrics store reaches Alertmanager (the whole policy is compared);
+- only the metrics store reaches Alertmanager, and Alertmanager reaches only DNS and TCP 443 outside
+  the private and special ranges (the whole policy is compared; `tests/network_egress_test.py` checks the same rule
+  across modules);
 - the configuration names no address: both come from the Secret's files, which are not optional,
   and the Watchdog and the test alert have their own routes;
 - the image is pinned and runs without privileges.
@@ -80,7 +85,9 @@ was loaded within a minute, with no restart.
 
 ### Acceptance check
 
-Against a cluster with the metrics and alerts modules, a few minutes after both start:
+Against a cluster with the metrics and alerts modules, a few minutes after both start, with a
+`url` Alertmanager may reach (an `https://` address on the default port, outside the private and
+special ranges):
 
 ```bash
 kubectl -n alerts port-forward statefulset/alertmanager 9093:9093 &

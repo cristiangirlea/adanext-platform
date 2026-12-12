@@ -116,7 +116,8 @@ class RenderTest(unittest.TestCase):
 
     def test_keycloak_may_call_its_own_http_port(self):
         doc = self.one("NetworkPolicy", "keycloak")
-        http = doc[doc.index("ingress:"):doc.index("- port: 8080")]
+        start = doc.index("\n  ingress:\n")
+        http = doc[start:doc.index("- port: 8080", start)]
         self.assertRegex(http, r"- podSelector:\n\s+matchLabels:\n\s+app: keycloak\n")
         # Still only those callers on that port: Traefik, the gateway controller, the dashboards
         # module's Grafana, Keycloak.

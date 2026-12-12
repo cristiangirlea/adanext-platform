@@ -246,8 +246,43 @@ class RenderTest(unittest.TestCase):
         self.assertRegex(svc, r"- name: http\n    port: 9093\n")
 
     def test_only_the_metrics_store_reaches_alertmanager(self):
+        # And it reaches only DNS and TCP 443 outside the private ranges, for the receivers (decision 0019).
         doc = one(self.docs["alerts"], "NetworkPolicy", "alertmanager")
         self.assertEqual(doc[doc.index("spec:"):].rstrip(), """spec:
+  egress:
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  - ports:
+    - port: 443
+      protocol: TCP
+    to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+        except:
+        - 10.0.0.0/8
+        - 100.64.0.0/10
+        - 127.0.0.0/8
+        - 169.254.0.0/16
+        - 172.16.0.0/12
+        - 192.168.0.0/16
+    - ipBlock:
+        cidr: ::/0
+        except:
+        - ::1/128
+        - fc00::/8
+        - fd00::/9
+        - fd80::/9
+        - fe80::/10
   ingress:
   - from:
     - namespaceSelector:
@@ -263,7 +298,8 @@ class RenderTest(unittest.TestCase):
     matchLabels:
       app: alertmanager
   policyTypes:
-  - Ingress""")
+  - Ingress
+  - Egress""")
 
     def test_the_receivers_addresses_come_only_from_the_users_secret(self):
         config = one(self.docs["alerts"], "ConfigMap", "alertmanager-config")

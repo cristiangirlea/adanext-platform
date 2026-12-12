@@ -22,4 +22,5 @@ it. A decision is changed by a new record that supersedes the old one, never by 
 | [0015](0015-gateway-objectives-and-burn-rate-alerts.md) | The gateway has two objectives over 14 days, alerted on by how fast their budgets burn | Accepted |
 | [0016](0016-gateway-limits-per-user-and-company-in-each-replica.md) | The gateway limits each user and each company, counted in each replica | Superseded in part by 0017 |
 | [0017](0017-one-shared-count-for-every-gateway-replica.md) | One shared count for every gateway replica, and a second replica | Accepted |
-| [0018](0018-egress-per-workload.md) | Each workload may reach only what it needs | Accepted |
+| [0018](0018-egress-per-workload.md) | Each workload may reach only what it needs | Superseded in part by 0019 |
+| [0019](0019-port-443-outside-the-cluster.md) | Workloads that reach outside the cluster get TCP 443 outside the private ranges only | Accepted |

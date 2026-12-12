@@ -53,7 +53,11 @@ The OAuth 2.1 and OpenID Connect server every token comes from: Keycloak with th
   whose provider is one of its own realms) reach Keycloak's HTTP port; only the other Keycloak pods
   reach its cache ports (7800, 57800); only Keycloak, the other database instance and the operator
   (`cnpg-system`) reach PostgreSQL. Only the telemetry module's collector reaches the metrics ports
-  (Keycloak's management port 9000, each database instance's 9187).
+  (Keycloak's management port 9000, each database instance's 9187). Keycloak itself reaches only
+  the cluster's DNS, its other replicas (8080, 7800, 57800), its database's instances (5432) and,
+  for the companies' providers, TCP 443 on addresses outside the private, shared, loopback and link-local ranges; any other connection it opens is
+  refused (decision 0019). The policy filters addresses and the port, not the protocol. A company provider on a private network or
+  another port needs an egress rule added in your profile.
 - Headless Services `keycloak-metrics` (9000) and `keycloak-db-metrics` (9187) that name every
   ready Keycloak replica and every ready database instance, for the telemetry module's health jobs
   `identity` and `identity-database`. A replica that loses its database, or an instance that is

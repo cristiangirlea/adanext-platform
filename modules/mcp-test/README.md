@@ -15,6 +15,12 @@ Streamable HTTP, served at `https://mcp.<domain>/mcp`.
 - A NetworkPolicy: only the gateway's proxy pods (label
   `gateway.networking.k8s.io/gateway-name: agentgateway-proxy` in `agentgateway-system`) reach the
   server, so no other pod, even in the gateway's namespace, can skip the token check.
+- NetworkPolicy `mcp-everything-egress`: the server's pod reaches only the cluster's DNS and, for
+  the npm registry its install step reads, TCP 443 on addresses outside the private, shared, loopback and link-local ranges; any other
+  connection it opens is refused (decision 0019). The policy covers the whole pod, so the
+  server's process could reach the registry too. A registry mirror on a private network needs an
+  egress rule for its range added in your profile; one inside the cluster, a rule naming its
+  namespace and pods.
 - AgentgatewayBackend `mcp-test` and HTTPRoute `mcp` in `agentgateway-system`, which route `/mcp`
   and `/.well-known/oauth-protected-resource` to it through the gateway's policy.
 

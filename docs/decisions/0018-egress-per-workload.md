@@ -1,6 +1,6 @@
 # 0018: Each workload may reach only what it needs
 
-**Status:** Accepted.
+**Status:** Accepted; superseded in part by [0019](0019-port-443-outside-the-cluster.md).
 
 ## Context
 
