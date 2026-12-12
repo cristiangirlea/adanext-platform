@@ -156,6 +156,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   destinations inside the cluster, and TCP 443 on addresses outside the private, shared, loopback
   and link-local ranges (for the companies' identity providers, the alert receivers and the npm
   registry). Any other connection they open is refused. Decision record 0019.
+- The `GatewayReplicasMissing` warning: fewer than the gateway module's two replicas have answered
+  their metrics scrape for 10 minutes (a replica that cannot be scheduled, was evicted or does not
+  answer).
+- The `RateLimitUnreachable` warning: the gateway serves calls that a ready rate-limit service
+  never counts (a removed ReferenceGrant, a changed network policy), so each gateway replica limits
+  on its own buckets only. `RateLimitDown` still covers a service that is not ready.
 
 ### Changed
 
@@ -220,6 +226,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   private address, or on a port other than 443, is refused until you add an egress rule for it in
   your profile (decision record 0019). Give alert receivers as `https://` addresses on the default
   port.
+- `unknown` is no longer a company name: `modules/identity/admin/companies.py` refuses it, and so
+  does the `company` user attribute, since the gateway's metrics, traces and access log label a
+  call without a company `unknown`. Run `companies.py prepare` again on an installed realm; the
+  identity module's README ("Changes to an existing realm") says how to move a company already
+  linked under that name.
 
 ### Fixed
 
