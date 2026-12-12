@@ -1784,6 +1784,239 @@ tests:
       - eval_time: 10m
         alertname: RateLimitDown
         exp_alerts: []
+  # The gateway's calls against the shared count: each call it lets through is counted, so quiet.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x40'
+      - series: 'up{job="ratelimit", instance="10.0.3.1:9090"}'
+        values: '1x40'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", instance="10.42.0.1:15020", route="agentgateway-system/mcp", method="POST", status="200", le="10"}'
+        values: '0+5x40'
+      - series: 'ratelimit_service_response_time_seconds_count{job="ratelimit", instance="10.0.3.1:9090", grpc_method="ShouldRateLimit"}'
+        values: '0+5x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: RateLimitUnreachable
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: RateLimitUnreachable
+        exp_alerts: []
+  # The count stops at 15 minutes while the gateway serves on: once 11 minutes hold no answer
+  # (at 25), pending for 5 more.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x40'
+      - series: 'up{job="ratelimit", instance="10.0.3.1:9090"}'
+        values: '1x40'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", instance="10.42.0.1:15020", route="agentgateway-system/mcp", method="POST", status="200", le="10"}'
+        values: '0+5x40'
+      - series: 'ratelimit_service_response_time_seconds_count{job="ratelimit", instance="10.0.3.1:9090", grpc_method="ShouldRateLimit"}'
+        values: '0+5x15 75x25'
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: RateLimitUnreachable
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: RateLimitUnreachable
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "The gateway serves calls but the shared rate-limit count answers none."
+              description: "The gateway ended 50 calls within 10 seconds in the last 10 minutes that matched a route and passed its token check and its own buckets, and a ready rate-limit service counted none of them, for 5 minutes. The gateway lets those calls through on each replica's buckets only (fail open), so each user and each company may send up to the limits once per gateway replica. Check the gateway's limits policy (`mcp-limits`), the ReferenceGrant `agentgateway-ratelimit` in `ratelimit` that lets it use the `ratelimit` Service, and that module's network policy `ratelimit`; the gateway logs a warning for each call it could not count."
+  # The count answers again at 33 minutes: quiet once its rise is in the window.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x40'
+      - series: 'up{job="ratelimit", instance="10.0.3.1:9090"}'
+        values: '1x40'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", instance="10.42.0.1:15020", route="agentgateway-system/mcp", method="POST", reason="Upstream", status="200", le="10"}'
+        values: '0+5x40'
+      - series: 'ratelimit_service_response_time_seconds_count{job="ratelimit", instance="10.0.3.1:9090", grpc_method="ShouldRateLimit"}'
+        values: '0+5x15 75x16 80+5x8'
+    alert_rule_test:
+      - eval_time: 31m
+        alertname: RateLimitUnreachable
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "The gateway serves calls but the shared rate-limit count answers none."
+              description: "The gateway ended 50 calls within 10 seconds in the last 10 minutes that matched a route and passed its token check and its own buckets, and a ready rate-limit service counted none of them, for 5 minutes. The gateway lets those calls through on each replica's buckets only (fail open), so each user and each company may send up to the limits once per gateway replica. Check the gateway's limits policy (`mcp-limits`), the ReferenceGrant `agentgateway-ratelimit` in `ratelimit` that lets it use the `ratelimit` Service, and that module's network policy `ratelimit`; the gateway logs a warning for each call it could not count."
+      - eval_time: 33m
+        alertname: RateLimitUnreachable
+        exp_alerts: []
+  # A service the gateway never reached has no count yet: that is none.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x40'
+      - series: 'up{job="ratelimit", instance="10.0.3.1:9090"}'
+        values: '1x20'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", instance="10.42.0.1:15020", route="agentgateway-system/mcp", method="POST", status="200", le="10"}'
+        values: '0+5x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RateLimitUnreachable
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "The gateway serves calls but the shared rate-limit count answers none."
+              description: "The gateway ended 50 calls within 10 seconds in the last 10 minutes that matched a route and passed its token check and its own buckets, and a ready rate-limit service counted none of them, for 5 minutes. The gateway lets those calls through on each replica's buckets only (fail open), so each user and each company may send up to the limits once per gateway replica. Check the gateway's limits policy (`mcp-limits`), the ReferenceGrant `agentgateway-ratelimit` in `ratelimit` that lets it use the `ratelimit` Service, and that module's network policy `ratelimit`; the gateway logs a warning for each call it could not count."
+  # No traffic, or less than 10 calls in 10 minutes: quiet.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x40'
+      - series: 'up{job="ratelimit", instance="10.0.3.1:9090"}'
+        values: '1x20'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", instance="10.42.0.1:15020", route="agentgateway-system/mcp", method="POST", status="200", le="10"}'
+        values: '100x20'
+      - series: 'ratelimit_service_response_time_seconds_count{job="ratelimit", instance="10.0.3.1:9090", grpc_method="ShouldRateLimit"}'
+        values: '100x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: RateLimitUnreachable
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x40'
+      - series: 'up{job="ratelimit", instance="10.0.3.1:9090"}'
+        values: '1x20'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", instance="10.42.0.1:15020", route="agentgateway-system/mcp", method="POST", status="200", le="10"}'
+        values: '0+0.5x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: RateLimitUnreachable
+        exp_alerts: []
+  # Calls refused for their token or by a limit never reach the count, nor does a path no route
+  # matches or the resource metadata the token policy answers itself: quiet.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x40'
+      - series: 'up{job="ratelimit", instance="10.0.3.1:9090"}'
+        values: '1x20'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", instance="10.42.0.1:15020", route="agentgateway-system/mcp", method="POST", status="401", reason="JwtAuth", le="10"}'
+        values: '0+5x20'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", instance="10.42.0.1:15020", route="agentgateway-system/mcp", method="POST", status="200", reason="RateLimit", le="10"}'
+        values: '0+5x20'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", instance="10.42.0.1:15020", route="unknown", method="GET", status="404", reason="NotFound", le="10"}'
+        values: '0+5x20'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", instance="10.42.0.1:15020", route="agentgateway-system/mcp", method="GET", status="200", reason="DirectResponse", le="10"}'
+        values: '0+5x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: RateLimitUnreachable
+        exp_alerts: []
+  # Event streams opened long ago close now: a call is counted when it ends, so only calls that
+  # ended within 10 seconds are compared. Quiet.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x40'
+      - series: 'up{job="ratelimit", instance="10.0.3.1:9090"}'
+        values: '1x20'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", instance="10.42.0.1:15020", route="agentgateway-system/mcp", method="GET", status="200", le="10"}'
+        values: '100x20'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", instance="10.42.0.1:15020", route="agentgateway-system/mcp", method="GET", status="200", le="+Inf"}'
+        values: '100+5x20'
+      - series: 'ratelimit_service_response_time_seconds_count{job="ratelimit", instance="10.0.3.1:9090", grpc_method="ShouldRateLimit"}'
+        values: '100x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: RateLimitUnreachable
+        exp_alerts: []
+  # The service replaced while idle: the new one answers 20 calls before its first scrape, so its
+  # count appears at 20 and stays. That is 20 answers, not none: quiet.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x40'
+      - series: 'up{job="ratelimit", instance="10.0.3.1:9090"}'
+        values: '1x5 stale'
+      - series: 'up{job="ratelimit", instance="10.0.3.2:9090"}'
+        values: '_x11 1x15'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", instance="10.42.0.1:15020", route="agentgateway-system/mcp", method="POST", status="200", le="10"}'
+        values: '0+5x5 25x5 45x15'
+      - series: 'ratelimit_service_response_time_seconds_count{job="ratelimit", instance="10.0.3.1:9090", grpc_method="ShouldRateLimit"}'
+        values: '0+5x5 stale'
+      - series: 'ratelimit_service_response_time_seconds_count{job="ratelimit", instance="10.0.3.2:9090", grpc_method="ShouldRateLimit"}'
+        values: '_x11 20x15'
+    alert_rule_test:
+      - eval_time: 17m
+        alertname: RateLimitUnreachable
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: RateLimitUnreachable
+        exp_alerts: []
+      - eval_time: 21m
+        alertname: RateLimitUnreachable
+        exp_alerts: []
+  # A second replica starts, answers the 20 calls before its first scrape and is gone after it,
+  # while the first stays ready: still 20 answers in the window, so quiet.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x30'
+      - series: 'up{job="ratelimit", instance="10.0.3.1:9090"}'
+        values: '1x30'
+      - series: 'up{job="ratelimit", instance="10.0.3.2:9090"}'
+        values: '_x11 1 stale'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", instance="10.42.0.1:15020", route="agentgateway-system/mcp", method="POST", status="200", le="10"}'
+        values: '25x11 45x18'
+      - series: 'ratelimit_service_response_time_seconds_count{job="ratelimit", instance="10.0.3.1:9090", grpc_method="ShouldRateLimit"}'
+        values: '100x30'
+      - series: 'ratelimit_service_response_time_seconds_count{job="ratelimit", instance="10.0.3.2:9090", grpc_method="ShouldRateLimit"}'
+        values: '_x11 20 stale'
+    alert_rule_test:
+      - eval_time: 17m
+        alertname: RateLimitUnreachable
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: RateLimitUnreachable
+        exp_alerts: []
+      - eval_time: 22m
+        alertname: RateLimitUnreachable
+        exp_alerts: []
+  # The service not ready (RateLimitDown), or not listed at all: quiet.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x40'
+      - series: 'up{job="ratelimit", instance="10.0.3.1:9090"}'
+        values: '0x20'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", instance="10.42.0.1:15020", route="agentgateway-system/mcp", method="POST", status="200", le="10"}'
+        values: '0+5x20'
+      - series: 'ratelimit_service_response_time_seconds_count{job="ratelimit", instance="10.0.3.1:9090", grpc_method="ShouldRateLimit"}'
+        values: '100x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: RateLimitUnreachable
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x40'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", instance="10.42.0.1:15020", route="agentgateway-system/mcp", method="POST", status="200", le="10"}'
+        values: '0+5x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: RateLimitUnreachable
+        exp_alerts: []
+  # Without the collector nothing is scraped: that is ComponentMissing.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="ratelimit", instance="10.0.3.1:9090"}'
+        values: '1x20'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", instance="10.42.0.1:15020", route="agentgateway-system/mcp", method="POST", status="200", le="10"}'
+        values: '0+5x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: RateLimitUnreachable
+        exp_alerts: []
   # The gateway's replicas: exactly two answering for the whole window is quiet, and so is a third
   # that joins during a rolling update and stays for a whole window.
   - interval: 1m
