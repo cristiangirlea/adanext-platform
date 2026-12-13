@@ -62,6 +62,8 @@ metrics store's promtool in a container).
 Run [the offline permissions check](modules/gateway/README.md#check-group-permissions-locally)
 to see which tools a group rule permits and how removing a membership affects the next decision.
 It reads a separate directory file and leaves the deployed gateway unchanged.
+For a local installation, a maintainer can also [render an expiring tool policy from
+Keycloak](modules/gateway/README.md#enforce-a-local-keycloak-snapshot) for one backend.
 
 ## Contributing
 
