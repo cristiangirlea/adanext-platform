@@ -67,8 +67,15 @@ class FakeKeycloak:
             self.scope_mappers.append(dict(body, id=f"c{len(self.scope_mappers)}"))
             return ""
         if path.startswith(models + "/") and verb == "update":
-            self.scope_mappers = [body if m["id"] == body["id"] else m for m in self.scope_mappers]
-            return ""
+            # Keycloak keeps a mapper's stored protocol on update.
+            target = path.removeprefix(models + "/")
+            for i, mapper in enumerate(self.scope_mappers):
+                if mapper["id"] == target:
+                    if body["id"] != target:
+                        raise AssertionError("mapper ID in body differs from update path")
+                    self.scope_mappers[i] = dict(body, protocol=mapper.get("protocol"))
+                    return ""
+            raise companies.NotFound("no such mapper")
         basic = "client-scopes/s-basic/protocol-mappers/models"
         if path == basic:
             if verb == "get":
@@ -224,11 +231,82 @@ class PrepareTest(unittest.TestCase):
         self.assertTrue(companies.same(claim[0], companies.COMPANY_CLAIM))
 
     def test_a_changed_claim_is_corrected(self):
+        for claim in (companies.COMPANY_CLAIM, companies.GROUPS_CLAIM):
+            kc = FakeKeycloak()
+            self.prepare(kc)
+            mapper = [m for m in kc.scope_mappers if m["name"] == claim["name"]][0]
+            neighbors = copy.deepcopy([m for m in kc.scope_mappers if m["id"] != mapper["id"]])
+            mapper["config"]["claim.name"] = "tenant"
+            kc.writes.clear()
+            self.prepare(kc)
+            target = f"client-scopes/s-mcp/protocol-mappers/models/{mapper['id']}"
+            self.assertEqual([(op, path) for op, path, _ in kc.writes], [("update", target)])
+            self.assertEqual([m for m in kc.scope_mappers if m["id"] != mapper["id"]], neighbors)
+            fixed = [m for m in kc.scope_mappers if m["name"] == claim["name"]]
+            self.assertEqual(len(fixed), 1, claim["name"])
+            self.assertTrue(companies.same(fixed[0], claim), claim["name"])
+
+    def test_the_groups_claim_is_added_with_full_paths_to_access_tokens_only(self):
         kc = FakeKeycloak()
         self.prepare(kc)
-        kc.scope_mappers[-1]["config"]["claim.name"] = "tenant"
+        groups = [m for m in kc.scope_mappers if m["name"] == "groups"]
+        self.assertEqual(len(groups), 1)
+        self.assertTrue(companies.same(groups[0], companies.GROUPS_CLAIM))
+        c = groups[0]["config"]
+        self.assertEqual(c["introspection.token.claim"], "true")
+        self.assertEqual(companies.GROUPS_CLAIM["protocolMapper"], "oidc-group-membership-mapper")
+        self.assertEqual((c["claim.name"], c["full.path"]), ("groups", "true"))
+        self.assertEqual((c["access.token.claim"], c["id.token.claim"], c["userinfo.token.claim"]),
+                         ("true", "false", "false"))
+
+    def test_a_claim_of_another_mapper_type_is_corrected_in_place(self):
+        kc = FakeKeycloak()
         self.prepare(kc)
-        self.assertEqual(kc.scope_mappers[-1]["config"]["claim.name"], "company")
+        mapper = [m for m in kc.scope_mappers if m["name"] == "groups"][0]
+        mapper["protocolMapper"] = "oidc-hardcoded-claim-mapper"
+        self.prepare(kc)
+        fixed = [m for m in kc.scope_mappers if m["name"] == "groups"]
+        self.assertEqual([m["id"] for m in fixed], [mapper["id"]])
+        self.assertTrue(companies.same(fixed[0], companies.GROUPS_CLAIM))
+
+    def test_a_claim_under_another_protocol_is_refused_before_anything_is_written(self):
+        # Keycloak cannot change a stored mapper's protocol, so an update would never repair it.
+        for name in ("company", "groups"):
+            kc = FakeKeycloak()
+            kc.scope_mappers.append({"id": "s1", "name": name, "protocol": "saml"})
+            with self.assertRaisesRegex(companies.Failed, f"mapper {name} .*protocol saml.*remove it"):
+                self.prepare(kc)
+            self.assertEqual(kc.writes, [], name)
+
+    def test_renaming_a_conflicting_mapper_preserves_it_and_allows_preparation(self):
+        kc = FakeKeycloak()
+        other = {"id": "s1", "name": "groups", "protocol": "saml"}
+        kc.scope_mappers.append(other)
+        with self.assertRaisesRegex(companies.Failed, "mapper groups .*protocol saml"):
+            self.prepare(kc)
+        self.assertEqual(kc.writes, [])
+
+        # An administrator resolves the name conflict without deleting the SAML mapper.
+        other["name"] = "reporting"
+        original = copy.deepcopy(kc.scope_mappers)
+        self.prepare(kc)
+        self.assertEqual(kc.scope_mappers[:len(original)], original)
+        groups, = [m for m in kc.scope_mappers if m["name"] == "groups"]
+        self.assertTrue(companies.same(groups, companies.GROUPS_CLAIM))
+        models = "client-scopes/s-mcp/protocol-mappers/models"
+        self.assertEqual([(op, path) for op, path, body in kc.writes if body == companies.GROUPS_CLAIM],
+                         [("create", models)])
+        kc.writes.clear()
+        self.prepare(kc)
+        self.assertEqual(kc.writes, [])
+
+    def test_two_mappers_of_one_claim_are_refused_before_anything_is_written(self):
+        for name in ("company", "groups"):
+            kc = FakeKeycloak()
+            kc.scope_mappers += [{"id": "x1", "name": name}, {"id": "x2", "name": name}]
+            with self.assertRaisesRegex(companies.Failed, f"2 mappers named {name}"):
+                self.prepare(kc)
+            self.assertEqual(kc.writes, [], name)
 
     def test_self_service_linking_is_switched_off(self):
         kc = FakeKeycloak()
@@ -718,6 +796,13 @@ class RealmTest(unittest.TestCase):
         scope = [s for s in realm["clientScopes"] if s["name"] == "mcp"][0]
         self.assertEqual([m for m in scope["protocolMappers"] if m["name"] == "company"],
                          [companies.COMPANY_CLAIM])
+
+    def test_the_mcp_scope_holds_the_tools_groups_claim(self):
+        with open(os.path.join(ROOT, "modules", "identity", "base", "realm.json"), encoding="utf-8") as f:
+            realm = json.load(f)
+        scope = [s for s in realm["clientScopes"] if s["name"] == "mcp"][0]
+        self.assertEqual([m for m in scope["protocolMappers"] if m["name"] == "groups"],
+                         [companies.GROUPS_CLAIM])
 
     def test_the_basic_scope_holds_the_tools_auth_time_claim(self):
         with open(os.path.join(ROOT, "modules", "identity", "base", "realm.json"), encoding="utf-8") as f:
