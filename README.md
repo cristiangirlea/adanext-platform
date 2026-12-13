@@ -57,6 +57,13 @@ hold). Each module's README names the Secrets to create before it.
 Requirements: Python 3.11+, kubectl, GNU make, bash and Docker (the alerting rules' checks run the
 metrics store's promtool in a container).
 
+## Prepare a read-only server catalog
+
+Use [the catalog compiler](docs/catalog.md) to check approved image digests against
+a release inventory and generate gateway resources and matching client settings.
+The catalog requires an approved description and a structured result contract for each tool.
+It runs offline. Enabling per-server audiences requires a separate integration check.
+
 ## Contributing
 
 Read [AGENTS.md](AGENTS.md): it holds the working rules for people and coding agents alike.

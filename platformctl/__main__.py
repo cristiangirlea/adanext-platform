@@ -18,7 +18,7 @@ import os
 import sys
 import tempfile
 
-from . import contract, install, settings, values
+from . import catalog, contract, install, settings, values
 from .common import DEFAULT_MODULES, DEFAULT_SETTINGS, Invalid, load_toml
 
 
@@ -98,6 +98,14 @@ def main(argv=None):
     r = sub.add_parser("check-rendered", allow_abbrev=False,
                        help="check a kustomize build (stdin) of a module's profile")
     r.add_argument("module", help="the module's folder, whose module.toml lists its values")
+    cat = sub.add_parser("catalog", help="render approved server routes or read-only client settings",
+                         allow_abbrev=False)
+    cat.add_argument("catalog")
+    cat.add_argument("--inventory", required=True, help="release manifests as a Kubernetes JSON List")
+    cat.add_argument("--format", choices=("routes", "ada"), default="routes")
+    cat.add_argument("--settings", default=DEFAULT_SETTINGS)
+    cat.add_argument("--modules")
+    cat.add_argument("--out")
     args = ap.parse_args(argv)
     if args.cmd == "check-rendered":
         return check_rendered(args.module, sys.stdin.read())
@@ -121,10 +129,15 @@ def main(argv=None):
         if args.cmd == "check-settings":
             print(f"check-settings: {args.settings} is valid")
         else:
-            rendered = values.render(loaded) if args.cmd == "values" else install.render(loaded, modules)
-            if args.out:
-                # One destination for the check and the write.
-                out = os.path.normpath(args.out)
+            out = os.path.normpath(args.out) if args.out else None
+            if args.cmd == "catalog":
+                rendered = catalog.render(args.catalog, args.inventory, loaded["cluster"]["domain"], args.format)
+                if out and os.path.exists(out) and any(
+                        os.path.samefile(out, p) for p in (args.catalog, args.inventory)):
+                    raise Invalid("choose an output file separate from the catalog and inventory")
+            else:
+                rendered = values.render(loaded) if args.cmd == "values" else install.render(loaded, modules)
+            if out:
                 if os.path.exists(out) and os.path.samefile(out, args.settings):
                     raise Invalid(f"--out {out} is the settings file; write the output elsewhere")
                 write_atomically(out, rendered)
