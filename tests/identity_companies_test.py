@@ -725,6 +725,14 @@ class RealmTest(unittest.TestCase):
         scope = [s for s in realm["clientScopes"] if s["name"] == "basic"][0]
         self.assertEqual([m for m in scope["protocolMappers"] if m["name"] == "auth_time"],
                          [companies.AUTH_TIME_CLAIM])
+        mapper = companies.AUTH_TIME_CLAIM
+        self.assertEqual(mapper["protocolMapper"], "oidc-usersessionmodel-note-mapper")
+        self.assertEqual(mapper["config"]["user.session.note"], "AUTH_TIME")
+        self.assertEqual(mapper["config"]["claim.name"], "auth_time")
+        self.assertEqual(mapper["config"]["jsonType.label"], "long")
+        self.assertEqual(mapper["config"]["access.token.claim"], "true")
+        self.assertEqual(mapper["config"]["id.token.claim"], "true")
+        self.assertEqual(mapper["config"]["introspection.token.claim"], "true")
 
     def test_no_client_takes_a_password_alone(self):
         # Keycloak's built-in admin-cli allows the password grant unless the realm declares it.

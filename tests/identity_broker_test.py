@@ -38,7 +38,7 @@ class Site:
     def __init__(self, params=None, endpoint=AUTHZ, **answers):
         query = {"client_id": "platform", "redirect_uri": f"{BROKER}/endpoint", "response_type": "code",
                  "scope": "openid profile email", "code_challenge": "abc", "code_challenge_method": "S256",
-                 "state": "xyz"}
+                 "state": "xyz", "max_age": "0"}
         query.update(params or {})
         query = {k: v for k, v in query.items() if v is not None}
         self.answers = {
@@ -76,6 +76,7 @@ class CheckTest(unittest.TestCase):
             "company discovery", "mcp sends acme to its broker", "broker sends to acme's authorization endpoint",
             "authorization request", "acme accepts the request"])
         start = urllib.parse.parse_qs(urllib.parse.urlsplit(site.seen[1]).query)
+        self.assertEqual(start["max_age"], ["0"])
         self.assertEqual({k: v[0] for k, v in start.items() if k in (
             "client_id", "kc_idp_hint", "code_challenge_method", "response_type", "redirect_uri")},
             {"client_id": "mcp-clients", "kc_idp_hint": "acme", "code_challenge_method": "S256",
@@ -114,6 +115,8 @@ class CheckTest(unittest.TestCase):
             ("response_type='token'", {"response_type": "token"}),
             ("code_challenge_method='plain'", {"code_challenge_method": "plain"}),
             ("code_challenge_method=None", {"code_challenge_method": None}),
+            ("max_age=None", {"max_age": None}),
+            ("max_age='300'", {"max_age": "300"}),
             ("no code_challenge", {"code_challenge": None}),
             ("no state", {"state": None}),
             ("without openid", {"scope": "profile email"}),

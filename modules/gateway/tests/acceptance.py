@@ -16,7 +16,9 @@ it changes nothing in the identity provider or the cluster. It needs the mcp-tes
 marked for approval (get-env). Its approval needs a person: with APPROVAL_COMPANY,
 APPROVAL_USERNAME and APPROVAL_PASSWORD set for a test user at a linked company, it signs that
 user in as a client would (max_age=0) and checks the tool is served; without them that check is
-reported as not run. Exit 0 when every check that ran passes.
+reported as not run. For full acceptance use --approval-window with the installed max_age and
+--company-issuer with the test company's Keycloak realm URL. This requires the user checks,
+waits for the approval to expire and checks refresh. Exit 0 when every required check passes.
 """
 import argparse
 import base64
@@ -335,10 +337,38 @@ def approval(g):
 PERSON = ("APPROVAL_COMPANY", "APPROVAL_USERNAME", "APPROVAL_PASSWORD")
 
 
-def person_sign_in(g, fetch, company, username, password):
+def exchange(g, form):
+    """Treat undecodable replies as failed checks, without reporting the response body."""
+    try:
+        status, _, body = g.http(f"{g.realm}/protocol/openid-connect/token", form)
+    except UnicodeDecodeError:
+        return None, "invalid response encoding"
+    return token_reply(status, body), f"HTTP {status}"
+
+
+def token_reply(status, body):
+    """Only keep the fields needed by the acceptance checks. Never log the response."""
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return None
+    if status != 200 or not isinstance(data, dict):
+        return None
+    access = data.get("access_token")
+    if not isinstance(access, str) or not access:
+        return None
+    try:
+        if len(access.split(".")) != 3 or not isinstance(claims(access), dict):
+            return None
+    except (ValueError, IndexError):
+        return None
+    return access, data.get("refresh_token")
+
+
+def person_sign_in(g, fetch, company, username, password, issuer):
     """A person's sign-in at their company through the mcp realm, as a client starts it after a
     refusal: PKCE, the company as kc_idp_hint and max_age=0. Returns (the realms whose sign-in form
-    was shown, the access token or None, what went wrong)."""
+    was shown, the token pair or None, what went wrong)."""
     redirect = "http://localhost:53682/callback"
     verifier = secrets.token_urlsafe(48)
     query = {"response_type": "code", "client_id": "mcp-clients", "redirect_uri": redirect,
@@ -354,14 +384,11 @@ def person_sign_in(g, fetch, company, username, password):
             if url.startswith(redirect):
                 code = urllib.parse.parse_qs(urllib.parse.urlparse(url).query).get("code", [None])[0]
                 if not code:
-                    return shown, None, f"no code at the end ({urllib.parse.urlparse(url).query[:80]})"
-                status, _, body = g.http(f"{g.realm}/protocol/openid-connect/token", {
+                    return shown, None, "no code at the end of sign-in"
+                pair, detail = exchange(g, {
                     "grant_type": "authorization_code", "client_id": "mcp-clients", "code": code,
                     "redirect_uri": redirect, "code_verifier": verifier, "resource": g.mcp})
-                try:
-                    return shown, json.loads(body)["access_token"], ""
-                except (ValueError, KeyError, TypeError):
-                    return shown, None, f"no token: HTTP {status}"
+                return shown, pair, "" if pair else f"no token: {detail}"
             continue
         login = re.search(r'<form[^>]*id="kc-form-login"[^>]*action="([^"]+)"', body or "") if status == 200 else None
         if not login:
@@ -369,13 +396,50 @@ def person_sign_in(g, fetch, company, username, password):
         if form_sent:
             return shown, None, "the sign-in form came back (wrong username or password?)"
         url = html.unescape(login.group(1))
-        realm = re.search(r"/realms/([^/]+)/", url)
-        shown.append(realm.group(1) if realm else "?")
+        action = urllib.parse.urlsplit(url)
+        form_path = action._replace(query="", fragment="").geturl()
+        if not form_path.startswith(issuer + "/login-actions/"):
+            return shown, None, "unexpected sign-in provider"
+        shown.append(issuer)
         form = {"username": username, "password": password}
     return shown, None, "too many steps"
 
 
-def approval_with_sign_in(g, person):
+def check_expired_approval(g, original, refresh, signed_at, window):
+    """Use a newly issued access token after the original approval has expired."""
+    label = "refresh preserves auth_time and expired approval is refused"
+    if not isinstance(refresh, str) or not refresh:
+        g.check(label, False, "no refresh token")
+        return
+    g.sleep(max(0, signed_at + window + 1 - g.clock()))
+    pair, detail = exchange(g, {
+        "grant_type": "refresh_token", "client_id": "mcp-clients", "refresh_token": refresh,
+        "resource": g.mcp})
+    if not pair:
+        g.check(label, False, f"refresh failed, {detail}")
+        return
+    tok, _ = pair
+    if tok == original:
+        g.check(label, False, "refresh did not issue a new access token")
+        return
+    renewed = claims(tok)
+    now = g.clock()
+    if (renewed.get("auth_time") != signed_at or now <= signed_at + window
+            or not isinstance(renewed.get("exp"), int) or renewed["exp"] <= now):
+        g.check(label, False, "expected a valid token with the original, expired approval")
+        return
+    _, hdrs, _ = g.rpc(tok, "initialize", INIT)
+    session = hdrs.get("mcp-session-id")
+    g.rpc(tok, "notifications/initialized", session=session, msg_id=None)
+    status, _, reply = g.rpc(tok, "tools/call", {"name": "get-env", "arguments": {}}, session=session, msg_id=2)
+    refused = approval_refused(status, reply)
+    status, _, echoed = g.rpc(tok, "tools/call", {"name": "echo", "arguments": {"message": "approval"}},
+                              session=session, msg_id=3)
+    control = answered(status, echoed) and "approval" in (tool_text(echoed) or "")
+    g.check(label, refused and control, f"marked tool refused={refused}, echo served={control}")
+
+
+def approval_with_sign_in(g, person, window=None, issuer=None):
     """A fresh sign-in at a company is served the tool marked for approval, and a second sign-in with
     max_age=0 makes the company ask again. `person` is (company, username, password) of a test user
     at a linked company; the password is never printed."""
@@ -386,28 +450,40 @@ def approval_with_sign_in(g, person):
         return
     company, username, password = person
     fetch = g.browser()
-    shown, tok, why = person_sign_in(g, fetch, company, username, password)
+    issuer = issuer or g.realm.rsplit("/", 1)[0] + "/" + company
+    shown, pair, why = person_sign_in(g, fetch, company, username, password, issuer)
+    tok = pair[0] if pair else None
     signed_at = claims(tok).get("auth_time") if tok else None
-    recent = isinstance(signed_at, int) and abs(g.clock() - signed_at) <= 60
+    recent = type(signed_at) is int and abs(g.clock() - signed_at) <= 60
     served = control = False
     if tok:
         _, hdrs, _ = g.rpc(tok, "initialize", INIT)
         session = hdrs.get("mcp-session-id")
         g.rpc(tok, "notifications/initialized", session=session, msg_id=None)
         status, _, reply = g.rpc(tok, "tools/call", {"name": "get-env", "arguments": {}}, session=session, msg_id=2)
-        served = answered(status, reply) and tool_text(reply) is not None and not approval_refused(status, reply)
-        _, _, echoed = g.rpc(tok, "tools/call", {"name": "echo", "arguments": {"message": "approval"}},
-                             session=session, msg_id=3)
-        control = "approval" in (tool_text(echoed) or "")
+        if answered(status, reply):
+            result = reply["result"]
+            content = result.get("content")
+            served = (not result.get("isError") and isinstance(content, list)
+                      and any(isinstance(c, dict) and c.get("type") == "text"
+                              and isinstance(c.get("text"), str) and c["text"].strip() for c in content))
+        status, _, echoed = g.rpc(tok, "tools/call", {"name": "echo", "arguments": {"message": "approval"}},
+                                  session=session, msg_id=3)
+        control = answered(status, echoed) and "approval" in (tool_text(echoed) or "")
     g.check("fresh sign-in -> tool marked for approval served", tok and recent and served and control,
             why or f"signed in at {company} ({', '.join(shown)}), auth_time {'recent' if recent else 'missing or old'}, "
             f"{'served' if served else 'refused'}, control {'served' if control else 'not served'}")
-    # auth_time counts whole seconds: wait for the next one.
+    # Ask again while the browser session is still recent. auth_time counts whole seconds.
     g.sleep(1.5)
-    again, tok2, why = person_sign_in(g, fetch, company, username, password)
-    later = bool(tok2) and isinstance(signed_at, int) and claims(tok2).get("auth_time", 0) > signed_at
-    g.check(f"max_age=0 -> {company} asks again", bool(again) and later,
+    again, pair2, why = person_sign_in(g, fetch, company, username, password, issuer)
+    tok2 = pair2[0] if pair2 else None
+    signed_again = claims(tok2).get("auth_time") if tok2 else None
+    later = (type(signed_at) is int and type(signed_again) is int and signed_again > signed_at
+             and abs(g.clock() - signed_again) <= 60)
+    g.check(f"max_age=0 -> {company} asks again", issuer in again and later,
             why or f"forms shown {again or 'none'}, auth_time {'renewed' if later else 'not renewed'}")
+    if window is not None and issuer in again and later:
+        check_expired_approval(g, tok2, pair2[1], signed_again, window)
 
 
 def refuse(g, expiry_wait):
@@ -556,21 +632,35 @@ def main(argv=None):
         ap.add_argument(flag, dest=key, type=int, help=f"limits.{key} (default: the settings)")
     ap.add_argument("--ratelimit-url", default=os.environ.get("RATELIMIT_URL", "http://127.0.0.1:8080"),
                     help="the ratelimit service's HTTP port, from a port-forward")
+    ap.add_argument("--approval-window", type=int, help="full sign-in check with the installed approval.max_age")
+    ap.add_argument("--company-issuer", help="expected test company Keycloak realm URL")
     args = ap.parse_args(argv)
+    if args.approval_window is not None:
+        if not 60 <= args.approval_window <= 3600:
+            ap.error("--approval-window must be between 60 and 3600 seconds")
+        if not args.company_issuer or not all(os.environ.get(k) for k in PERSON):
+            ap.error("full approval needs --company-issuer and all three APPROVAL_* settings")
+    if args.company_issuer:
+        issuer = urllib.parse.urlsplit(args.company_issuer)
+        if (issuer.scheme != "https" or not issuer.hostname or issuer.username is not None
+                or issuer.query or issuer.fragment or not re.fullmatch(r".*/realms/[^/]+", issuer.path)):
+            ap.error("--company-issuer must be an HTTPS Keycloak realm URL")
     secret = os.environ.get("MCP_SMOKE_SECRET") or sys.exit("set MCP_SMOKE_SECRET")
     lim = limits_from(args)
     g = Gateway(domain_from(args), secret, os.environ.get("CA_FILE"))
+    if args.company_issuer == g.realm:
+        ap.error("the company issuer must differ from the platform realm")
     discovery(g)
     sign_in(g)
     let_through(g)
     approval(g)
-    approval_with_sign_in(g, tuple(os.environ.get(k) for k in PERSON))
+    approval_with_sign_in(g, tuple(os.environ.get(k) for k in PERSON), args.approval_window, args.company_issuer)
     refuse(g, args.expiry_wait)
     good = limits(g, lim)
     shared_count(g, lim, args.ratelimit_url.rstrip("/"), good)
     not_run = f" ({len(g.not_run)} not run: {', '.join(g.not_run)})" if g.not_run else ""
     print(f"\n{sum(g.results)}/{len(g.results)} passed{not_run}")
-    return 0 if all(g.results) else 1
+    return 0 if all(g.results) and not (args.approval_window and g.not_run) else 1
 
 
 if __name__ == "__main__":

@@ -160,7 +160,23 @@ those calls are counted in the shared count.
   at a linked company, it also signs that user in as a client would (`kc_idp_hint`, `max_age=0`,
   PKCE), checks that `get-env` is served with the fresh token, and signs in again to check that
   the company asks again and `auth_time` is renewed. Without them that check is reported as not
-  run. The password is read from the environment only and never printed. It needs Python 3.11+ and nothing else, changes
+  run. The password is read from the environment only and never printed.
+  For a company on a separate Keycloak realm, pass its exact HTTPS realm URL
+  with `--company-issuer`. Otherwise the smoke check expects the company alias
+  as a realm on the platform identity host.
+
+  For full approval acceptance, supply the three test-user settings and both
+  `--company-issuer https://login.example.invalid/realms/partner` and
+  `--approval-window 300`. Substitute the test company's actual issuer and the
+  installed `approval.max_age` in seconds (60 to 3600). Use a test realm whose
+  refresh lifetime exceeds that window. The check requests a second sign-in
+  immediately and requires another prompt at the company. It waits just beyond
+  the approval window, then requires a newly issued access token with the second
+  sign-in's original `auth_time`, a specific approval refusal and a successful
+  `echo`. Missing required inputs stop the
+  full run. A shorter smoke check can report skipped steps.
+
+The smoke check needs Python 3.11+ and nothing else, changes
 nothing, and takes about 90 seconds (it waits for a token to expire):
 
 ```sh

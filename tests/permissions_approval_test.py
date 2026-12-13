@@ -2,13 +2,11 @@
 reads, and that its refusal is the one the gateway's acceptance check looks for."""
 import importlib.util
 import os
-import sys
 import unittest
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import rendered  # noqa: E402
-from gateway_limits_test import EXAMPLE, ROOT, kustomize  # noqa: E402
-from platformctl import common, settings, values  # noqa: E402
+import rendered
+from gateway_limits_test import EXAMPLE, ROOT, kustomize
+from platformctl import common, settings, values
 
 MCP_TEST = os.path.join(ROOT, "modules", "mcp-test", "profiles", "local")
 SPEC = importlib.util.spec_from_file_location(

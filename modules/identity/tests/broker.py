@@ -101,7 +101,7 @@ def check(fetch, domain, company, issuer, client_id):
     start = f"{auth}/realms/{REALM}/protocol/openid-connect/auth?" + urllib.parse.urlencode({
         "client_id": CLIENT, "redirect_uri": REDIRECT, "response_type": "code", "scope": "openid",
         "code_challenge": challenge, "code_challenge_method": "S256", "state": secrets.token_urlsafe(12),
-        "kc_idp_hint": company})
+        "kc_idp_hint": company, "max_age": "0"})
     status, location, _ = fetch(start)
     first = resolve(start, location)
     ok = status in REDIRECTS and first is not None and base(first) == f"{broker}/login"
@@ -122,7 +122,7 @@ def check(fetch, domain, company, issuer, client_id):
     query = params(target)
     one = {k: v[0] for k, v in query.items() if len(v) == 1}
     wanted = {"client_id": client_id, "redirect_uri": f"{broker}/endpoint", "response_type": "code",
-              "code_challenge_method": "S256"}
+              "code_challenge_method": "S256", "max_age": "0"}
     wrong = [f"{k}={one.get(k)!r}, not {v!r}" for k, v in wanted.items() if one.get(k) != v]
     wrong += [f"no {k}" for k in ("code_challenge", "state") if not one.get(k)]
     if "openid" not in one.get("scope", "").split():
