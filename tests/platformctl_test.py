@@ -16,9 +16,9 @@ FIXTURES = os.path.join(HERE, "fixtures", "modules")
 EXAMPLE = os.path.join(ROOT, "config", "platform.example.toml")
 
 
-# The [source], [slo] and [limits] tables every settings file needs.
+# The [source], [slo], [limits] and [approval] tables every settings file needs.
 LIMITS = ('[limits]\nuser_requests_per_second = 5\nuser_burst = 50\ncompany_requests_per_second = 100\n'
-          'company_burst = 500\nmessage_bytes = 2097152\n')
+          'company_burst = 500\nmessage_bytes = 2097152\n[approval]\nmax_age = 300\n')
 SOURCE = ('[source]\nurl = "https://git.example.invalid/platform.git"\nref = "v0.1.0"\n'
           '[slo]\navailability = 0.995\nlatency_seconds = 2.5\nlatency = 0.95\n' + LIMITS)
 
@@ -29,6 +29,7 @@ def config(profile="local", domain="lab.example.invalid", enabled=None, ref="v0.
             "slo": {"availability": 0.995, "latency_seconds": 2.5, "latency": 0.95},
             "limits": {"user_requests_per_second": 5, "user_burst": 50, "company_requests_per_second": 100,
                        "company_burst": 500, "message_bytes": 2097152},
+            "approval": {"max_age": 300},
             "modules": {"enabled": enabled or []}}
 
 
@@ -175,7 +176,8 @@ class ValuesTest(unittest.TestCase):
             '  PLATFORM_LIMITS_COMPANY_BURST: "500"\n'
             '  PLATFORM_LIMITS_MESSAGE_BYTES: "2097152"\n'
             '  PLATFORM_LIMITS_USER_PER_MINUTE: "350"\n'
-            '  PLATFORM_LIMITS_COMPANY_PER_MINUTE: "6500"\n'))
+            '  PLATFORM_LIMITS_COMPANY_PER_MINUTE: "6500"\n'
+        '  PLATFORM_APPROVAL_MAX_AGE: "300"\n'))
 
 
 class LintTest(Workspace):
@@ -432,6 +434,44 @@ class LimitsTest(Workspace):
                 self.assertEqual(values.VALUES["PLATFORM_LIMITS_COMPANY_PER_MINUTE"](lim), "7000000")
 
 
+class ApprovalTest(Workspace):
+    def assertInvalid(self, cfg, words):
+        with self.assertRaises(common.Invalid) as e:
+            settings.check(cfg, self.modules)
+        self.assertIn(words, str(e.exception))
+
+    def approval(self, value):
+        cfg = config()
+        cfg["approval"]["max_age"] = value
+        return cfg
+
+    def test_a_max_age_within_its_bounds_is_accepted_and_renders_in_seconds(self):
+        for value in (60, 300, 3600):
+            with self.subTest(value):
+                settings.check(self.approval(value), self.modules)
+                self.assertEqual(values.VALUES["PLATFORM_APPROVAL_MAX_AGE"](self.approval(value)), str(value))
+
+    def test_a_max_age_outside_its_bounds_or_not_whole_seconds_is_refused(self):
+        for bad in (59, 3601, 0, -1, 300.0, "300", True, None):
+            with self.subTest(bad):
+                self.assertInvalid(self.approval(bad),
+                                   "approval.max_age must be a whole number of seconds from 60 to 3600, such as 300")
+
+    def test_the_approval_table_is_exact(self):
+        cfg = config()
+        cfg["approval"] = 300
+        self.assertInvalid(cfg, "[approval] must be a table")
+        cfg = config()
+        cfg["approval"]["window"] = 1
+        self.assertInvalid(cfg, "unknown setting window")
+        cfg = config()
+        del cfg["approval"]["max_age"]
+        self.assertInvalid(cfg, "missing setting max_age")
+        cfg = config()
+        del cfg["approval"]
+        self.assertInvalid(cfg, "missing setting approval")
+
+
 class InstallTest(Workspace):
     def setUp(self):
         super().setUp()
@@ -603,7 +643,7 @@ class CliTest(CliWorkspace):
         bad = self.cfg_file('profile = "local"\n[cluster]\ndomain = "lab.example.invalid"\n[modules]\nenabled = []\n')
         code, out, err = self.run_main("flux", "--settings", bad, "--modules", self.modules, "--out", target)
         self.assertEqual((code, out), (1, ""))
-        self.assertIn("missing setting limits, slo, source", err)
+        self.assertIn("missing setting approval, limits, slo, source", err)
         with open(target, encoding="utf-8") as f:
             self.assertEqual(f.read(), "earlier output\n")
 

@@ -3,22 +3,25 @@ administrator runs it, one administrator at a time; it changes the realm through
 kcadm.sh in a Keycloak pod (kubectl exec), signed in as the README shows.
 
   prepare   the realm's groundwork, safe to run again: the user attribute `company` (only
-            administrators set it), the `company` claim in the `mcp` scope, the first sign-in flow
+            administrators set it), the `company` claim in the `mcp` scope, the `auth_time` claim
+            in the `basic` scope (when the user last signed in; decision 0021), the first sign-in flow
             `broker-first-login` (creates an account only when none with that username or email
             exists, never links one), and self-service account linking switched off, so no user
             can attach another company's provider to an account.
   link      check the provider, prepare, then create or update the link for one company: an OpenID
             Connect provider whose alias is the company. Every sign-in through it sets `company` to
             that company, whatever the provider sends; the client secret comes from Keycloak's vault
-            (Secret keycloak-vault, key mcp_<company>). A new link is created disabled; an existing
+            (Secret keycloak-vault, key mcp_<company>). A client's `max_age` is passed on, so a
+            fresh sign-in the platform asks for happens at the company. A new link is created disabled; an existing
             one keeps its state. An issuer already linked to another company, or a company already
             linked to another issuer, is refused. With --same-keycloak the provider is a realm of
             this Keycloak: Keycloak reads its discovery document and calls its token, key and
             userinfo endpoints on its own Service inside the cluster, never through the public
             host; browsers still use the public sign-in URL.
-  enable    check the link is complete (its two mappers and nothing else), then switch it on.
+  enable    check the link is complete (its two mappers and nothing else, `max_age` passed on),
+            then switch it on.
   disable   switch a link off: no new sign-ins through it.
-  list      the linked companies, read-only.
+  list      the linked companies, read-only; flags a link that does not pass max_age on.
 
 Usage:
   python modules/identity/admin/companies.py --pod POD [--context NAME] prepare
@@ -74,6 +77,22 @@ COMPANY_CLAIM = {
         "access.token.claim": "true",
         "id.token.claim": "false",
         "userinfo.token.claim": "false",
+        "introspection.token.claim": "true",
+    },
+}
+# The same mapper realm.json imports into the basic scope: when the user last signed in, which
+# approves a call to a tool marked for approval (decision 0021).
+AUTH_TIME_CLAIM = {
+    "name": "auth_time",
+    "protocol": "openid-connect",
+    "protocolMapper": "oidc-usersessionmodel-note-mapper",
+    "config": {
+        "user.session.note": "AUTH_TIME",
+        "claim.name": "auth_time",
+        "jsonType.label": "long",
+        "id.token.claim": "true",
+        "access.token.claim": "true",
+        "userinfo.token.claim": "true",
         "introspection.token.claim": "true",
     },
 }
@@ -220,6 +239,14 @@ def prepare(run, say):
     if len(claim) > 1:
         raise Failed(f"client scope mcp has {len(claim)} mappers named company; remove all but one")
 
+    basic = [sc for sc in get(run, "client-scopes") if sc.get("name") == "basic"]
+    if len(basic) != 1:
+        raise Failed(f"client scope basic: found {len(basic)}, expected 1")
+    basic_models = f"client-scopes/{basic[0]['id']}/protocol-mappers/models"
+    auth_time = [m for m in get(run, basic_models) if m.get("name") == "auth_time"]
+    if len(auth_time) > 1:
+        raise Failed(f"client scope basic has {len(auth_time)} mappers named auth_time; remove all but one")
+
     action = get(run, f"authentication/required-actions/{LINK_ACTION}")
 
     flows = [fl for fl in get(run, "authentication/flows") if fl.get("alias") == FLOW]
@@ -256,6 +283,16 @@ def prepare(run, say):
         say("claim company: corrected in the mcp scope")
     else:
         say("claim company: as required")
+
+    if not auth_time:
+        run(["create", basic_models, "-f", "-"], AUTH_TIME_CLAIM)
+        say("claim auth_time: added to the basic scope")
+    elif {k: auth_time[0].get(k) for k in AUTH_TIME_CLAIM} != AUTH_TIME_CLAIM:
+        run(["update", f"{basic_models}/{auth_time[0]['id']}", "-f", "-"],
+            dict(AUTH_TIME_CLAIM, id=auth_time[0]["id"]))
+        say("claim auth_time: corrected in the basic scope")
+    else:
+        say("claim auth_time: as required")
 
     if action.get("enabled"):
         run(["update", f"authentication/required-actions/{LINK_ACTION}", "-f", "-"],
@@ -367,6 +404,8 @@ def provider(company, display_name, client_id, config, enabled):
             "pkceEnabled": "true",
             "pkceMethod": "S256",
             "defaultScope": "openid profile email",
+            # A client's max_age reaches the company's provider: a fresh sign-in is made there.
+            "passMaxAge": "true",
             "syncMode": "FORCE",
         },
     }
@@ -473,6 +512,9 @@ def switch(run, say, company, on, vault_missing=None):
             raise Failed(f"provider {company}: its client secret is not the vault key; run link again")
         if current.get("firstBrokerLoginFlowAlias") != FLOW:
             raise Failed(f"provider {company}: its first sign-in flow is not {FLOW}; run link again")
+        if current.get("config", {}).get("passMaxAge") != "true":
+            raise Failed(f"provider {company}: it does not pass max_age on, so a fresh sign-in would "
+                         "not reach the company; run link again")
         check_flow(run)
         missing = vault_missing(company) if vault_missing else []
         if missing:
@@ -492,7 +534,9 @@ def listing(run, say):
                 and m.get("config", {}).get("attribute") == "company"]
         state = "enabled" if p.get("enabled") else "disabled"
         company = sets[0] if len(sets) == 1 else f"NOT LINKED ({len(sets)} company mappers)"
-        say(f"{alias}: company={company}, {state}, issuer {p.get('config', {}).get('issuer')}")
+        # Without it, Keycloak renews auth_time on a silent sign-in at the company: run link again.
+        passed = "" if p.get("config", {}).get("passMaxAge") == "true" else ", max_age NOT PASSED ON"
+        say(f"{alias}: company={company}, {state}, issuer {p.get('config', {}).get('issuer')}{passed}")
 
 
 def main(argv=None):
