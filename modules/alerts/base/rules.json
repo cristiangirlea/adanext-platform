@@ -1,0 +1,20 @@
+{
+  "groups": [
+    {
+      "name": "watchdog",
+      "rules": [
+        {
+          "alert": "Watchdog",
+          "expr": "vector(1)",
+          "labels": {
+            "severity": "none"
+          },
+          "annotations": {
+            "summary": "Always firing: the alert path from the metrics store works.",
+            "description": "The metrics store evaluates its rules and reaches Alertmanager, which sends this every 5 minutes to the watchdog address. A service outside the platform alerts when it stops arriving."
+          }
+        }
+      ]
+    }
+  ]
+}

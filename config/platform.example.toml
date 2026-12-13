@@ -10,6 +10,8 @@ profile = "local"
 
 [cluster]
 # Services are reached at <service>.<domain>. Use a domain you control; example.invalid never resolves.
+# It must not be svc.cluster.local, a name under it or one above it (cluster.local): those are the
+# cluster's service names, which only the internal issuer vouches for.
 domain = "lab.example.invalid"
 
 [source]
@@ -19,6 +21,32 @@ domain = "lab.example.invalid"
 # commit hash never moves. The revision must hold every enabled module and its profile.
 url = "https://git.example.invalid/adanext-platform.git"
 ref = "v0.1.0"
+
+[slo]
+# The gateway's service-level objectives over 14 days, for all companies' requests together. The
+# telemetry module's burn-rate alerts and the health dashboard read them.
+# The share of requests not answered with a server error (5xx), between 0.9 and 0.9999.
+availability = 0.995
+# The latency threshold in seconds: one of the gateway's histogram bounds (0.001, 0.005, 0.01,
+# 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 80).
+latency_seconds = 2.5
+# The share of requests, other than long-lived GET streams, answered within latency_seconds.
+latency = 0.95
+
+[limits]
+# What one user, and one company with all its users, may send through the gateway. Each gateway
+# replica keeps buckets of these for bursts; the ratelimit module counts once for all replicas, in
+# one-minute windows of a minute's requests plus one burst. If it does not answer, the replicas'
+# buckets are the limit.
+# A user's sustained requests a second (1 to 100000), and how many more may come at once.
+user_requests_per_second = 5
+user_burst = 50
+# A company's, for all its users together: at least a user's.
+company_requests_per_second = 100
+company_burst = 500
+# The largest MCP message in bytes (1048576 to 33554432): a larger request is refused with 413,
+# and a tool answer sent as one JSON reply that is larger fails with 500.
+message_bytes = 2097152
 
 [modules]
 # The modules to install, by folder name under modules/. A module's needs must be listed too.

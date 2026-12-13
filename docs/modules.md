@@ -47,8 +47,18 @@ every value it lists. Each value comes from the configuration:
 | Value | From the configuration |
 |---|---|
 | `PLATFORM_PROFILE` | `profile` |
-| `PLATFORM_DOMAIN` | `cluster.domain` |
+| `PLATFORM_DOMAIN` | `cluster.domain` (not overlapping `svc.cluster.local`) |
 | `PLATFORM_MODULES` | `modules.enabled`, comma-separated |
+| `PLATFORM_SLO_AVAILABILITY` | `slo.availability`, such as `0.995` |
+| `PLATFORM_SLO_LATENCY_SECONDS` | `slo.latency_seconds`, written as the metrics store writes a histogram bound (`1`, `2.5`) |
+| `PLATFORM_SLO_LATENCY` | `slo.latency`, such as `0.95` |
+| `PLATFORM_LIMITS_USER_REQUESTS` | `limits.user_requests_per_second`, such as `5` |
+| `PLATFORM_LIMITS_USER_BURST` | `limits.user_burst`, such as `50` |
+| `PLATFORM_LIMITS_COMPANY_REQUESTS` | `limits.company_requests_per_second`, such as `100` |
+| `PLATFORM_LIMITS_COMPANY_BURST` | `limits.company_burst`, such as `500` |
+| `PLATFORM_LIMITS_MESSAGE_BYTES` | `limits.message_bytes`, such as `2097152` |
+| `PLATFORM_LIMITS_USER_PER_MINUTE` | `limits.user_requests_per_second` × 60 + `limits.user_burst`, such as `350` |
+| `PLATFORM_LIMITS_COMPANY_PER_MINUTE` | `limits.company_requests_per_second` × 60 + `limits.company_burst`, such as `6500` |
 
 A module that needs a new setting adds it to the configuration schema, to
 `config/platform.example.toml` and to this table in the same change.
@@ -87,7 +97,7 @@ Gateway API resource definitions for `gateway-controller`.
    ```
 
    Both files are git-ignored, since they hold the user's settings. A settings file written before
-   `[source]` existed is refused until the table is added (copy it from the example). A module
+   `[source]`, `[slo]` or `[limits]` existed is refused until the table is added (copy it from the example). A module
    removed from `modules.enabled` leaves its Kustomization behind on the cluster until the user
    deletes it (`kubectl -n flux-system delete kustomization platform-<module>`), which removes what
    it applied.
@@ -110,3 +120,14 @@ Secrets never go in the configuration. A module that needs one reads a Secret th
   why.
 - **Tested:** every listed profile renders (`make render`); a module with a live part has acceptance
   checks in `tests/` that its README shows how to run.
+- **Alerting rules:** a module that alerts on what it runs ships `base/rules.json` (JSON, which the
+  metrics store reads as YAML) as a ConfigMap `rules-<module>` in namespace `metrics`, key
+  `<module>.yml`, without a hash suffix, adds that name to the metrics module's projected `rules`
+  volume, and tests each alert in `tests/rules-test.yml` (`make rules`). Rules name only series the
+  store receives, and each has a `severity`, a summary and a description
+  ([decision 0013](decisions/0013-alerting-rules-in-the-metrics-store.md)).
+- **Dashboards:** a module that needs `dashboards` ships its dashboards as JSON files in a
+  ConfigMap `dashboards-<module>` in namespace `dashboards`, which Grafana mounts as an optional
+  volume in a folder of its own, `/etc/grafana/dashboards/<module>`. Queries name only series the metrics store receives,
+  like alerting rules, and never write `${` (Flux would read it as a value)
+  ([decision 0014](decisions/0014-dashboards-signed-in-through-the-identity-module.md)).

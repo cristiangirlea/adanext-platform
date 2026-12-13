@@ -1,0 +1,6 @@
+name = "logs"
+description = "The log store: Loki, which takes the gateway's access logs over OTLP from the telemetry collector and keeps them for seven days."
+needs = []
+provides = ["log-store"]
+values = []
+profiles = ["local"]

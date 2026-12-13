@@ -31,8 +31,15 @@ behind it are in [docs/decisions/](docs/decisions/).
 | [postgres-operator](modules/postgres-operator/) | The PostgreSQL operator that runs the platform's databases. |
 | [identity](modules/identity/) | The OAuth 2.1 and OpenID Connect server every token comes from. |
 | [gateway-controller](modules/gateway-controller/) | The gateway's controller and its resource definitions. |
-| [gateway](modules/gateway/) | The one MCP endpoint; refuses any call without a valid token. |
+| [ratelimit](modules/ratelimit/) | The shared rate-limit count, so each user's and each company's limits hold across the gateway's replicas. |
+| [gateway](modules/gateway/) | The one MCP endpoint; refuses any call without a valid token, and limits each user and company. |
 | [mcp-test](modules/mcp-test/) | A test MCP server behind the gateway, for the acceptance check. |
+| [metrics](modules/metrics/) | The metrics store; keeps metrics for a bounded time and size. |
+| [telemetry](modules/telemetry/) | The collector every signal passes through; labels metrics, traces and logs by company, keeps users out of metrics and secrets out of traces and logs. |
+| [traces](modules/traces/) | The trace store; keeps traces for three days. |
+| [logs](modules/logs/) | The log store; keeps the gateway's access logs for seven days. |
+| [alerts](modules/alerts/) | Sends the platform's alerts to a receiver you choose, with a Watchdog alert that an outside service watches. |
+| [dashboards](modules/dashboards/) | Grafana for the platform's operators, signed in through the identity module: the gateway's use and the platform's health. |
 
 ## Try it
 
@@ -47,7 +54,8 @@ On a cluster that runs Flux, `kubectl apply -f` the two files, values first
 ([docs/modules.md](docs/modules.md#how-the-modules-and-values-reach-the-cluster) says what they
 hold). Each module's README names the Secrets to create before it.
 
-Requirements: Python 3.11+, kubectl, GNU make and bash.
+Requirements: Python 3.11+, kubectl, GNU make, bash and Docker (the alerting rules' checks run the
+metrics store's promtool in a container).
 
 ## Contributing
 

@@ -32,13 +32,19 @@ class Fake(acceptance.Gateway):
         self.noaud_has_audience = noaud_has_audience
         self.now = 1_000_000.0
         self.clock = lambda: self.now
-        self.sleep = self.advance
+        self.sleep = self.wait
+        self.slept = []
         self.minted = 0
+
+    def wait(self, seconds):
+        self.slept.append(seconds)
+        self.advance(seconds)
 
     def advance(self, seconds):
         self.now += seconds
 
     def http(self, url, data=None, headers=None, method=None):
+        self.data = data
         return self.answer(self, url, headers or {})
 
     def token(self, client_id):
@@ -67,7 +73,9 @@ def refusals(g, wait=75):
     return g.results, out.getvalue()
 
 
-class DomainTest(unittest.TestCase):
+class SettingsFile(unittest.TestCase):
+    """A scratch checkout whose config/platform.local.toml each test writes."""
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -81,6 +89,8 @@ class DomainTest(unittest.TestCase):
         with open(os.path.join(self.root, "config", "platform.local.toml"), "w") as f:
             f.write(text)
 
+
+class DomainTest(SettingsFile):
     def domain(self, flag, env):
         with mock.patch.dict(os.environ, env, clear=True):
             return acceptance.domain_from(mock.Mock(domain=flag))
@@ -206,6 +216,288 @@ class VerdictTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             acceptance.let_through(g)
         self.assertIn("FAIL  valid token -> tools/call echo", out.getvalue())
+
+
+
+LIMITS = {"user_requests_per_second": 5, "user_burst": 10, "message_bytes": 1000}
+REFUSED = ('{"jsonrpc":"2.0","id":1,"error":{"code":-32003,"message":"rate limit exceeded",'
+           '"data":{"limit":15,"remaining":0,"retryAfterSeconds":1}}}')
+
+
+def limited(size=True, refill=True, allowance=15, refuse_with=REFUSED, refill_after=1):
+    """A gateway with one bucket of `allowance` calls that refills fully `refill_after` seconds after
+    its first refusal, refusing a body larger than LIMITS' message_bytes with 413."""
+    state = {"left": allowance, "since": None}
+
+    def answer(g, url, headers):
+        if size and len(g.data or "") > LIMITS["message_bytes"]:
+            return 413, {}, "request body too large"
+        if refill and state["since"] is not None and g.clock() - state["since"] >= refill_after:
+            state["left"], state["since"] = allowance, None
+        if state["left"] > 0:
+            state["left"] -= 1
+            return 200, {}, SERVED
+        state["since"] = state["since"] or g.clock()
+        return 200, {}, refuse_with
+    return answer
+
+
+def run_limits(answer, rounds=None):
+    g = Fake(answer)
+    with contextlib.redirect_stdout(io.StringIO()) as out:
+        acceptance.limits(g, LIMITS, rounds)
+    return g.results, out.getvalue()
+
+
+class LimitsTest(unittest.TestCase):
+    def test_an_honest_limited_gateway_passes(self):
+        results, out = run_limits(limited())
+        self.assertEqual(results, [True, True, True], out)
+
+    def test_a_connection_closed_on_a_large_body_fails_without_stopping_the_run(self):
+        inner = limited()
+
+        def answer(g, url, headers):
+            if len(g.data or "") > LIMITS["message_bytes"]:
+                raise ConnectionResetError("closed")
+            return inner(g, url, headers)
+        results, out = run_limits(answer)
+        self.assertEqual(results, [False, True, True], out)
+        self.assertIn("connection closed", out)
+
+    def test_a_gateway_without_a_size_limit_fails_the_size_check(self):
+        self.assertEqual(run_limits(limited(size=False))[0][0], False)
+
+    def test_a_gateway_without_a_rate_limit_fails_after_a_bounded_number_of_calls(self):
+        results, out = run_limits(lambda g, url, headers: (200, {}, SERVED), rounds=50)
+        self.assertEqual(results[1:], [False, False], out)
+        self.assertIn("served 50 first, then no refusal", out)
+
+    def test_refusing_before_the_burst_is_used_fails(self):
+        self.assertEqual(run_limits(limited(allowance=3))[0][1], False)
+
+    def test_a_refusal_without_a_retry_time_fails(self):
+        plain = '{"jsonrpc":"2.0","id":1,"error":{"code":-32003,"message":"rate limit exceeded"}}'
+        self.assertEqual(run_limits(limited(refuse_with=plain))[0][1], False)
+
+    def test_another_error_is_not_a_rate_limit(self):
+        other = '{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"failed to send message"}}'
+        self.assertEqual(run_limits(limited(refuse_with=other))[0][1], False)
+
+    def test_a_bucket_that_never_refills_fails_the_last_check(self):
+        self.assertEqual(run_limits(limited(refill=False))[0][2], False)
+
+    def test_a_refusal_by_the_shared_count_is_waited_out(self):
+        # The shared count refills when its minute turns, and says so in retryAfterSeconds.
+        shared = REFUSED.replace('"retryAfterSeconds":1', '"retryAfterSeconds":45')
+        results, out = run_limits(limited(refuse_with=shared, refill_after=45))
+        self.assertEqual(results, [True, True, True], out)
+        self.assertIn("served after 45s", out)
+
+    def test_a_longer_retry_time_is_waited_for_a_minute_at_most(self):
+        endless = REFUSED.replace('"retryAfterSeconds":1', '"retryAfterSeconds":3600')
+        g = Fake(limited(refuse_with=endless, refill_after=61))
+        with contextlib.redirect_stdout(io.StringIO()):
+            acceptance.limits(g, LIMITS)
+        self.assertEqual(g.results, [True, True, True])
+        self.assertEqual(g.slept, [61])
+
+    def test_without_a_refusal_the_calls_stop_after_two_windows(self):
+        calls = []
+
+        def answer(gw, url, headers):
+            calls.append(gw.now)
+            gw.advance(0.125)
+            return 200, {}, SERVED
+        g = Fake(answer)
+        start = g.now
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            acceptance.limits(g, LIMITS)
+        self.assertEqual(g.results[1:], [False, False], out.getvalue())
+        # Two calls before the loop and one after it; the loop runs for 130 seconds at 0.125 s a call.
+        self.assertEqual(len(calls) - 3, 1040)
+        self.assertLess(calls[-2] - start, acceptance.LIMIT_SECONDS + 1)
+        self.assertIn("then no refusal; calls must come faster than", out.getvalue())
+
+    def test_a_refusal_by_the_shared_count_is_named(self):
+        shared = REFUSED.replace('"limit":15', '"limit":310')
+        results, out = run_limits(limited(refuse_with=shared))
+        self.assertEqual(results, [True, True, True], out)
+        self.assertIn("refused by the shared count", out)
+        self.assertIn("refused by a replica's bucket", run_limits(limited())[1])
+
+    def test_only_a_well_formed_refusal_counts(self):
+        good = {"jsonrpc": "2.0", "id": 1, "error": {"code": -32003, "data": {"retryAfterSeconds": 1, "limit": 3}}}
+        self.assertEqual(acceptance.refusal(200, good), (1, 3))
+        bad = [(429, good), (200, None), (200, {"error": "rate limit"}), (200, {"error": {"code": -32003, "data": "x"}}),
+               (200, {"error": {"code": -32003, "data": {"retryAfterSeconds": True}}}),
+               (200, {"error": {"code": -32003, "data": {"retryAfterSeconds": -1}}}),
+               (200, {"error": {"code": -32603, "data": {"retryAfterSeconds": 1}}})]
+        for status, reply in bad:
+            with self.subTest(status=status, reply=reply):
+                self.assertIsNone(acceptance.refusal(status, reply))
+
+    def test_a_malformed_refusal_fails_without_a_traceback(self):
+        for body in ('{"jsonrpc":"2.0","id":1,"error":"rate limit"}',
+                     '{"jsonrpc":"2.0","id":1,"error":{"code":-32003,"data":"later"}}'):
+            with self.subTest(body=body):
+                results, out = run_limits(limited(refuse_with=body))
+                self.assertEqual(results[1:], [False, False], out)
+
+    def test_an_expiring_token_is_renewed_while_the_bucket_empties(self):
+        g = Fake(limited(allowance=40))
+        g.answer = (lambda inner: lambda gw, url, headers: (gw.advance(0.5), inner(gw, url, headers))[1])(g.answer)
+        with contextlib.redirect_stdout(io.StringIO()):
+            acceptance.limits(g, dict(LIMITS, user_burst=30))
+        self.assertEqual(g.results[1], True)
+        self.assertGreater(g.minted, 3)
+
+
+def ratelimit_service(charge=True, limit=310, turn_after=None, turn_at_call=None, down=False, remaining=None,
+                      start=None):
+    """The gateway serving every call, and a ratelimit service at RL that keeps one count for the
+    acceptance client: each question to /json spends one, and each served call one if the gateway
+    `charge`s it. The window turns (the count is whole again) before question `turn_after` + 1, or
+    before served call `turn_at_call`; it starts with `start` left; `remaining` replaces what the
+    service reports."""
+    state = {"left": limit if start is None else start, "asked": [], "calls": 0}
+
+    def answer(g, url, headers):
+        if url != RL + "/json":
+            state["calls"] += 1
+            if state["calls"] == turn_at_call:
+                state["left"] = limit
+            if charge:
+                state["left"] -= 1
+            return 200, {}, SERVED
+        if down:
+            raise ConnectionRefusedError("refused")
+        state["asked"].append(json.loads(g.data))
+        if turn_after is not None and len(state["asked"]) == turn_after + 1:
+            state["left"] = limit
+        if state["left"] <= 0:
+            # Spent, as the pinned service answers it: 429, OVER_LIMIT, and no limitRemaining.
+            return 429, {}, json.dumps({"overallCode": "OVER_LIMIT", "statuses": [{
+                "code": "OVER_LIMIT", "currentLimit": {"requestsPerUnit": limit, "unit": "MINUTE"}}]})
+        state["left"] -= 1
+        reported = state["left"] if remaining is None else remaining
+        return 200, {}, json.dumps({"overallCode": "OK", "statuses": [{
+            "code": "OK", "currentLimit": {"requestsPerUnit": limit, "unit": "MINUTE"}, "limitRemaining": reported}]})
+    return answer, state["asked"]
+
+
+RL = "http://127.0.0.1:18080"
+
+
+class SharedCountTest(unittest.TestCase):
+    def run_shared(self, answer):
+        g = Fake(answer)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            acceptance.shared_count(g, LIMITS, RL, g.token("mcp-smoke"))
+        return g.results, out.getvalue()
+
+    def test_a_charged_count_passes_and_asks_for_the_client_s_own_user(self):
+        answer, asked = ratelimit_service()
+        results, out = self.run_shared(answer)
+        self.assertEqual(results, [True], out)
+        self.assertIn("309 then 307 of 310 left", out)
+        self.assertEqual(asked, 2 * [{"domain": "mcp", "descriptors": [{"entries": [{"key": "user", "value": "s"}]}]}])
+
+    def test_a_count_the_gateway_never_charged_fails_though_the_questions_spend_it(self):
+        answer, asked = ratelimit_service(charge=False)
+        results, out = self.run_shared(answer)
+        self.assertEqual(results, [False], out)
+        self.assertIn("307 then 306 of 310 left around a served call", out)
+        # 309 then 308 might be a window that turned after the first question: asked once more,
+        # then a drop of one is no turned window.
+        self.assertEqual(len(asked), 4)
+
+    def test_a_window_that_turns_before_the_call_is_asked_again(self):
+        # 309 in the old window, then the call and the second question in a new one: 308, a drop
+        # of one that is a whole window less two. Asked again, the drop is two.
+        answer, asked = ratelimit_service(turn_at_call=1)
+        results, out = self.run_shared(answer)
+        self.assertEqual(results, [True], out)
+        self.assertIn("307 then 305 of 310 left", out)
+        self.assertEqual(len(asked), 4)
+
+    def test_a_spent_window_waits_for_the_next_one(self):
+        g = Fake(ratelimit_service(start=0, turn_after=1)[0])
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            acceptance.shared_count(g, LIMITS, RL, g.token("mcp-smoke"))
+        self.assertEqual(g.results, [True], out.getvalue())
+        self.assertEqual(g.slept, [61])
+
+    def test_a_count_without_room_for_the_call_waits_for_the_next_window(self):
+        g = Fake(ratelimit_service(start=2, turn_after=1)[0])
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            acceptance.shared_count(g, LIMITS, RL, g.token("mcp-smoke"))
+        self.assertEqual(g.results, [True], out.getvalue())
+        self.assertEqual(g.slept, [61])
+
+    def test_a_window_that_turned_is_asked_again(self):
+        answer, asked = ratelimit_service(turn_after=1)
+        results, out = self.run_shared(answer)
+        self.assertEqual(results, [True], out)
+        self.assertEqual(len(asked), 4)
+
+    def test_a_limit_other_than_the_settings_fails(self):
+        results, out = self.run_shared(ratelimit_service(limit=600)[0])
+        self.assertEqual(results, [False], out)
+        self.assertIn("600", out)
+
+    def test_a_count_out_of_range_fails(self):
+        for remaining in (-1, 310, True, "300"):
+            with self.subTest(remaining=remaining):
+                results, out = self.run_shared(ratelimit_service(remaining=remaining)[0])
+                self.assertEqual(results, [False], out)
+
+    def test_an_unreachable_service_fails_without_a_traceback(self):
+        results, out = self.run_shared(ratelimit_service(down=True)[0])
+        self.assertEqual(results, [False], out)
+        self.assertIn("cannot read it (ConnectionRefusedError)", out)
+
+    def test_main_asks_the_service_after_the_limits(self):
+        with mock.patch.object(acceptance, "limits", return_value="tok") as lim, \
+                mock.patch.object(acceptance, "shared_count") as shared, \
+                mock.patch.object(acceptance, "discovery"), mock.patch.object(acceptance, "sign_in"), \
+                mock.patch.object(acceptance, "let_through"), mock.patch.object(acceptance, "refuse"), \
+                mock.patch.dict(os.environ, {"MCP_SMOKE_SECRET": "x"}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            acceptance.main(["--domain", DOMAIN, "--user-requests", "5", "--user-burst", "10",
+                             "--message-bytes", "1000", "--ratelimit-url", RL + "/"])
+        self.assertEqual(shared.call_args.args[1:], ({"user_requests_per_second": 5, "user_burst": 10,
+                                                      "message_bytes": 1000}, RL, "tok"))
+        lim.assert_called_once()
+
+
+class LimitsFromTest(SettingsFile):
+    def limits(self, **flags):
+        args = mock.Mock(**{key: flags.get(key) for key in acceptance.LIMIT_FLAGS})
+        return acceptance.limits_from(args)
+
+    def test_flags_then_settings(self):
+        self.settings("[limits]\nuser_requests_per_second = 5\nuser_burst = 50\nmessage_bytes = 2097152\n")
+        self.assertEqual(self.limits(), {"user_requests_per_second": 5, "user_burst": 50, "message_bytes": 2097152})
+        self.assertEqual(self.limits(user_burst=7)["user_burst"], 7)
+
+    def test_limits_that_are_not_a_table_count_as_missing(self):
+        self.settings('limits = "fast"\n')
+        with self.assertRaises(SystemExit) as stop:
+            self.limits()
+        self.assertIn("no limits.user_requests_per_second", str(stop.exception))
+
+    def test_a_missing_limit_stops_with_its_flag(self):
+        self.settings("[limits]\nuser_requests_per_second = 5\nuser_burst = 50\n")
+        with self.assertRaises(SystemExit) as stop:
+            self.limits()
+        self.assertIn("pass --message-bytes", str(stop.exception))
+
+    def test_a_flag_is_read_by_main(self):
+        with mock.patch.dict(os.environ, {"MCP_SMOKE_SECRET": "x"}, clear=True), \
+                self.assertRaises(SystemExit) as stop:
+            acceptance.main(["--domain", DOMAIN, "--user-requests", "5", "--user-burst", "50"])
+        self.assertIn("no limits.message_bytes", str(stop.exception))
 
 
 if __name__ == "__main__":

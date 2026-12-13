@@ -1,0 +1,9 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - tempo.yaml
+configMapGenerator:
+  - name: tempo-config
+    namespace: traces
+    files:
+      - tempo.yaml=tempo-config.yaml

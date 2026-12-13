@@ -1,0 +1,6 @@
+name = "alerts"
+description = "Alertmanager, which takes the metrics store's alerts and sends them to a receiver the user sets in a Secret, plus an always-firing Watchdog alert that a service outside the platform watches."
+needs = ["metrics"]
+provides = ["alertmanager"]
+values = []
+profiles = ["local"]

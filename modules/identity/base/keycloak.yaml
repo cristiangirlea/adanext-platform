@@ -155,9 +155,26 @@ spec:
   ports:
     - {name: http, port: 8080, targetPort: http}
 ---
+# Each ready replica's metrics, for the telemetry collector's health job `identity`. Headless, so
+# the name resolves to every ready replica and not to one at random. A replica that fails its
+# readiness check (it lost its database pool) leaves the name, so the job counts ready replicas.
+apiVersion: v1
+kind: Service
+metadata:
+  name: keycloak-metrics
+  namespace: keycloak
+spec:
+  clusterIP: None
+  selector:
+    app: keycloak
+  ports:
+    - {name: management, port: 9000, targetPort: management}
+---
 # Keycloak's plain-HTTP port, admin API included, is for the ingress controller, the gateway
-# controller (which fetches the signing keys) and Keycloak itself (a company whose provider is one of
-# its own realms, README.md); its cache ports are for the other replicas.
+# controller (which fetches the signing keys), the dashboards module's Grafana (which exchanges its
+# sign-in codes and reads keys and user info) and Keycloak itself (a company whose provider is one of
+# its own realms, README.md); its cache ports are for the other replicas. Its management port serves
+# metrics and health; of the platform's pods, only the telemetry collector reaches it, for metrics.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -167,7 +184,7 @@ spec:
   podSelector:
     matchLabels:
       app: keycloak
-  policyTypes: [Ingress]
+  policyTypes: [Ingress, Egress]
   ingress:
     - from:
         - namespaceSelector:
@@ -182,6 +199,12 @@ spec:
           podSelector:
             matchLabels:
               app.kubernetes.io/name: agentgateway
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: dashboards
+          podSelector:
+            matchLabels:
+              app: grafana
         - podSelector:
             matchLabels:
               app: keycloak
@@ -194,3 +217,56 @@ spec:
       ports:
         - {port: 7800}
         - {port: 57800}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: telemetry
+          podSelector:
+            matchLabels:
+              app: otel-collector
+      ports:
+        - {port: 9000}
+  # What it reaches; anything else is refused.
+  egress:
+    # The cluster's DNS, for the names it connects to.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    # Its peers: the other replicas' sign-in port (a company that is a realm of this Keycloak is read
+    # on the Service) and the cluster's transport.
+    - to:
+        - podSelector:
+            matchLabels:
+              app: keycloak
+      ports:
+        - {protocol: TCP, port: 8080}
+        - {protocol: TCP, port: 7800}
+        - {protocol: TCP, port: 57800}
+    # Its database's instances, not the operator's job pods.
+    - to:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: keycloak-db
+              cnpg.io/podRole: instance
+      ports:
+        - {protocol: TCP, port: 5432}
+    # Each company's OpenID Connect provider, outside the cluster: TCP 443 to any address outside
+    # the private, shared, loopback and link-local ranges, where a cluster's nodes, pods and
+    # Services and a cloud's metadata endpoint usually are; this filters addresses and a port, not
+    # names or protocols (decision 0019).
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16]
+        - ipBlock:
+            cidr: "::/0"
+            except: ["::1/128", "fc00::/8", "fd00::/9", "fd80::/9", "fe80::/10"]
+      ports:
+        - {protocol: TCP, port: 443}

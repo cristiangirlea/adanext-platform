@@ -1,0 +1,24 @@
+# The test server's certificate for its TLS sidecar, from the internal issuer (decision 0020), for
+# the name the gateway calls it by. Its usage is server authentication only, so it cannot pass as
+# the gateway's client certificate. Its Secret's ca.crt is the internal CA, which the sidecar checks
+# the gateway's certificate against.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: mcp-everything-tls
+  namespace: mcp-test
+spec:
+  secretName: mcp-everything-tls
+  dnsNames:
+    - mcp-everything.mcp-test.svc.cluster.local
+  usages:
+    - server auth
+    - digital signature
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    name: platform-internal
+    kind: ClusterIssuer
+    group: cert-manager.io

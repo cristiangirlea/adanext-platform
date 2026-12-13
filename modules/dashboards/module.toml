@@ -1,0 +1,6 @@
+name = "dashboards"
+description = "Grafana for the platform's operators: dashboards over the metrics, log and trace stores, signed in only through the identity module."
+needs = ["identity", "certificates", "metrics", "logs", "traces", "telemetry"]
+provides = ["dashboards"]
+values = ["PLATFORM_DOMAIN"]
+profiles = ["local"]

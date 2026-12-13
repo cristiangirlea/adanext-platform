@@ -1,0 +1,36 @@
+# Every alert goes to the user's receiver, except the Watchdog, which goes to a second address
+# that a service outside the platform watches: when its notifications stop, the metrics store, the
+# rules or this Alertmanager are down. Both addresses are read from the Secret
+# `alertmanager-receiver` when a notification is sent; nothing about them is in git.
+route:
+  receiver: platform
+  group_by: [alertname, job]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - matchers: ['alertname="Watchdog"']
+      receiver: watchdog
+      group_wait: 0s
+      group_interval: 1m
+      repeat_interval: 5m
+    # The acceptance check's test alert: the user's address, under a receiver of its own so
+    # Alertmanager counts its requests apart from every other alert's.
+    - matchers: ['alertname="AlertPathTest"']
+      receiver: acceptance
+      group_wait: 0s
+      # Bounds how long a failed request is retried, so one run's requests end before the next.
+      group_interval: 1m
+receivers:
+  - name: platform
+    webhook_configs:
+      - url_file: /etc/alertmanager/receiver/url
+        send_resolved: true
+  - name: watchdog
+    webhook_configs:
+      - url_file: /etc/alertmanager/receiver/watchdog-url
+        send_resolved: false
+  - name: acceptance
+    webhook_configs:
+      - url_file: /etc/alertmanager/receiver/url
+        send_resolved: false

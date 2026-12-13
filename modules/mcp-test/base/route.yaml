@@ -11,9 +11,16 @@ spec:
       - name: everything
         static:
           host: mcp-everything.mcp-test.svc.cluster.local
-          port: 3001
+          port: 3443
           path: /mcp
           protocol: StreamableHTTP
+          # Mutual TLS to the server's sidecar (decision 0020): the gateway presents its client
+          # certificate and checks the server's, for the host above, against the internal CA in
+          # the same Secret.
+          policies:
+            tls:
+              mtlsCertificateRef:
+                - name: agentgateway-backend-client
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute

@@ -1,0 +1,15 @@
+# Unit test for the alerts module's rule (base/rules.json), run by `make rules`: the Watchdog fires
+# with no input at all, so it reaches Alertmanager whenever the metrics store evaluates rules.
+rule_files:
+  - ../base/rules.json
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: Watchdog
+        exp_alerts:
+          - exp_labels: {severity: none}
+            exp_annotations:
+              summary: "Always firing: the alert path from the metrics store works."
+              description: "The metrics store evaluates its rules and reaches Alertmanager, which sends this every 5 minutes to the watchdog address. A service outside the platform alerts when it stops arriving."

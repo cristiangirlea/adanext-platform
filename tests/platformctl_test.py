@@ -16,12 +16,19 @@ FIXTURES = os.path.join(HERE, "fixtures", "modules")
 EXAMPLE = os.path.join(ROOT, "config", "platform.example.toml")
 
 
-SOURCE = '[source]\nurl = "https://git.example.invalid/platform.git"\nref = "v0.1.0"\n'
+# The [source], [slo] and [limits] tables every settings file needs.
+LIMITS = ('[limits]\nuser_requests_per_second = 5\nuser_burst = 50\ncompany_requests_per_second = 100\n'
+          'company_burst = 500\nmessage_bytes = 2097152\n')
+SOURCE = ('[source]\nurl = "https://git.example.invalid/platform.git"\nref = "v0.1.0"\n'
+          '[slo]\navailability = 0.995\nlatency_seconds = 2.5\nlatency = 0.95\n' + LIMITS)
 
 
 def config(profile="local", domain="lab.example.invalid", enabled=None, ref="v0.1.0",
            url="https://git.example.invalid/platform.git"):
     return {"profile": profile, "cluster": {"domain": domain}, "source": {"url": url, "ref": ref},
+            "slo": {"availability": 0.995, "latency_seconds": 2.5, "latency": 0.95},
+            "limits": {"user_requests_per_second": 5, "user_burst": 50, "company_requests_per_second": 100,
+                       "company_burst": 500, "message_bytes": 2097152},
             "modules": {"enabled": enabled or []}}
 
 
@@ -91,6 +98,16 @@ class ConfigTest(Workspace):
             with self.subTest(domain=bad):
                 self.assertInvalid(config(domain=bad), "cluster.domain")
 
+    def test_domain_must_not_overlap_the_cluster_s_service_names(self):
+        for bad in ("svc.cluster.local", "cluster.local", "mcp-test.svc.cluster.local", "a.b.svc.cluster.local"):
+            with self.subTest(domain=bad):
+                self.assertInvalid(config(domain=bad), "cluster.domain must not overlap the cluster's service names")
+        # Only whole labels count: a name that merely ends in the same letters is apart.
+        for good in ("lab.example.invalid", "svc.cluster.local.example.invalid", "xsvc.cluster.local",
+                     "a.xsvc.cluster.local", "xcluster.local"):
+            with self.subTest(domain=good):
+                settings.check(config(domain=good), self.modules)
+
     def test_tables_must_be_tables(self):
         cfg = config()
         cfg["cluster"] = "lab.example.invalid"
@@ -148,7 +165,17 @@ class ValuesTest(unittest.TestCase):
             "data:\n"
             '  PLATFORM_PROFILE: "local"\n'
             '  PLATFORM_DOMAIN: "lab.example.invalid"\n'
-            '  PLATFORM_MODULES: "a,b"\n'))
+            '  PLATFORM_MODULES: "a,b"\n'
+            '  PLATFORM_SLO_AVAILABILITY: "0.995"\n'
+            '  PLATFORM_SLO_LATENCY_SECONDS: "2.5"\n'
+            '  PLATFORM_SLO_LATENCY: "0.95"\n'
+            '  PLATFORM_LIMITS_USER_REQUESTS: "5"\n'
+            '  PLATFORM_LIMITS_USER_BURST: "50"\n'
+            '  PLATFORM_LIMITS_COMPANY_REQUESTS: "100"\n'
+            '  PLATFORM_LIMITS_COMPANY_BURST: "500"\n'
+            '  PLATFORM_LIMITS_MESSAGE_BYTES: "2097152"\n'
+            '  PLATFORM_LIMITS_USER_PER_MINUTE: "350"\n'
+            '  PLATFORM_LIMITS_COMPANY_PER_MINUTE: "6500"\n'))
 
 
 class LintTest(Workspace):
@@ -258,6 +285,151 @@ class SourceTest(Workspace):
         cfg = config()
         cfg["source"] = "x"
         self.assertInvalid(cfg, "[source] must be a table")
+
+
+class SloTest(Workspace):
+    def assertInvalid(self, cfg, words):
+        with self.assertRaises(common.Invalid) as e:
+            settings.check(cfg, self.modules)
+        self.assertIn(words, str(e.exception))
+
+    def slo(self, **change):
+        cfg = config()
+        cfg["slo"].update(change)
+        return cfg
+
+    def test_objectives_within_their_bounds_and_a_gateway_bound_are_accepted(self):
+        for change in ({}, {"availability": 0.9, "latency": 0.9999}, {"latency_seconds": 1},
+                       {"latency_seconds": 0.001}, {"latency_seconds": 80.0}):
+            with self.subTest(change):
+                settings.check(self.slo(**change), self.modules)
+
+    def test_an_objective_outside_its_bounds_or_not_a_share_is_refused(self):
+        for key in ("availability", "latency"):
+            for bad in (0.89, 1.0, 0.99999, 1, "0.995", True, None):
+                with self.subTest(key=key, value=bad):
+                    self.assertInvalid(self.slo(**{key: bad}),
+                                       f"slo.{key} must be a share between 0.9 and 0.9999, such as 0.995")
+
+    def test_a_latency_threshold_that_is_not_a_gateway_bound_is_refused(self):
+        for bad in (2.0, 0, -1, 100, "2.5", True):
+            with self.subTest(value=bad):
+                self.assertInvalid(self.slo(latency_seconds=bad),
+                                   "slo.latency_seconds must be one of the gateway's histogram bounds: "
+                                   "0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 80")
+
+    def test_the_slo_table_is_exact(self):
+        cfg = config()
+        cfg["slo"] = 0.995
+        self.assertInvalid(cfg, "[slo] must be a table")
+        cfg = config()
+        del cfg["slo"]["latency"]
+        self.assertInvalid(cfg, "missing setting latency")
+        cfg = config()
+        cfg["slo"]["window"] = "14d"
+        self.assertInvalid(cfg, "unknown setting window")
+
+    def test_numbers_are_written_as_the_store_writes_a_bucket_bound(self):
+        for value, text in ((1.0, "1"), (1, "1"), (2.5, "2.5"), (80.0, "80"), (0.001, "0.001"),
+                            (0.025, "0.025"), (0.995, "0.995"), (0.9999, "0.9999")):
+            with self.subTest(value=value):
+                self.assertEqual(values.number(value), text)
+
+    def test_substitute_replaces_platform_values_and_refuses_unknown_ones(self):
+        cfg = config()
+        cfg["slo"]["latency_seconds"] = 1.0
+        self.assertEqual(values.substitute('le="${PLATFORM_SLO_LATENCY_SECONDS}" > ${PLATFORM_SLO_AVAILABILITY}', cfg),
+                         'le="1" > 0.995')
+        self.assertEqual(values.substitute("$labels {{ $value }} $x", cfg), "$labels {{ $value }} $x")
+        # "$$" is Flux's escape for one literal "$", even before a platform value's name.
+        self.assertEqual(values.substitute("$${PLATFORM_SLO_LATENCY} $${PLATFORM_NOPE} a$$b", cfg),
+                         "${PLATFORM_SLO_LATENCY} ${PLATFORM_NOPE} a$b")
+        # And scanning goes on after it, as in Flux: the inner value is still substituted.
+        self.assertEqual(values.substitute("$${a-${PLATFORM_SLO_LATENCY}}", cfg), "${a-0.95}")
+        for text, words in (("${PLATFORM_NOPE}", "${PLATFORM_NOPE} is not a platform value"),
+                            ("${other}", "${other} is not a platform value"),
+                            ("x ${PLATFORM_SLO_LATENCY", "an unclosed ${")):
+            with self.subTest(text=text):
+                with self.assertRaises(common.Invalid) as e:
+                    values.substitute(text, cfg)
+                self.assertEqual(str(e.exception), words)
+
+    def test_a_settings_file_without_the_slo_table_is_refused(self):
+        cfg = config()
+        del cfg["slo"]
+        self.assertInvalid(cfg, "missing setting slo")
+
+
+class LimitsTest(Workspace):
+    def assertInvalid(self, cfg, words):
+        with self.assertRaises(common.Invalid) as e:
+            settings.check(cfg, self.modules)
+        self.assertIn(words, str(e.exception))
+
+    def limits(self, **change):
+        cfg = config()
+        cfg["limits"].update(change)
+        return cfg
+
+    def test_limits_within_their_bounds_are_accepted(self):
+        for change in ({}, {"user_requests_per_second": 1, "user_burst": 0, "company_requests_per_second": 1,
+                            "company_burst": 0, "message_bytes": 1048576},
+                       {"user_requests_per_second": 100000, "user_burst": 1000000,
+                        "company_requests_per_second": 100000, "company_burst": 1000000,
+                        "message_bytes": 33554432}):
+            with self.subTest(change):
+                settings.check(self.limits(**change), self.modules)
+
+    def test_a_limit_outside_its_bounds_or_not_a_whole_number_is_refused(self):
+        cases = {"user_requests_per_second": ("1 to 100000", 5, (0, 100001, 2.5, "5", True, None)),
+                 "user_burst": ("0 to 1000000", 50, (-1, 1000001, 1.0, "50", False)),
+                 "company_requests_per_second": ("1 to 100000", 100, (0, 100001, 100.0, True)),
+                 "company_burst": ("0 to 1000000", 500, (-1, 1000001, "500")),
+                 "message_bytes": ("1048576 to 33554432", 2097152, (1048575, 33554433, 2097152.0, True))}
+        for key, (bounds, example, bads) in cases.items():
+            for bad in bads:
+                with self.subTest(key=key, value=bad):
+                    change = {key: bad}
+                    if key.startswith("user_") and isinstance(bad, int) and not isinstance(bad, bool) and bad > 100:
+                        change["company_" + key[5:]] = bad  # keep the company at least the user
+                    self.assertInvalid(self.limits(**change),
+                                       f"limits.{key} must be a whole number from {bounds}, such as {example}")
+
+    def test_a_company_is_never_held_tighter_than_one_of_its_users(self):
+        self.assertInvalid(self.limits(user_requests_per_second=101),
+                           "limits.company_requests_per_second must be at least limits.user_requests_per_second")
+        self.assertInvalid(self.limits(user_burst=501), "limits.company_burst must be at least limits.user_burst")
+        settings.check(self.limits(user_requests_per_second=100, user_burst=500), self.modules)
+
+    def test_the_limits_table_is_exact(self):
+        cfg = config()
+        cfg["limits"] = 5
+        self.assertInvalid(cfg, "[limits] must be a table")
+        cfg = config()
+        del cfg["limits"]["message_bytes"]
+        self.assertInvalid(cfg, "missing setting message_bytes")
+        cfg = config()
+        cfg["limits"]["tool_requests_per_second"] = 1
+        self.assertInvalid(cfg, "unknown setting tool_requests_per_second")
+        cfg = config()
+        del cfg["limits"]
+        self.assertInvalid(cfg, "missing setting limits")
+
+    def test_the_limits_render_as_whole_numbers(self):
+        rendered = {name: fn(self.limits(user_requests_per_second=7, message_bytes=1048576))
+                    for name, fn in values.VALUES.items() if name.startswith("PLATFORM_LIMITS_")}
+        self.assertEqual(rendered, {"PLATFORM_LIMITS_USER_REQUESTS": "7", "PLATFORM_LIMITS_USER_BURST": "50",
+                                    "PLATFORM_LIMITS_COMPANY_REQUESTS": "100", "PLATFORM_LIMITS_COMPANY_BURST": "500",
+                                    "PLATFORM_LIMITS_MESSAGE_BYTES": "1048576",
+                                    "PLATFORM_LIMITS_USER_PER_MINUTE": "470", "PLATFORM_LIMITS_COMPANY_PER_MINUTE": "6500"})
+
+    def test_the_shared_minute_counts_hold_a_minute_of_calls_and_one_burst(self):
+        for user, burst, expected in ((1, 0, "60"), (100000, 1000000, "7000000"), (5, 50, "350")):
+            with self.subTest(user=user, burst=burst):
+                lim = self.limits(user_requests_per_second=user, user_burst=burst,
+                                  company_requests_per_second=100000, company_burst=1000000)
+                self.assertEqual(values.VALUES["PLATFORM_LIMITS_USER_PER_MINUTE"](lim), expected)
+                self.assertEqual(values.VALUES["PLATFORM_LIMITS_COMPANY_PER_MINUTE"](lim), "7000000")
 
 
 class InstallTest(Workspace):
@@ -401,6 +573,7 @@ class CliTest(CliWorkspace):
         self.assertIn("name: platform-sample\n", out)
         bad = self.cfg_file('profile = "local"\n[cluster]\ndomain = "lab.example.invalid"\n'
                             '[source]\nurl = "https://git.example.invalid/p.git"\nref = "refs/heads/main"\n'
+                            '[slo]\navailability = 0.995\nlatency_seconds = 2.5\nlatency = 0.95\n' + LIMITS +
                             '[modules]\nenabled = ["sample"]\n')
         code, out, err = self.run_main("flux", "--settings", bad, "--modules", self.modules)
         self.assertEqual((code, out), (1, ""))
@@ -430,7 +603,7 @@ class CliTest(CliWorkspace):
         bad = self.cfg_file('profile = "local"\n[cluster]\ndomain = "lab.example.invalid"\n[modules]\nenabled = []\n')
         code, out, err = self.run_main("flux", "--settings", bad, "--modules", self.modules, "--out", target)
         self.assertEqual((code, out), (1, ""))
-        self.assertIn("missing setting source", err)
+        self.assertIn("missing setting limits, slo, source", err)
         with open(target, encoding="utf-8") as f:
             self.assertEqual(f.read(), "earlier output\n")
 

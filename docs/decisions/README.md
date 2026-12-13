@@ -16,3 +16,12 @@ it. A decision is changed by a new record that supersedes the old one, never by 
 | [0009](0009-suspension-offboarding-emergency-access.md) | Suspension, offboarding and emergency access | Accepted |
 | [0010](0010-cloud-profile-when-testable.md) | A module gets its cloud profile once it can be tested on a managed cluster | Accepted |
 | [0011](0011-signing-keys-refreshed-on-a-timer.md) | The gateway refreshes signing keys on a timer; a new key is published before it signs | Accepted |
+| [0012](0012-access-log-in-the-gateway-module.md) | The gateway module owns the access log; the telemetry module replaces it per listener | Accepted |
+| [0013](0013-alerting-rules-in-the-metrics-store.md) | The metrics store evaluates the alerting rules; each module ships its own | Accepted |
+| [0014](0014-dashboards-signed-in-through-the-identity-module.md) | Operators see dashboards in Grafana, signed in through the identity module | Accepted |
+| [0015](0015-gateway-objectives-and-burn-rate-alerts.md) | The gateway has two objectives over 14 days, alerted on by how fast their budgets burn | Accepted |
+| [0016](0016-gateway-limits-per-user-and-company-in-each-replica.md) | The gateway limits each user and each company, counted in each replica | Superseded in part by 0017 |
+| [0017](0017-one-shared-count-for-every-gateway-replica.md) | One shared count for every gateway replica, and a second replica | Accepted |
+| [0018](0018-egress-per-workload.md) | Each workload may reach only what it needs | Superseded in part by 0019 |
+| [0019](0019-port-443-outside-the-cluster.md) | Workloads that reach outside the cluster get TCP 443 outside the private ranges only | Accepted |
+| [0020](0020-mutual-tls-between-the-gateway-and-its-backends.md) | The gateway and its backends use mutual TLS, with a TLS sidecar per backend and an internal CA | Accepted |

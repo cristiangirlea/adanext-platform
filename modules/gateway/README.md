@@ -8,8 +8,18 @@ in (RFC 9728 protected resource metadata).
 
 - Certificate `mcp-tls` for `mcp.<domain>`, from the issuer `platform` (the certificates module),
   which cert-manager renews.
+- Certificate `agentgateway-backend-client`, the gateway's client certificate for its backends,
+  from the issuer `platform-internal` (decision 0020): a backend module sets it on its static MCP
+  target (`static.policies.tls.mtlsCertificateRef`), so the gateway presents it and checks the backend's own
+  certificate against the internal CA in the same Secret. Its usage is client authentication only.
+  The controller passes a renewed certificate to the proxy without a restart.
 - Gateway `agentgateway-proxy` in `agentgateway-system` (class `agentgateway`), with one plain-HTTP
   listener; TLS ends in front of it. Its Service is ClusterIP: the ingress is the only way in.
+  Its AgentgatewayParameters run two replicas, spread over nodes where there are several, with a
+  disruption budget that drains one at a time. Any replica serves any call: the controller gives
+  every replica the same key for session ids, and the limits are counted once for all (decision
+  0017). The telemetry module's `GatewayReplicasMissing` warns when fewer than two answer; change
+  that rule with the count.
 - AgentgatewayPolicy `mcp-auth` on the whole Gateway, so every route is closed unless the call
   carries a token that:
   - is signed by the identity module's realm (keys fetched in the cluster through the `keycloak`
@@ -19,12 +29,93 @@ in (RFC 9728 protected resource metadata).
 - The policy's resource metadata names the identity module as the authorization server, so MCP
   clients sign in there directly with the client `mcp-clients`.
 - A ReferenceGrant in `keycloak` that lets the policy use the `keycloak` Service.
+- NetworkPolicy `agentgateway-proxy`: any pod may reach the listener (port 80) and the readiness
+  port; only the telemetry module's collector may read the metrics port, since its metrics are
+  labelled by company. A new listener's port must be added there.
+- Service `agentgateway-proxy-metrics`: headless, it answers with each proxy pod's address on the
+  metrics port (15020), so the telemetry collector finds every replica by name without reading the
+  Kubernetes API. It lists pods that are not ready too, so a replica that stops answering is still
+  scraped and `GatewayDown` fires for it. Only the proxy's pods carry its selector's label; the
+  controller's do not.
+- AgentgatewayPolicy `access-log` on the whole Gateway: one console line per request in the OTel
+  field set, each with the caller's `company` (`unknown` without a valid token). It removes the
+  query string (`url.query`; a client may put a token or key there), the MCP resource URI (it may
+  hold a query) and the error texts (they may quote a request or a backend's answer); the reason
+  and the status stay. The gateway uses one access-log policy per request, and one on a listener
+  comes before one on the Gateway: the telemetry module replaces this one on each listener with
+  the same fields plus an export to its collector (decision 0012). No other module may set an
+  access log.
+
+- AgentgatewayPolicy `mcp-limits` on the whole Gateway: what one user, and one company with all
+  its users, may send, and how large a request may be (the settings' `[limits]`, decisions 0016
+  and 0017). See "Limits" below.
 
 Routes come from the modules that serve something (`mcp-test` now, the server catalog later).
 
+## Limits
+
+Each user (`jwt.sub`) has a bucket of `user_burst` plus `user_requests_per_second` calls, refilled
+by `user_requests_per_second` every second; each company (`jwt.company`) has one of its own for all
+its users together. A call counts against both, the user's first. A call refused by the company's
+limit is given back to the user's, and a user over their own limit never spends their company's.
+The token check runs before the limits, so a call without a valid token is refused (401) without
+charging any bucket.
+
+Those buckets are in each replica, and shape bursts. A call they let through is then counted once
+for all replicas by the [ratelimit](../ratelimit/) module's service: for each user and each company,
+a one-minute window holds `requests_per_second × 60 + burst` calls. A call it refuses gets the same
+answer as one a bucket refuses. If the service does not answer, the call goes on (fail open) and
+each replica's buckets are the limit until it is back. While the service is not ready the telemetry
+module's `RateLimitDown` says so; while it is ready but counts none of the calls the gateway serves,
+`RateLimitUnreachable` does, and the gateway logs a warning per call. The ratelimit module's README
+says how the counts work.
+
+What the pinned gateway does, measured against a test server:
+
+| Case | Answer | Metrics (`agentgateway_requests_total`) |
+|---|---|---|
+| Over a limit: a request with a JSON-RPC id, such as `initialize` or `tools/list` (measured) | 200 with a JSON-RPC error: code `-32003`, "rate limit exceeded", `retryAfterSeconds` in its data; `x-ratelimit-limit`, `-remaining` and `-reset` headers | `status="200"`, `reason="RateLimit"`, `backend="unknown"` |
+| Over a limit: a `tools/call` (measured) | 200 with a tool result marked `isError`, its text "rate limit exceeded (retry after Ns; ...)" | the same |
+| Over a limit: a request without a JSON-RPC id, such as a notification (measured), the GET event stream or a body too large to read | 429 | `status="429"`, `reason="RateLimit"` |
+| A request body larger than `message_bytes` | 413, "request body too large" | `status="413"`, `reason="MCP"` |
+| A tool answer sent as one JSON reply larger than `message_bytes` (an answer sent as an event stream is not held, and passes) | 500 with a JSON-RPC error `-32603`, "failed to send message" | `status="500"`, `reason="MCP"`, the backend's label |
+| No valid token | 401, no bucket charged | `status="401"`, `reason="JwtAuth"` |
+
+So a refused call is visible by its reason, not its status: the telemetry module's
+`GatewayCompanyLimited` and the gateway dashboard's "Calls refused by rate limits, by company" read it.
+The service-level objectives leave refused calls out: the platform did not fail them, and a client
+retrying in a loop must not hide real failures among thousands of refusals, nor spend the latency
+budget when a slow upload is refused late (decision 0016).
+
+Two more reasons come before the limits, in the pinned gateway's source: the resource metadata
+(`/.well-known/oauth-protected-resource`) that `mcp-auth` answers itself, without a token, is
+counted with `reason="DirectResponse"`, and a path no route matches with `status="404"`,
+`reason="NotFound"` and `route="unknown"`. Neither is charged to a bucket.
+
+Limits to know:
+
+- The shared windows are fixed minutes, so across the turn of a minute a client may send up to
+  two windows' worth; each replica's buckets still bound every burst.
+- While the shared count is down, each replica keeps its own buckets, so a user may get up to the
+  limits once per replica.
+- A replica keeps at most 65,536 buckets per limit. With more users than that active on one
+  replica it drops the least used buckets, and those users start again with a full one.
+- Calls whose token has no `company` claim (an operator, the acceptance client) all share one
+  company bucket, as the gateway puts every call without a key in one.
+- An MCP session opens with a few calls (initialize, its notification, a tool list) before the first
+  tool call, and a client's event stream is one call while it stays open: a user's burst should
+  allow a client to start.
+
 ## Values
 
-`PLATFORM_DOMAIN`: the endpoint, the expected issuer and the expected audience.
+- `PLATFORM_DOMAIN`: the endpoint, the expected issuer and the expected audience.
+- `PLATFORM_LIMITS_USER_REQUESTS`, `PLATFORM_LIMITS_USER_BURST`, `PLATFORM_LIMITS_COMPANY_REQUESTS`,
+  `PLATFORM_LIMITS_COMPANY_BURST`: each replica's buckets, from the settings' `[limits]`. The
+  shared windows come from the same settings, in the ratelimit module.
+- `PLATFORM_LIMITS_MESSAGE_BYTES`: the largest MCP message. The gateway holds a request, and a
+  tool answer sent as one JSON reply, in memory whole to read it: it refuses a larger request with
+  413, and a larger answer fails with 500 and counts as that backend's failure. The settings allow
+  no less than 1 MiB, so ordinary tool answers fit.
 
 ## Secrets
 
@@ -42,22 +133,39 @@ None.
 [tests/acceptance.py](tests/acceptance.py) checks a running platform with the `identity`, `gateway`
 and `mcp-test` modules from the outside, like a client: what it must let through and what it must
 refuse (no token, a token without the gateway's audience, a broken signature, `alg: none`, an expired
-token), the discovery and sign-in metadata, PKCE and the redirect rules.
+token), the discovery and sign-in metadata, PKCE and the redirect rules, and the limits: a body
+larger than `message_bytes` is refused with 413, and one user's calls past the limit and burst get
+the rate-limit error with a retry time, then are served again once that time has passed, and
+those calls are counted in the shared count.
 
 - Each refusal is made with a token that has exactly the fault it names (the audience is checked
   missing, the expired token is served before the wait), and is followed by a good call that must
   be served, so an outage cannot pass as a refusal.
 - A call counts as served only with HTTP 200 and a JSON-RPC result; a tool call only when the tool
   reports no error.
+- The limits check spends the acceptance client's own allowance for up to a minute. Its token has
+  no `company`, so it shares a company bucket with operators' tokens; the user limit, smaller than
+  the company's, stops it first. It sends one call at a time for up to 130 seconds (two windows), so
+  it trips a limit only when those calls come faster than `user_requests_per_second` +
+  `user_burst` / 60 a second; with a higher limit it reports no refusal. It says whether a
+  replica's bucket or the shared count refused (by the refusal's `limit`), and waits the retry time
+  the gateway gave (at most a minute) before the call that must be served. It reads `user_requests_per_second`, `user_burst` and `message_bytes`
+  from `--user-requests`, `--user-burst` and `--message-bytes`, else `[limits]` in
+  `config/platform.local.toml`.
 - The registration probe uses a redirect URI no client may have, so even an open registration
   would leave no client behind. It needs Python 3.11+ and nothing else, changes
 nothing, and takes about 90 seconds (it waits for a token to expire):
 
 ```sh
+kubectl -n ratelimit port-forward deployment/ratelimit 8080:8080   # in another terminal
 MCP_SMOKE_SECRET="$(kubectl -n keycloak get secret keycloak-admin \
   -o jsonpath='{.data.smoke-client-secret}' | base64 -d)" \
   python modules/gateway/tests/acceptance.py
 ```
+
+The port-forward lets the check ask the ratelimit module's service how much of the acceptance
+client's shared count is left, before and after one served call: a drop of two (the call and the
+second question) means the gateway charged it. A window that turns in between is asked again. `--ratelimit-url` or `RATELIMIT_URL` changes the address.
 
 The domain comes from `--domain`, `PLATFORM_DOMAIN` or `cluster.domain` in
 `config/platform.local.toml`. `CA_FILE` adds a CA bundle when your local certificate authority is

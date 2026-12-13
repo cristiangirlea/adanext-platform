@@ -1,0 +1,149 @@
+# The log store. Only the telemetry collector may send to it; the dashboards module's Grafana
+# queries it on the query port (3102), which serves Loki's read API only (loki-query.conf).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: logs
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: loki
+  namespace: logs
+  labels:
+    app: loki
+spec:
+  serviceName: loki
+  replicas: 1
+  selector:
+    matchLabels:
+      app: loki
+  template:
+    metadata:
+      labels:
+        app: loki
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: loki
+          image: grafana/loki:3.7.11@sha256:4c86f2ad5003304c8da84d29da2279b04eb999d716f8089c88e4fa4a44b0781e
+          args:
+            - -config.file=/conf/loki.yaml
+          env:
+            # Below the limit, so the garbage collector works harder before the container is killed.
+            - name: GOMEMLIMIT
+              value: 800MiB
+          ports:
+            - {name: http, containerPort: 3100}
+          readinessProbe:
+            httpGet: {path: /ready, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /ready, port: http}
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            failureThreshold: 5
+          resources:
+            requests: {cpu: 50m, memory: 256Mi}
+            limits: {memory: 1Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: config, mountPath: /conf, readOnly: true}
+            - {name: data, mountPath: /loki}
+        # The query port: Loki's read API, GET only; nothing a reader sends there changes the store.
+        - name: query
+          image: nginxinc/nginx-unprivileged:1.30.6-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+          command: [nginx, -c, /etc/nginx/query/nginx.conf]
+          ports:
+            - {name: query, containerPort: 3102}
+          readinessProbe:
+            tcpSocket: {port: query}
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 5m, memory: 16Mi}
+            limits: {memory: 64Mi}
+          securityContext:
+            runAsUser: 101
+            runAsGroup: 101
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: query-config, mountPath: /etc/nginx/query, readOnly: true}
+            - {name: query-tmp, mountPath: /tmp}
+      volumes:
+        - name: config
+          configMap:
+            name: loki-config
+        - name: query-config
+          configMap:
+            name: loki-query
+        - name: query-tmp
+          emptyDir: {sizeLimit: 16Mi}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 10Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: loki
+  namespace: logs
+spec:
+  selector:
+    app: loki
+  ports:
+    - {name: http, port: 3100, targetPort: http}
+    - {name: query, port: 3102, targetPort: query}
+---
+# Only the telemetry collector (on Loki's own port) and the dashboards module's Grafana (on the
+# query port) reach the store; the kubelet's probes are not pod traffic.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: loki
+  namespace: logs
+spec:
+  podSelector:
+    matchLabels:
+      app: loki
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: telemetry
+          podSelector:
+            matchLabels:
+              app: otel-collector
+      ports:
+        - {protocol: TCP, port: 3100}
+    # The dashboards module's Grafana, which only reads.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: dashboards
+          podSelector:
+            matchLabels:
+              app: grafana
+      ports:
+        - {protocol: TCP, port: 3102}
+  # What it reaches; anything else is refused.
+  egress: []

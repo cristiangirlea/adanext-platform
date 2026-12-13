@@ -1,8 +1,10 @@
 # certificates
 
-The issuer every module requests its TLS certificates from: the ClusterIssuer `platform`. A
-module asks for `platform` by name and never needs to know what stands behind it, so the same
-`Certificate` works on every profile. It needs the [cert-manager](../cert-manager/) module.
+The issuers every module requests its TLS certificates from: the ClusterIssuer `platform` for
+names under the platform's domain, and `platform-internal` for cluster service names (calls
+between the gateway and its backends, decision 0020). A module asks for an issuer by name and
+never needs to know what stands behind it, so the same `Certificate` works on every profile. It
+needs the [cert-manager](../cert-manager/) module.
 
 ## What it installs
 
@@ -16,6 +18,31 @@ On `local`, a CA of the cluster's own:
   nor its Secret is pruned: a new CA would have to be trusted again everywhere.
 - ClusterIssuer `platform`, which signs each module's certificates with that CA. cert-manager
   renews them before they expire, and the ingress controller serves the new ones.
+- Certificate `platform-internal-ca` in `cert-manager`, also signed by `platform-root`: a second
+  ECDSA P-256 CA, valid for 10 years, whose name constraints (critical) allow only names under
+  `svc.cluster.local` and no IP address. Renewal keeps its key, and neither it nor its Secret is
+  pruned. ClusterIssuer `platform-internal` signs with it. Workstations never trust it: it is for
+  the gateway's client certificate and its backends' server certificates, which check each other
+  against it. Both sides check its name constraints (the pinned gateway refuses a backend
+  certificate outside them), so a certificate it signs for another name is refused.
+
+## The internal CA
+
+Name constraints take effect when a certificate is checked, not when it is signed: cert-manager's
+CA issuers sign whatever name a request asks for. The same rules as below hold for
+`platform-internal`: anyone who can create or change a
+Certificate, or create a CertificateRequest, in any namespace can get a certificate from it for any
+cluster service name, the gateway's included, and call a backend as the gateway; anyone who can
+read Secrets in `cert-manager` can read its key. Grant both to platform operators only. Its
+certificates are never served to a workstation, and a service-name certificate from the platform
+CA is refused by its constraints (settings keep the platform's domain apart from
+`svc.cluster.local`), so neither CA's certificates pass for the other's names where constraints
+are checked.
+
+If its key is replaced (its Secret deleted or restored from elsewhere), renew every Certificate
+from `platform-internal`, as below for `platform`. Calls between the gateway and a backend fail
+until both sides hold certificates from the new key; a backend's TLS sidecar reloads them on its
+own within 30 seconds of the change.
 
 ## What trusting the CA means
 
@@ -117,11 +144,12 @@ certificate, made by hand. The identity and gateway modules now need this module
 
 ## Secrets
 
-None to create. `platform-ca` holds the CA's private key: never copy it out of the cluster.
+None to create. `platform-ca` and `platform-internal-ca` hold the CAs' private keys: never copy
+them out of the cluster.
 
 ## Profiles
 
-- `local`: the CA above.
+- `local`: the CAs above.
 - `cloud`: not yet. It comes with the cloud layer, where `platform` becomes an ACME issuer.
 
 ## Tests
@@ -129,8 +157,8 @@ None to create. `platform-ca` holds the CA's private key: never copy it out of t
 [tests/acceptance.py](tests/acceptance.py) checks a running cluster, read-only, and reads no
 Secret:
 
-- the issuer is ready;
-- every Certificate from `platform` is ready and valid for at least a week;
+- the issuers `platform` and `platform-internal` are ready;
+- every Certificate from either is ready and valid for at least a week;
 - every host those Certificates name, and every `--expect` host, is served by an Ingress TLS
   entry whose Secret comes from a Certificate from `platform` that covers it (an entry without
   one would get the ingress controller's default certificate);

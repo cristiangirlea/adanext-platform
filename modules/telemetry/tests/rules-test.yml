@@ -1,0 +1,2141 @@
+# Unit tests for the telemetry module's alerting rules (base/rules.json), run by `make rules`:
+# each alert fires on series in its state, and stays silent where a mistake would make it noisy.
+# Series names are the ones the metrics store holds (OTLP adds `_total` to counters).
+rule_files:
+  - ../base/rules.json
+evaluation_interval: 1m
+tests:
+  # The gateway.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="127.0.0.1:8888"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: GatewayMetricsMissing
+        exp_alerts:
+          - exp_labels: {severity: critical, job: gateway}
+            exp_annotations:
+              summary: "The collector finds no gateway to scrape."
+              description: "No gateway pod's metrics reached the metrics store for 10 minutes: the gateway is not running, or the collector cannot find or reach it."
+  - interval: 1m
+    input_series:
+      - series: 'up{job="gateway", instance="10.0.0.1:15020"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: GatewayMetricsMissing
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: GatewayDown
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'up{job="gateway", instance="10.0.0.1:15020"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: GatewayDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: gateway, instance: "10.0.0.1:15020"}
+            exp_annotations:
+              summary: "A gateway pod does not answer its metrics scrape."
+              description: "The collector could not scrape the gateway at 10.0.0.1:15020 for 5 minutes."
+  - interval: 1m
+    input_series:
+      - series: 'up{job="gateway", instance="10.0.0.1:15020"}'
+        values: '1x20'
+      - series: 'scrape_samples_post_metric_relabeling{job="gateway", instance="10.0.0.1:15020"}'
+        values: '0x20'
+      - series: 'up{job="gateway", instance="10.0.0.2:15020"}'
+        values: '1x20'
+      - series: 'scrape_samples_post_metric_relabeling{job="gateway", instance="10.0.0.2:15020"}'
+        values: '120x20'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: GatewaySendsNoMetrics
+        exp_alerts:
+          - exp_labels: {severity: warning, job: gateway, instance: "10.0.0.1:15020"}
+            exp_annotations:
+              summary: "A gateway pod answers its scrape with none of its metrics."
+              description: "The gateway at 10.0.0.1:15020 has answered for 10 minutes without a metric the collector keeps: its metric names may have changed."
+      - eval_time: 11m
+        alertname: GatewayDown
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", status="200"}'
+        values: '0+60x20'
+      - series: 'agentgateway_requests_total{job="gateway", status="500"}'
+        values: '0+10x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: GatewayErrors
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "More than 5% of the gateway's requests fail with a server error."
+              description: "14.29% of requests through the gateway ended with a 5xx status over the last 5 minutes."
+  # A client's errors (4xx) and a quiet gateway are not the gateway's errors.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", status="200"}'
+        values: '0+60x20'
+      - series: 'agentgateway_requests_total{job="gateway", status="401"}'
+        values: '0+60x20'
+      - series: 'agentgateway_requests_total{job="gateway", status="503"}'
+        values: '0+1x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: GatewayErrors
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", status="500"}'
+        values: '0+1x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: GatewayErrors
+        exp_alerts: []
+
+  # The gateway's objectives, with the example settings' values (make rules substitutes them):
+  # availability 0.995, latency 0.95 within 2.5 seconds. The budget burns 6.72 times too fast
+  # (1h and 5m), 2.8 times (6h and 30m), or just too fast to last the 14 days (3d and 6h).
+  # One request in ten fails: the fast burn.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", status="200"}'
+        values: '0+54x40'
+      - series: 'agentgateway_requests_total{job="gateway", status="500"}'
+        values: '0+6x40'
+    promql_expr_test:
+      - expr: gateway:slo_availability_errors:ratio_rate5m
+        eval_time: 10m
+        exp_samples:
+          - labels: 'gateway:slo_availability_errors:ratio_rate5m'
+            value: 0.1
+      - expr: gateway:slo_availability:objective
+        eval_time: 10m
+        exp_samples:
+          - labels: 'gateway:slo_availability:objective'
+            value: 0.995
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayAvailabilityBudgetBurningFast
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "The gateway's availability error budget is burning fast."
+              description: "10% of the gateway's requests (calls its rate limits refused aside) failed with a server error over the last 1h, and the share over the last 5m is above the alert's threshold too; at that pace they spend at least 2% of the 14-day error budget in an hour. The objective is the share answered without a server error, from the settings' [slo] table."
+      - eval_time: 10m
+        alertname: GatewayAvailabilityBudgetBurning
+        exp_alerts: []
+  # The same failures under a flood of calls the rate limits refused (answered 200, reason RateLimit):
+  # they are left out of both objectives, so they neither hide the failures nor, however slow,
+  # spend the latency budget.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", status="200"}'
+        values: '0+54x40'
+      - series: 'agentgateway_requests_total{job="gateway", status="500"}'
+        values: '0+6x40'
+      - series: 'agentgateway_requests_total{job="gateway", status="200", reason="RateLimit"}'
+        values: '0+6000x40'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="2.5"}'
+        values: '0+60x40'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="+Inf"}'
+        values: '0+60x40'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", reason="RateLimit", le="2.5"}'
+        values: '0x40'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", reason="RateLimit", le="+Inf"}'
+        values: '0+6000x40'
+    promql_expr_test:
+      - expr: gateway:slo_availability_errors:ratio_rate5m
+        eval_time: 10m
+        exp_samples:
+          - labels: 'gateway:slo_availability_errors:ratio_rate5m'
+            value: 0.1
+      - expr: gateway:slo_latency_errors:ratio_rate5m
+        eval_time: 10m
+        exp_samples:
+          - labels: 'gateway:slo_latency_errors:ratio_rate5m'
+            value: 0
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayAvailabilityBudgetBurningFast
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "The gateway's availability error budget is burning fast."
+              description: "10% of the gateway's requests (calls its rate limits refused aside) failed with a server error over the last 1h, and the share over the last 5m is above the alert's threshold too; at that pace they spend at least 2% of the 14-day error budget in an hour. The objective is the share answered without a server error, from the settings' [slo] table."
+      - eval_time: 10m
+        alertname: GatewayLatencyBudgetBurningFast
+        exp_alerts: []
+  # Two in a hundred fail: too slow for the fast burn, the six-hour burn after 15 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", status="200"}'
+        values: '0+98x40'
+      - series: 'agentgateway_requests_total{job="gateway", status="503"}'
+        values: '0+2x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: GatewayAvailabilityBudgetBurning
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "The gateway's availability error budget is burning."
+              description: "2% of the gateway's requests (calls its rate limits refused aside) failed with a server error over the last 6h, and the share over the last 30m is above the alert's threshold too; at that pace they spend at least 5% of the 14-day error budget in six hours. The objective is the share answered without a server error, from the settings' [slo] table."
+      - eval_time: 20m
+        alertname: GatewayAvailabilityBudgetBurningFast
+        exp_alerts: []
+  # Eight in a thousand fail: the budget would not last the window.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", status="200"}'
+        values: '0+992x100'
+      - series: 'agentgateway_requests_total{job="gateway", status="500"}'
+        values: '0+8x100'
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: GatewayAvailabilityBudgetAtRisk
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "The gateway's availability error budget will run out before the window ends."
+              description: "0.8% of the gateway's requests (calls its rate limits refused aside) failed with a server error over the last 3d, and the share over the last 6h is above the alert's threshold too; at that pace they would spend the whole 14-day error budget before the window ends. The objective is the share answered without a server error, from the settings' [slo] table."
+      - eval_time: 90m
+        alertname: GatewayAvailabilityBudgetBurning
+        exp_alerts: []
+  # One in a thousand fails, within the objective; and five failures alone are too few to judge.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", status="200"}'
+        values: '0+999x100'
+      - series: 'agentgateway_requests_total{job="gateway", status="500"}'
+        values: '0+1x100'
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: GatewayAvailabilityBudgetAtRisk
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", status="500"}'
+        values: '0+1x5 5x30'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: GatewayAvailabilityBudgetBurningFast
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: GatewayAvailabilityBudgetBurning
+        exp_alerts: []
+  # No server error at all is a ratio of 0, not a missing one.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", status="200"}'
+        values: '0+60x10'
+    promql_expr_test:
+      - expr: gateway:slo_availability_errors:ratio_rate5m
+        eval_time: 10m
+        exp_samples:
+          - labels: 'gateway:slo_availability_errors:ratio_rate5m'
+            value: 0
+  # Each burn needs both its windows above its threshold: a burst that ended, and one that just
+  # began, are silent.
+  # Fast: one in ten failed for 50 minutes, then none for 12.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", status="200"}'
+        values: '0+90x50 4600+100x19'
+      - series: 'agentgateway_requests_total{job="gateway", status="500"}'
+        values: '0+10x50 500x20'
+    promql_expr_test:
+      - expr: gateway:slo_availability_errors:ratio_rate1h > bool 0.0336
+        eval_time: 62m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: gateway:slo_availability_errors:ratio_rate5m > bool 0.0336
+        eval_time: 62m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+    alert_rule_test:
+      - eval_time: 62m
+        alertname: GatewayAvailabilityBudgetBurningFast
+        exp_alerts: []
+  # Fast: an hour without errors, then one in five failing for 3 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", status="200"}'
+        values: '0+100x60 6080+80x10'
+      - series: 'agentgateway_requests_total{job="gateway", status="500"}'
+        values: '0x60 20+20x10'
+    promql_expr_test:
+      - expr: gateway:slo_availability_errors:ratio_rate1h > bool 0.0336
+        eval_time: 63m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: gateway:slo_availability_errors:ratio_rate5m > bool 0.0336
+        eval_time: 63m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+    alert_rule_test:
+      - eval_time: 63m
+        alertname: GatewayAvailabilityBudgetBurningFast
+        exp_alerts: []
+  # Medium: two in a hundred failed for 5 hours, then none for 40 minutes.
+  - interval: 5m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", status="200"}'
+        values: '0+98x60 5980+100x7'
+      - series: 'agentgateway_requests_total{job="gateway", status="500"}'
+        values: '0+2x60 120x8'
+    promql_expr_test:
+      - expr: gateway:slo_availability_errors:ratio_rate6h > bool 0.014
+        eval_time: 340m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: gateway:slo_availability_errors:ratio_rate30m > bool 0.014
+        eval_time: 340m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+    alert_rule_test:
+      - eval_time: 340m
+        alertname: GatewayAvailabilityBudgetBurning
+        exp_alerts: []
+  # Medium: six hours without errors, then one in twenty failing for 30 minutes.
+  - interval: 5m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", status="200"}'
+        values: '0+100x72 7295+95x6'
+      - series: 'agentgateway_requests_total{job="gateway", status="500"}'
+        values: '0x72 5+5x6'
+    promql_expr_test:
+      - expr: gateway:slo_availability_errors:ratio_rate6h > bool 0.014
+        eval_time: 390m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: gateway:slo_availability_errors:ratio_rate30m > bool 0.014
+        eval_time: 390m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+    alert_rule_test:
+      - eval_time: 390m
+        alertname: GatewayAvailabilityBudgetBurning
+        exp_alerts: []
+  # Slow: one in a hundred failed for 2 days, then none for 7 hours.
+  - interval: 1h
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", status="200"}'
+        values: '0+99x48 4852+100x6'
+      - series: 'agentgateway_requests_total{job="gateway", status="500"}'
+        values: '0+1x48 48x7'
+    promql_expr_test:
+      - expr: gateway:slo_availability_errors:ratio_rate3d > bool 0.005
+        eval_time: 55h
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: gateway:slo_availability_errors:ratio_rate6h > bool 0.005
+        eval_time: 55h
+        exp_samples:
+          - labels: '{}'
+            value: 0
+    alert_rule_test:
+      - eval_time: 55h
+        alertname: GatewayAvailabilityBudgetAtRisk
+        exp_alerts: []
+  # Slow: 3 days without errors, then one in a hundred failing for 6 hours.
+  - interval: 1h
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", status="200"}'
+        values: '0+100x72 7299+99x6'
+      - series: 'agentgateway_requests_total{job="gateway", status="500"}'
+        values: '0x72 1+1x6'
+    promql_expr_test:
+      - expr: gateway:slo_availability_errors:ratio_rate3d > bool 0.005
+        eval_time: 78h
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: gateway:slo_availability_errors:ratio_rate6h > bool 0.005
+        eval_time: 78h
+        exp_samples:
+          - labels: '{}'
+            value: 1
+    alert_rule_test:
+      - eval_time: 78h
+        alertname: GatewayAvailabilityBudgetAtRisk
+        exp_alerts: []
+  # Five failures and nothing else are too few to judge, for every latency burn and the slow
+  # availability burn as well.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="2.5"}'
+        values: '0x40'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="+Inf"}'
+        values: '0+1x5 5x35'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: GatewayLatencyBudgetBurningFast
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: GatewayLatencyBudgetBurning
+        exp_alerts: []
+  - interval: 1h
+    input_series:
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="2.5"}'
+        values: '0x20'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="+Inf"}'
+        values: '0+1x5 5x15'
+      - series: 'agentgateway_requests_total{job="gateway", status="500"}'
+        values: '0+1x5 5x15'
+    alert_rule_test:
+      - eval_time: 6h
+        alertname: GatewayLatencyBudgetAtRisk
+        exp_alerts: []
+      - eval_time: 6h
+        alertname: GatewayAvailabilityBudgetAtRisk
+        exp_alerts: []
+  # Over the 14-day window, half of each budget spent: one request in 400 failed (0.25% of the 0.5%
+  # allowed), and one in 40 was slow (2.5% of the 5% allowed). The dashboard's budget left reads
+  # these; rounding keeps the expected values exact.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", status="200"}'
+        values: '0+399x40'
+      - series: 'agentgateway_requests_total{job="gateway", status="500"}'
+        values: '0+1x40'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="2.5"}'
+        values: '0+39x40'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="+Inf"}'
+        values: '0+40x40'
+    promql_expr_test:
+      - expr: round(gateway:slo_availability_errors:ratio_rate14d, 0.0001)
+        eval_time: 30m
+        exp_samples:
+          - labels: '{}'
+            value: 0.0025
+      - expr: round(gateway:slo_latency_errors:ratio_rate14d, 0.0001)
+        eval_time: 30m
+        exp_samples:
+          - labels: '{}'
+            value: 0.025
+      - expr: round(1 - last_over_time(gateway:slo_availability_errors:ratio_rate14d[20m]) / (1 - gateway:slo_availability:objective), 0.01)
+        eval_time: 30m
+        exp_samples:
+          - labels: '{}'
+            value: 0.5
+      - expr: round(1 - last_over_time(gateway:slo_latency_errors:ratio_rate14d[20m]) / (1 - gateway:slo_latency:objective), 0.01)
+        eval_time: 30m
+        exp_samples:
+          - labels: '{}'
+            value: 0.5
+  # Latency, fast: half the requests were slow for 50 minutes, then none for 12. The short window
+  # is below the threshold, so the alert is silent.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="2.5"}'
+        values: '0+50x50 2600+100x19'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="+Inf"}'
+        values: '0+100x70'
+    promql_expr_test:
+      - expr: gateway:slo_latency_errors:ratio_rate1h > bool 0.336
+        eval_time: 62m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: gateway:slo_latency_errors:ratio_rate5m > bool 0.336
+        eval_time: 62m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+    alert_rule_test:
+      - eval_time: 62m
+        alertname: GatewayLatencyBudgetBurningFast
+        exp_alerts: []
+  # Half the requests take longer than 2.5 seconds: the latency budget burns fast.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="2.5"}'
+        values: '0+5x40'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="+Inf"}'
+        values: '0+10x40'
+    promql_expr_test:
+      - expr: gateway:slo_latency_errors:ratio_rate5m
+        eval_time: 10m
+        exp_samples:
+          - labels: 'gateway:slo_latency_errors:ratio_rate5m'
+            value: 0.5
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayLatencyBudgetBurningFast
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "The gateway's latency error budget is burning fast."
+              description: "50% of the gateway's requests (other than GET streams and calls its rate limits refused) took longer than the latency threshold over the last 1h, and the share over the last 5m is above the alert's threshold too; at that pace they spend at least 2% of the 14-day error budget in an hour. The objective is the share answered within the latency threshold, from the settings' [slo] table."
+  # One in five is slow: the six-hour burn, not the fast one.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="2.5"}'
+        values: '0+8x40'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="+Inf"}'
+        values: '0+10x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: GatewayLatencyBudgetBurning
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "The gateway's latency error budget is burning."
+              description: "20% of the gateway's requests (other than GET streams and calls its rate limits refused) took longer than the latency threshold over the last 6h, and the share over the last 30m is above the alert's threshold too; at that pace they spend at least 5% of the 14-day error budget in six hours. The objective is the share answered within the latency threshold, from the settings' [slo] table."
+      - eval_time: 20m
+        alertname: GatewayLatencyBudgetBurningFast
+        exp_alerts: []
+  # Seven in a hundred are slow: the budget would not last the window.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="2.5"}'
+        values: '0+93x100'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="+Inf"}'
+        values: '0+100x100'
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: GatewayLatencyBudgetAtRisk
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "The gateway's latency error budget will run out before the window ends."
+              description: "7% of the gateway's requests (other than GET streams and calls its rate limits refused) took longer than the latency threshold over the last 3d, and the share over the last 6h is above the alert's threshold too; at that pace they would spend the whole 14-day error budget before the window ends. The objective is the share answered within the latency threshold, from the settings' [slo] table."
+      - eval_time: 90m
+        alertname: GatewayLatencyBudgetBurning
+        exp_alerts: []
+  # Slow GET streams are not counted, and the threshold is the settings' 2.5 seconds, not the
+  # 1-second bucket most POST requests miss.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="GET", le="2.5"}'
+        values: '0x100'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="GET", le="+Inf"}'
+        values: '0+10x100'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="1"}'
+        values: '0+2x100'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="2.5"}'
+        values: '0+10x100'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", method="POST", le="+Inf"}'
+        values: '0+10x100'
+    promql_expr_test:
+      - expr: gateway:slo_latency_errors:ratio_rate1h
+        eval_time: 90m
+        exp_samples:
+          - labels: 'gateway:slo_latency_errors:ratio_rate1h'
+            value: 0
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: GatewayLatencyBudgetBurningFast
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: GatewayLatencyBudgetAtRisk
+        exp_alerts: []
+
+  # The gateway's backends. A backend whose every request fails (an MCP server's 500, a refused
+  # connection, a timeout, no healthy endpoint) is down; its healthy neighbour is not.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/search", method="POST", status="500", reason="MCP"}'
+        values: '0+1x40'
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/search", method="POST", status="503", reason="UpstreamFailure"}'
+        values: '0+1x40'
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/search", method="POST", status="504", reason="Timeout"}'
+        values: '0+1x40'
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/search", method="POST", status="503", reason="NoHealthyBackend"}'
+        values: '0+1x40'
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/files", method="POST", status="200", reason="Upstream"}'
+        values: '0+10x40'
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/files", method="POST", status="500", reason="Upstream"}'
+        values: '0+1x40'
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/clean", method="POST", status="200", reason="Upstream"}'
+        values: '0+10x40'
+    promql_expr_test:
+      - expr: gateway:backend_errors:ratio_rate5m
+        eval_time: 12m
+        exp_samples:
+          - labels: 'gateway:backend_errors:ratio_rate5m{backend="tools/search"}'
+            value: 1
+          - labels: 'gateway:backend_errors:ratio_rate5m{backend="tools/files"}'
+            value: 0.09090909090909091
+          - labels: 'gateway:backend_errors:ratio_rate5m{backend="tools/clean"}'
+            value: 0
+      # The gateway dashboard's "Backend failures, by backend" query, for all companies over 5
+      # minutes: every backend has a line, 0 for one that never failed.
+      - expr: '(sum by (backend) (rate(agentgateway_requests_total{company=~".*", backend!="unknown", status=~"5..", reason=~"Upstream|UpstreamFailure|Timeout|NoHealthyBackend|MCP"}[5m])) or sum by (backend) (rate(agentgateway_requests_total{company=~".*", backend!="unknown"}[5m])) * 0) / sum by (backend) (rate(agentgateway_requests_total{company=~".*", backend!="unknown"}[5m]))'
+        eval_time: 12m
+        exp_samples:
+          - labels: '{backend="tools/search"}'
+            value: 1
+          - labels: '{backend="tools/files"}'
+            value: 0.09090909090909091
+          - labels: '{backend="tools/clean"}'
+            value: 0
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: GatewayBackendDown
+        exp_alerts:
+          - exp_labels: {severity: critical, backend: tools/search}
+            exp_annotations:
+              summary: "A backend of the gateway fails every request."
+              description: "Every request the gateway sent to tools/search over the last 5 minutes failed: the backend answered with a server error, refused the connection or timed out. Its MCP server, or the service behind it, may be down."
+      # The down backend is not reported again as failing often.
+      - eval_time: 40m
+        alertname: GatewayBackendErrors
+        exp_alerts: []
+  # One request in five fails: the backend fails often, without being down.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/search", method="POST", status="200", reason="Upstream"}'
+        values: '0+8x60'
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/search", method="POST", status="502", reason="Upstream"}'
+        values: '0+2x60'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: GatewayBackendErrors
+        exp_alerts:
+          - exp_labels: {severity: warning, backend: tools/search}
+            exp_annotations:
+              summary: "A backend of the gateway fails more than 10% of its requests."
+              description: "20% of the requests the gateway sent to tools/search failed over the last 30 minutes (a server error, a refused connection or a timeout)."
+      - eval_time: 50m
+        alertname: GatewayBackendDown
+        exp_alerts: []
+  # Not a backend's failure: a client's errors (4xx), the gateway's own error, and requests the
+  # gateway refused before choosing a backend; and four failures in five minutes are too few.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/search", method="POST", status="404", reason="Upstream"}'
+        values: '0+10x60'
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/search", method="POST", status="500", reason="Internal"}'
+        values: '0+10x60'
+      - series: 'agentgateway_requests_total{job="gateway", backend="unknown", method="POST", status="503", reason="MCP"}'
+        values: '0+10x60'
+      - series: 'agentgateway_requests_total{job="gateway", backend="unknown", method="POST", status="401", reason="JwtAuth"}'
+        values: '0+10x60'
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/files", method="POST", status="500", reason="MCP"}'
+        values: '0+1x3 3x56'
+    promql_expr_test:
+      - expr: gateway:backend_errors:ratio_rate5m{backend="tools/search"}
+        eval_time: 12m
+        exp_samples:
+          - labels: 'gateway:backend_errors:ratio_rate5m{backend="tools/search"}'
+            value: 0
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: GatewayBackendDown
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: GatewayBackendErrors
+        exp_alerts: []
+  # Every request fails, but only three every four minutes: under the down alert's 5 in 5 minutes,
+  # over the warning's 20 in 30. The warning fires; it steps aside only while the down alert's
+  # whole condition holds.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/search", method="POST", status="500", reason="MCP"}'
+        values: '0+0.75x60'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: GatewayBackendDown
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: GatewayBackendErrors
+        exp_alerts:
+          - exp_labels: {severity: warning, backend: tools/search}
+            exp_annotations:
+              summary: "A backend of the gateway fails more than 10% of its requests."
+              description: "100% of the requests the gateway sent to tools/search failed over the last 30 minutes (a server error, a refused connection or a timeout)."
+  # A backend down for 8 minutes, up for 1, again and again: never 5 minutes of nothing but
+  # failures, so it is never down, but most of its requests fail and the warning fires.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/search", method="POST", status="500", reason="MCP"}'
+        values: '0 10 20 30 40 50 60 70 80 80 90 100 110 120 130 140 150 160 160 170 180 190 200 210 220 230 240 240 250 260 270 280 290 300 310 320 320 330 340 350 360 370 380 390 400 400 410 420 430 440 450 460 470 480 480 490 500 510 520 530 540 550 560 560 570 580 590 600 610 620 630 640 640 650 660 670 680 690 700 710 720'
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/search", method="POST", status="200", reason="Upstream"}'
+        values: '0 0 0 0 0 0 0 0 0 10 10 10 10 10 10 10 10 10 20 20 20 20 20 20 20 20 20 30 30 30 30 30 30 30 30 30 40 40 40 40 40 40 40 40 40 50 50 50 50 50 50 50 50 50 60 60 60 60 60 60 60 60 60 70 70 70 70 70 70 70 70 70 80 80 80 80 80 80 80 80 80'
+    alert_rule_test:
+      - eval_time: 75m
+        alertname: GatewayBackendDown
+        exp_alerts: []
+      - eval_time: 75m
+        alertname: GatewayBackendErrors
+        exp_alerts:
+          - exp_labels: {severity: warning, backend: tools/search}
+            exp_annotations:
+              summary: "A backend of the gateway fails more than 10% of its requests."
+              description: "89.66% of the requests the gateway sent to tools/search failed over the last 30 minutes (a server error, a refused connection or a timeout)."
+  # A trickle: one failed request every two minutes (under 5 in 5 minutes) is too few to call a
+  # backend down, and one in five failing out of 15 in 30 minutes too few to call it failing.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/search", method="POST", status="500", reason="MCP"}'
+        values: '0+0.5x60'
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/files", method="POST", status="200", reason="Upstream"}'
+        values: '0+0.4x60'
+      - series: 'agentgateway_requests_total{job="gateway", backend="tools/files", method="POST", status="502", reason="Upstream"}'
+        values: '0+0.1x60'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: GatewayBackendDown
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: GatewayBackendErrors
+        exp_alerts: []
+  # Half a backend's requests take longer than the 2.5-second threshold: it is slow. Its GET
+  # streams, and a backend with one slow request in ten, are not.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", backend="tools/search", method="POST", le="2.5"}'
+        values: '0+5x60'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", backend="tools/search", method="POST", le="+Inf"}'
+        values: '0+10x60'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", backend="tools/search", method="GET", le="2.5"}'
+        values: '0x60'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", backend="tools/search", method="GET", le="+Inf"}'
+        values: '0+10x60'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", backend="tools/files", method="POST", le="2.5"}'
+        values: '0+9x60'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", backend="tools/files", method="POST", le="+Inf"}'
+        values: '0+10x60'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: GatewayBackendSlow
+        exp_alerts:
+          - exp_labels: {severity: warning, backend: tools/search}
+            exp_annotations:
+              summary: "A backend of the gateway is often slow."
+              description: "50% of the requests (other than GET streams and a client's errors) the gateway sent to tools/search took longer than the settings' latency threshold over the last 30 minutes."
+  # Ten slow requests in all are too few to call a backend slow; requests the gateway refused
+  # before choosing a backend are no backend's, however slow; and a backend's slow answers to a
+  # client's mistakes (4xx) are not its slowness.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", backend="tools/files", method="POST", status="405", le="2.5"}'
+        values: '0x60'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", backend="tools/files", method="POST", status="405", le="+Inf"}'
+        values: '0+10x60'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", backend="unknown", method="POST", le="2.5"}'
+        values: '0x60'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", backend="unknown", method="POST", le="+Inf"}'
+        values: '0+10x60'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", backend="tools/search", method="POST", le="2.5"}'
+        values: '0x60'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", backend="tools/search", method="POST", le="+Inf"}'
+        values: '0+1x10 10x50'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: GatewayBackendSlow
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: GatewayBackendSlow
+        exp_alerts: []
+
+  # The gateway's limits. A quarter of alpha's calls are refused (answered 200 with reason RateLimit):
+  # the warning names alpha, and refused tokens (401) do not dilute its share. Beta's few refusals are
+  # not enough, and gamma, never refused, has a share of 0.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", company="alpha", backend="tools/search", method="POST", status="200", reason="Upstream"}'
+        values: '0+30x60'
+      - series: 'agentgateway_requests_total{job="gateway", company="alpha", backend="unknown", method="POST", status="200", reason="RateLimit"}'
+        values: '0+10x60'
+      - series: 'agentgateway_requests_total{job="gateway", company="beta", backend="tools/search", method="POST", status="200", reason="Upstream"}'
+        values: '0+30x60'
+      - series: 'agentgateway_requests_total{job="gateway", company="beta", backend="unknown", method="POST", status="200", reason="RateLimit"}'
+        values: '0+0.5x60'
+      - series: 'agentgateway_requests_total{job="gateway", company="alpha", backend="unknown", method="POST", status="401", reason="JwtAuth"}'
+        values: '0+600x60'
+      - series: 'agentgateway_requests_total{job="gateway", company="gamma", backend="tools/search", method="POST", status="200", reason="Upstream"}'
+        values: '0+30x60'
+    promql_expr_test:
+      - expr: gateway:company_limited:ratio_rate30m
+        eval_time: 50m
+        exp_samples:
+          - labels: 'gateway:company_limited:ratio_rate30m{company="alpha"}'
+            value: 0.25
+          - labels: 'gateway:company_limited:ratio_rate30m{company="beta"}'
+            value: 0.016393442622950821
+          - labels: 'gateway:company_limited:ratio_rate30m{company="gamma"}'
+            value: 0
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: GatewayCompanyLimited
+        exp_alerts:
+          - exp_labels: {severity: warning, company: alpha}
+            exp_annotations:
+              summary: "The gateway's limits refuse many of a company's calls."
+              description: "25% of the calls from company alpha (calls with a refused token aside) over the last 30 minutes were refused by the gateway's rate limits, the company's or one of its users'. If that traffic is expected, raise the settings' [limits]; otherwise look for a client that retries too fast."
+  # A burst of refusals that ended, and a company with few calls: too few to warn about.
+  - interval: 1m
+    input_series:
+      - series: 'agentgateway_requests_total{job="gateway", company="alpha", backend="tools/search", method="POST", status="200", reason="Upstream"}'
+        values: '0+1x60'
+      - series: 'agentgateway_requests_total{job="gateway", company="alpha", backend="unknown", method="POST", status="200", reason="RateLimit"}'
+        values: '0+1x15 15x45'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: GatewayCompanyLimited
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: GatewayCompanyLimited
+        exp_alerts: []
+
+  # The components' health jobs.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="127.0.0.1:8888"}'
+        values: '1x15'
+      - series: 'up{job="metrics-store", instance="10.0.0.3:9090"}'
+        values: '1x15'
+      - series: 'up{job="log-store", instance="10.0.0.4:3100"}'
+        values: '1x15'
+      - series: 'up{job="trace-store-volume", instance="10.0.0.5:9100"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: ComponentMissing
+        exp_alerts:
+          - exp_labels: {severity: critical, job: trace-store}
+            exp_annotations:
+              summary: "An observability component reports no health."
+              description: "No trace-store health series reached the metrics store for 10 minutes: the collector is not running, or the component's Service does not exist."
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="127.0.0.1:8888"}'
+        values: '1x15'
+      - series: 'up{job="metrics-store", instance="10.0.0.3:9090"}'
+        values: '1x15'
+      - series: 'up{job="log-store", instance="10.0.0.4:3100"}'
+        values: '0x15'
+      - series: 'up{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '1x15'
+      - series: 'up{job="trace-store-volume", instance="10.0.0.5:9100"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: ComponentMissing
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: ComponentDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: log-store, instance: "10.0.0.4:3100"}
+            exp_annotations:
+              summary: "An observability component does not answer."
+              description: "The collector could not scrape log-store at 10.0.0.4:3100 for 5 minutes."
+
+  # A stopped collector stops every health series, its own too: each job is reported missing.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="127.0.0.1:8888"}'
+        values: '1x5'
+      - series: 'up{job="metrics-store", instance="10.0.0.3:9090"}'
+        values: '1x5'
+      - series: 'up{job="log-store", instance="10.0.0.4:3100"}'
+        values: '1x5'
+      - series: 'up{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '1x5'
+      - series: 'up{job="trace-store-volume", instance="10.0.0.5:9100"}'
+        values: '1x5'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: ComponentMissing
+        exp_alerts:
+          - exp_labels: {severity: critical, job: collector}
+            exp_annotations:
+              summary: "An observability component reports no health."
+              description: "No collector health series reached the metrics store for 10 minutes: the collector is not running, or the component's Service does not exist."
+          - exp_labels: {severity: critical, job: metrics-store}
+            exp_annotations:
+              summary: "An observability component reports no health."
+              description: "No metrics-store health series reached the metrics store for 10 minutes: the collector is not running, or the component's Service does not exist."
+          - exp_labels: {severity: critical, job: log-store}
+            exp_annotations:
+              summary: "An observability component reports no health."
+              description: "No log-store health series reached the metrics store for 10 minutes: the collector is not running, or the component's Service does not exist."
+          - exp_labels: {severity: critical, job: trace-store}
+            exp_annotations:
+              summary: "An observability component reports no health."
+              description: "No trace-store health series reached the metrics store for 10 minutes: the collector is not running, or the component's Service does not exist."
+          - exp_labels: {severity: critical, job: trace-store-volume}
+            exp_annotations:
+              summary: "An observability component reports no health."
+              description: "No trace-store-volume health series reached the metrics store for 10 minutes: the collector is not running, or the component's Service does not exist."
+
+  # The collector.
+  - interval: 1m
+    input_series:
+      - series: 'otelcol_receiver_refused_log_records_total{job="collector", receiver="otlp", transport="grpc"}'
+        values: '0+10x20'
+      - series: 'otelcol_receiver_refused_spans_total{job="collector", receiver="otlp", transport="grpc"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: CollectorRefusingData
+        exp_alerts:
+          - exp_labels: {severity: warning, receiver: otlp}
+            exp_annotations:
+              summary: "The collector refuses data it receives."
+              description: "Receiver otlp refused data for 10 minutes, usually because the collector is near its memory limit."
+  - interval: 1m
+    input_series:
+      # A failure in a later signal of the same exporter is not hidden by a quiet earlier one.
+      - series: 'otelcol_exporter_send_failed_metric_points_total{job="collector", exporter="otlp_http/logs"}'
+        values: '0x10'
+      - series: 'otelcol_exporter_send_failed_log_records_total{job="collector", exporter="otlp_http/logs"}'
+        values: '0+5x10'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: CollectorDroppingData
+        exp_alerts:
+          - exp_labels: {severity: critical, exporter: otlp_http/logs}
+            exp_annotations:
+              summary: "The collector drops data it could not send."
+              description: "Exporter otlp_http/logs failed to send or queue data for 5 minutes; that data is lost."
+  - interval: 1m
+    input_series:
+      - series: 'otelcol_exporter_queue_size{job="collector", exporter="otlp_http/logs", data_type="logs"}'
+        values: '900x15'
+      - series: 'otelcol_exporter_queue_capacity{job="collector", exporter="otlp_http/logs", data_type="logs"}'
+        values: '1000x15'
+      - series: 'otelcol_exporter_queue_size{job="collector", exporter="otlp/traces", data_type="traces"}'
+        values: '10x15'
+      - series: 'otelcol_exporter_queue_capacity{job="collector", exporter="otlp/traces", data_type="traces"}'
+        values: '1000x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: CollectorQueueNearlyFull
+        exp_alerts:
+          - exp_labels: {severity: warning, exporter: otlp_http/logs}
+            exp_annotations:
+              summary: "An exporter's queue is more than four fifths full."
+              description: "Exporter otlp_http/logs's queue is 90% full: its store is slow or refusing data, and a full queue drops data."
+
+  # The metrics store.
+  - interval: 1m
+    input_series:
+      - series: 'prometheus_tsdb_storage_blocks_bytes{job="metrics-store", instance="10.0.0.3:9090"}'
+        values: '7500000000x70'
+      - series: 'prometheus_tsdb_wal_storage_size_bytes{job="metrics-store", instance="10.0.0.3:9090"}'
+        values: '300000000x70'
+      - series: 'prometheus_tsdb_retention_limit_bytes{job="metrics-store", instance="10.0.0.3:9090"}'
+        values: '8000000000x70'
+    alert_rule_test:
+      - eval_time: 61m
+        alertname: MetricsStoreNearSizeLimit
+        exp_alerts:
+          - exp_labels: {severity: warning, job: metrics-store, instance: "10.0.0.3:9090"}
+            exp_annotations:
+              summary: "The metrics store is close to its size limit."
+              description: "The metrics store holds 97.5% of its size limit; past it, the oldest data is deleted before its retention time."
+  - interval: 1m
+    input_series:
+      - series: 'prometheus_tsdb_compactions_failed_total{job="metrics-store", instance="10.0.0.3:9090"}'
+        values: '0 0 1 1 1'
+      - series: 'prometheus_config_last_reload_successful{job="metrics-store", instance="10.0.0.3:9090"}'
+        values: '0x15'
+      - series: 'prometheus_rule_evaluation_failures_total{job="metrics-store", instance="10.0.0.3:9090", rule_group="/etc/prometheus-rules/telemetry.yml;gateway"}'
+        values: '0 0 2 2 2'
+      - series: 'prometheus_notifications_errors_total{job="metrics-store", instance="10.0.0.3:9090", alertmanager="http://10.0.0.9:9093/api/v2/alerts"}'
+        values: '0+1x15'
+      - series: 'prometheus_notifications_alertmanagers_discovered{job="metrics-store", instance="10.0.0.3:9090"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: MetricsStoreStorageFailing
+        exp_alerts:
+          - exp_labels: {severity: critical, job: metrics-store, instance: "10.0.0.3:9090"}
+            exp_annotations:
+              summary: "The metrics store fails to compact or write its storage."
+              description: "Compactions, head truncations or the write-ahead log failed in the last hour; the volume may fill or data may be lost."
+      - eval_time: 11m
+        alertname: MetricsStoreConfigReloadFailed
+        exp_alerts:
+          - exp_labels: {severity: warning, job: metrics-store, instance: "10.0.0.3:9090"}
+            exp_annotations:
+              summary: "The metrics store could not load its configuration or rules."
+              description: "The last configuration reload failed, so the store runs an older configuration and rule set."
+      - eval_time: 4m
+        alertname: MetricsStoreRulesFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, job: metrics-store, instance: "10.0.0.3:9090", rule_group: "/etc/prometheus-rules/telemetry.yml;gateway"}
+            exp_annotations:
+              summary: "Alerting rules fail to evaluate."
+              description: "Rules failed to evaluate in the last 10 minutes; the alerts they hold cannot fire."
+      - eval_time: 12m
+        alertname: MetricsStoreNotificationsFailing
+        exp_alerts:
+          - exp_labels: {severity: critical, job: metrics-store, instance: "10.0.0.3:9090", alertmanager: "http://10.0.0.9:9093/api/v2/alerts"}
+            exp_annotations:
+              summary: "The metrics store cannot send alerts."
+              description: "Alerts failed to reach the alert manager or were dropped in the last 10 minutes."
+      - eval_time: 11m
+        alertname: AlertManagerNotFound
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "The metrics store finds no alert manager."
+              description: "No alert manager was discovered for 10 minutes, so alerts go nowhere: the alerts module is not installed or not running."
+  - interval: 1m
+    input_series:
+      - series: 'prometheus_tsdb_compactions_failed_total{job="metrics-store", instance="10.0.0.3:9090"}'
+        values: '0x15'
+      - series: 'prometheus_tsdb_head_truncations_failed_total{job="metrics-store", instance="10.0.0.3:9090"}'
+        values: '0x15'
+      - series: 'prometheus_tsdb_wal_corruptions_total{job="metrics-store", instance="10.0.0.3:9090"}'
+        values: '0x15'
+      - series: 'prometheus_notifications_alertmanagers_discovered{job="metrics-store", instance="10.0.0.3:9090"}'
+        values: '1x15'
+      - series: 'prometheus_tsdb_storage_blocks_bytes{job="metrics-store", instance="10.0.0.3:9090"}'
+        values: '1000000000x15'
+      - series: 'prometheus_tsdb_wal_storage_size_bytes{job="metrics-store", instance="10.0.0.3:9090"}'
+        values: '100000000x15'
+      - series: 'prometheus_tsdb_retention_limit_bytes{job="metrics-store", instance="10.0.0.3:9090"}'
+        values: '8000000000x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: MetricsStoreStorageFailing
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: AlertManagerNotFound
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: MetricsStoreNearSizeLimit
+        exp_alerts: []
+
+  # The log store.
+  - interval: 1m
+    input_series:
+      - series: 'loki_ingester_wal_disk_usage_percent{job="log-store", instance="10.0.0.4:3100"}'
+        values: '0.85x15'
+      - series: 'loki_ingester_wal_disk_full_failures_total{job="log-store", instance="10.0.0.4:3100"}'
+        values: '0 0 3 3 3'
+      - series: 'loki_discarded_samples_total{job="log-store", instance="10.0.0.4:3100", reason="rate_limited", tenant="fake", format="otlp", policy="", retention_hours="168"}'
+        values: '0+20x20'
+      - series: 'loki_panic_total{job="log-store", instance="10.0.0.4:3100"}'
+        values: '0 0 1 1 1'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: LogStoreDiskNearlyFull
+        exp_alerts:
+          - exp_labels: {severity: warning, job: log-store, instance: "10.0.0.4:3100"}
+            exp_annotations:
+              summary: "The log store's disk is more than four fifths full."
+              description: "The disk under the log store's write-ahead log is 85% full. Where the storage class does not hold a volume's size (k3d), this is the node's disk, which every store shares."
+      - eval_time: 4m
+        alertname: LogStoreWritesFailing
+        exp_alerts:
+          - exp_labels: {severity: critical, job: log-store, instance: "10.0.0.4:3100"}
+            exp_annotations:
+              summary: "The log store fails to write."
+              description: "The log store's write-ahead log found its disk full, or chunks failed to flush, in the last minutes."
+      - eval_time: 17m
+        alertname: LogStoreDiscarding
+        exp_alerts:
+          - exp_labels: {severity: warning, reason: rate_limited}
+            exp_annotations:
+              summary: "The log store refuses log lines."
+              description: "Lines are refused for rate_limited for 15 minutes; they are lost after the collector's retries."
+      - eval_time: 4m
+        alertname: LogStorePanics
+        exp_alerts:
+          - exp_labels: {severity: critical, job: log-store, instance: "10.0.0.4:3100"}
+            exp_annotations:
+              summary: "The log store recovered from a panic."
+              description: "A part of the log store panicked in the last 10 minutes."
+  - interval: 1m
+    input_series:
+      - series: 'loki_ingester_chunks_flush_failures_total{job="log-store", instance="10.0.0.4:3100"}'
+        values: '0 0 1 1 1'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: LogStoreWritesFailing
+        exp_alerts:
+          - exp_labels: {severity: critical, job: log-store, instance: "10.0.0.4:3100"}
+            exp_annotations:
+              summary: "The log store fails to write."
+              description: "The log store's write-ahead log found its disk full, or chunks failed to flush, in the last minutes."
+  # Retention: the scrape runs every 30 seconds, so 3 hours hold 360 samples of `up`; the rule
+  # waits for 340 answered ones.
+  - interval: 30s
+    input_series:
+      - series: 'up{job="log-store", instance="10.0.0.4:3100"}'
+        values: '1x500'
+      - series: 'loki_compactor_apply_retention_last_successful_run_timestamp_seconds{job="log-store", instance="10.0.0.4:3100"}'
+        values: '600x500'
+    alert_rule_test:
+      - eval_time: 4h
+        alertname: LogStoreRetentionStalled
+        exp_alerts:
+          - exp_labels: {severity: warning, job: log-store, instance: "10.0.0.4:3100"}
+            exp_annotations:
+              summary: "The log store has not applied its retention for 3 hours."
+              description: "Without retention passes, old logs are not deleted and the volume fills."
+  # Retention that never ran yet, on a store that has run for 3 hours, is stalled too; on a store
+  # that started an hour ago it is not.
+  - interval: 30s
+    input_series:
+      - series: 'up{job="log-store", instance="10.0.0.4:3100"}'
+        values: '1x500'
+      - series: 'loki_compactor_apply_retention_last_successful_run_timestamp_seconds{job="log-store", instance="10.0.0.4:3100"}'
+        values: '0x500'
+    alert_rule_test:
+      - eval_time: 4h
+        alertname: LogStoreRetentionStalled
+        exp_alerts:
+          - exp_labels: {severity: warning, job: log-store, instance: "10.0.0.4:3100"}
+            exp_annotations:
+              summary: "The log store has not applied its retention for 3 hours."
+              description: "Without retention passes, old logs are not deleted and the volume fills."
+  - interval: 30s
+    input_series:
+      - series: 'up{job="log-store", instance="10.0.0.4:3100"}'
+        values: '_x360 1x140'
+      - series: 'loki_compactor_apply_retention_last_successful_run_timestamp_seconds{job="log-store", instance="10.0.0.4:3100"}'
+        values: '_x360 0x140'
+    alert_rule_test:
+      - eval_time: 4h
+        alertname: LogStoreRetentionStalled
+        exp_alerts: []
+  # Failed scrapes do not count towards the 3 hours: half of the last 3 hours answered.
+  - interval: 30s
+    input_series:
+      - series: 'up{job="log-store", instance="10.0.0.4:3100"}'
+        values: '0x300 1x200'
+      - series: 'loki_compactor_apply_retention_last_successful_run_timestamp_seconds{job="log-store", instance="10.0.0.4:3100"}'
+        values: '0x500'
+    alert_rule_test:
+      - eval_time: 4h
+        alertname: LogStoreRetentionStalled
+        exp_alerts: []
+  # A retention pass every 10 minutes keeps it quiet.
+  - interval: 30s
+    input_series:
+      - series: 'up{job="log-store", instance="10.0.0.4:3100"}'
+        values: '1x500'
+      - series: 'loki_compactor_apply_retention_last_successful_run_timestamp_seconds{job="log-store", instance="10.0.0.4:3100"}'
+        values: '0x19 600x20 1200x20 1800x20 2400x20 3000x20 3600x20 4200x20 4800x20 5400x20 6000x20 6600x20 7200x20 7800x20 8400x20 9000x20 9600x20 10200x20 10800x20 11400x20 12000x20 12600x20 13200x20 13800x20 14400x20'
+    alert_rule_test:
+      - eval_time: 4h
+        alertname: LogStoreRetentionStalled
+        exp_alerts: []
+
+
+  # The trace store (the store falling behind on writing or deleting).
+  # A retry that failed again, 2 minutes in: an alert at once, gone once out of the window.
+  - interval: 1m
+    input_series:
+      - series: 'tempo_live_store_local_flush_failed_retries_total{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '0 0 1x60'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: TraceStoreFlushFailing
+        exp_alerts:
+          - exp_labels: {severity: critical, job: trace-store, instance: "10.0.0.5:3101"}
+            exp_annotations:
+              summary: "The trace store fails to write its blocks."
+              description: "A block's flush to storage failed again on its retry, or a block failed to complete, in the last 30 minutes; a block that is not flushed stays on the volume, and is retried until it is."
+      - eval_time: 40m
+        alertname: TraceStoreFlushFailing
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'tempo_live_store_failed_completions_total{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '0 0 1x60'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: TraceStoreFlushFailing
+        exp_alerts:
+          - exp_labels: {severity: critical, job: trace-store, instance: "10.0.0.5:3101"}
+            exp_annotations:
+              summary: "The trace store fails to write its blocks."
+              description: "A block's flush to storage failed again on its retry, or a block failed to complete, in the last 30 minutes; a block that is not flushed stays on the volume, and is retried until it is."
+  # A first failure, retried with success: a warning while in the window, never the critical alert.
+  - interval: 1m
+    input_series:
+      - series: 'tempo_live_store_local_failed_flushes_total{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '0 0 1x60'
+      - series: 'tempo_live_store_local_flush_failed_retries_total{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: TraceStoreFlushRetrying
+        exp_alerts:
+          - exp_labels: {severity: warning, job: trace-store, instance: "10.0.0.5:3101"}
+            exp_annotations:
+              summary: "A trace store flush failed and is retried."
+              description: "A flush from the live store to storage failed in the last 30 minutes; the block is retried until it is written."
+      - eval_time: 3m
+        alertname: TraceStoreFlushFailing
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: TraceStoreFlushRetrying
+        exp_alerts: []
+  # Write-ahead blocks wait and none completes: stuck. Blocks wait while others complete: turnover.
+  - interval: 1m
+    input_series:
+      - series: 'tempo_live_store_complete_queue_length{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '2x60'
+      - series: 'tempo_live_store_blocks_completed_total{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '5x60'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: TraceStoreBlocksNotCompleted
+        exp_alerts:
+          - exp_labels: {severity: warning, job: trace-store, instance: "10.0.0.5:3101"}
+            exp_annotations:
+              summary: "The trace store's live store does not complete its write-ahead blocks."
+              description: "2 write-ahead blocks wait for completion, and none has completed for 45 minutes."
+  - interval: 1m
+    input_series:
+      - series: 'tempo_live_store_complete_queue_length{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '2x60'
+      - series: 'tempo_live_store_blocks_completed_total{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '0+1x60'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: TraceStoreBlocksNotCompleted
+        exp_alerts: []
+  # Blocks flushed and none ever cleared, the cleared series never created (a fresh store whose
+  # first reclaim fails): stuck.
+  - interval: 1m
+    input_series:
+      - series: 'tempo_live_store_local_blocks_flushed_total{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '0+1x200'
+      - series: 'tempo_live_store_blocks_cleared_total{job="trace-store", instance="10.0.0.5:3101", block_type="wal"}'
+        values: '0+1x200'
+    alert_rule_test:
+      - eval_time: 140m
+        alertname: TraceStoreBlocksNotCleared
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: "10.0.0.5:3101", job: trace-store}
+            exp_annotations:
+              summary: "The trace store's live store does not clear its flushed blocks."
+              description: "Blocks were flushed to storage one to two hours ago, and none has been cleared from the live store in the last two hours; they are cleared about 30 minutes after their flush, and stay on the volume until then."
+  # Cleared before, then stuck for over 2 hours: stuck too. A labelled counter is born at 1 on its
+  # first increment, as here.
+  - interval: 1m
+    input_series:
+      - series: 'tempo_live_store_local_blocks_flushed_total{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '0+1x300'
+      - series: 'tempo_live_store_blocks_cleared_total{job="trace-store", instance="10.0.0.5:3101", block_type="complete"}'
+        values: '_x5 1+1x55 56x240'
+    alert_rule_test:
+      - eval_time: 200m
+        alertname: TraceStoreBlocksNotCleared
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: "10.0.0.5:3101", job: trace-store}
+            exp_annotations:
+              summary: "The trace store's live store does not clear its flushed blocks."
+              description: "Blocks were flushed to storage one to two hours ago, and none has been cleared from the live store in the last two hours; they are cleared about 30 minutes after their flush, and stay on the volume until then."
+  # One flush at minute 10, cleared at minute 30 (the cleared series is born then, at 1), then idle:
+  # quiet at every time after.
+  - interval: 1m
+    input_series:
+      - series: 'tempo_live_store_local_blocks_flushed_total{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '0x10 1x200'
+      - series: 'tempo_live_store_blocks_cleared_total{job="trace-store", instance="10.0.0.5:3101", block_type="complete"}'
+        values: '_x30 1x180'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: TraceStoreBlocksNotCleared
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: TraceStoreBlocksNotCleared
+        exp_alerts: []
+      - eval_time: 105m
+        alertname: TraceStoreBlocksNotCleared
+        exp_alerts: []
+      - eval_time: 120m
+        alertname: TraceStoreBlocksNotCleared
+        exp_alerts: []
+      - eval_time: 150m
+        alertname: TraceStoreBlocksNotCleared
+        exp_alerts: []
+      - eval_time: 200m
+        alertname: TraceStoreBlocksNotCleared
+        exp_alerts: []
+  # Flushed and cleared all along: quiet.
+  - interval: 1m
+    input_series:
+      - series: 'tempo_live_store_local_blocks_flushed_total{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '0+1x200'
+      - series: 'tempo_live_store_blocks_cleared_total{job="trace-store", instance="10.0.0.5:3101", block_type="complete"}'
+        values: '_x30 1+1x170'
+    alert_rule_test:
+      - eval_time: 140m
+        alertname: TraceStoreBlocksNotCleared
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'tempodb_retention_errors_total{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '0 0 1 1 1'
+      - series: 'tempo_discarded_spans_total{job="trace-store", instance="10.0.0.5:3101", reason="rate_limited", tenant="single-tenant"}'
+        values: '0+20x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: TraceStoreStorageErrors
+        exp_alerts:
+          - exp_labels: {severity: warning, job: trace-store, instance: "10.0.0.5:3101"}
+            exp_annotations:
+              summary: "The trace store's retention or compaction fails."
+              description: "Retention or compaction failed in the last hour; old blocks may not be deleted."
+      - eval_time: 17m
+        alertname: TraceStoreDiscarding
+        exp_alerts:
+          - exp_labels: {severity: warning, reason: rate_limited}
+            exp_annotations:
+              summary: "The trace store refuses spans."
+              description: "Spans are refused for rate_limited for 15 minutes; they are lost after the collector's retries."
+  # The volume, from the sidecar's filesystem series.
+  - interval: 1m
+    input_series:
+      - series: 'node_filesystem_avail_bytes{job="trace-store-volume", instance="10.0.0.5:9100", device="/dev/sde", device_error="", fstype="ext4", mountpoint="/var/tempo"}'
+        values: '1500000000x15'
+      - series: 'node_filesystem_size_bytes{job="trace-store-volume", instance="10.0.0.5:9100", device="/dev/sde", device_error="", fstype="ext4", mountpoint="/var/tempo"}'
+        values: '10000000000x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: TraceStoreVolumeNearlyFull
+        exp_alerts:
+          - exp_labels: {severity: warning, job: trace-store-volume, instance: "10.0.0.5:9100", device: /dev/sde, fstype: ext4, mountpoint: /var/tempo}
+            exp_annotations:
+              summary: "The trace store's volume is more than four fifths full."
+              description: "The filesystem under the trace store's volume is 85% full. Where the storage class does not hold a volume's size (k3d), this is the node's disk."
+  - interval: 1m
+    input_series:
+      - series: 'node_filesystem_avail_bytes{job="trace-store-volume", instance="10.0.0.5:9100", device="/dev/sde", device_error="", fstype="ext4", mountpoint="/var/tempo"}'
+        values: '5000000000x15'
+      - series: 'node_filesystem_size_bytes{job="trace-store-volume", instance="10.0.0.5:9100", device="/dev/sde", device_error="", fstype="ext4", mountpoint="/var/tempo"}'
+        values: '10000000000x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: TraceStoreVolumeNearlyFull
+        exp_alerts: []
+  # Retention: none in 3 hours while the store holds blocks and has answered for 3 hours.
+  - interval: 30s
+    input_series:
+      - series: 'up{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '1x500'
+      - series: 'tempodb_retention_duration_seconds_count{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '4x500'
+      - series: 'tempodb_blocklist_length{job="trace-store", instance="10.0.0.5:3101", tenant="single-tenant"}'
+        values: '10x500'
+    alert_rule_test:
+      - eval_time: 4h
+        alertname: TraceStoreRetentionStalled
+        exp_alerts:
+          - exp_labels: {severity: warning, job: trace-store, instance: "10.0.0.5:3101"}
+            exp_annotations:
+              summary: "The trace store has not run retention for 3 hours while it holds blocks."
+              description: "Retention runs every hour, marking blocks past the retention and deleting marked ones; without it, those blocks stay and the volume fills."
+  # Only blocks marked for deletion left: the store reports a blocklist of 0, still held, still reported.
+  - interval: 30s
+    input_series:
+      - series: 'up{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '1x500'
+      - series: 'tempodb_retention_duration_seconds_count{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '4x500'
+      - series: 'tempodb_blocklist_length{job="trace-store", instance="10.0.0.5:3101", tenant="single-tenant"}'
+        values: '0x500'
+    alert_rule_test:
+      - eval_time: 4h
+        alertname: TraceStoreRetentionStalled
+        exp_alerts:
+          - exp_labels: {severity: warning, job: trace-store, instance: "10.0.0.5:3101"}
+            exp_annotations:
+              summary: "The trace store has not run retention for 3 hours while it holds blocks."
+              description: "Retention runs every hour, marking blocks past the retention and deleting marked ones; without it, those blocks stay and the volume fills."
+  # Hourly retention passes, an empty store, a fresh start and a store that mostly did not answer
+  # keep it quiet.
+  - interval: 30s
+    input_series:
+      - series: 'up{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '1x500'
+      - series: 'tempodb_retention_duration_seconds_count{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '0x119 1x120 2x120 3x120 4x20'
+      - series: 'tempodb_blocklist_length{job="trace-store", instance="10.0.0.5:3101", tenant="single-tenant"}'
+        values: '10x500'
+    alert_rule_test:
+      - eval_time: 4h
+        alertname: TraceStoreRetentionStalled
+        exp_alerts: []
+  - interval: 30s
+    input_series:
+      - series: 'up{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '1x500'
+      - series: 'tempodb_retention_duration_seconds_count{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '0x500'
+    alert_rule_test:
+      - eval_time: 4h
+        alertname: TraceStoreRetentionStalled
+        exp_alerts: []
+  - interval: 30s
+    input_series:
+      - series: 'up{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '_x360 1x140'
+      - series: 'tempodb_retention_duration_seconds_count{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '_x360 0x140'
+      - series: 'tempodb_blocklist_length{job="trace-store", instance="10.0.0.5:3101", tenant="single-tenant"}'
+        values: '_x360 10x140'
+    alert_rule_test:
+      - eval_time: 4h
+        alertname: TraceStoreRetentionStalled
+        exp_alerts: []
+  - interval: 30s
+    input_series:
+      - series: 'up{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '0x300 1x200'
+      - series: 'tempodb_retention_duration_seconds_count{job="trace-store", instance="10.0.0.5:3101"}'
+        values: '0x500'
+      - series: 'tempodb_blocklist_length{job="trace-store", instance="10.0.0.5:3101", tenant="single-tenant"}'
+        values: '10x500'
+    alert_rule_test:
+      - eval_time: 4h
+        alertname: TraceStoreRetentionStalled
+        exp_alerts: []
+
+  # The identity module: Keycloak.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="identity", instance="10.0.1.1:9000"}'
+        values: '1x15'
+      - series: 'up{job="identity", instance="10.0.1.2:9000"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: IdentityMetricsMissing
+        exp_alerts:
+          - exp_labels: {severity: warning, job: identity-database}
+            exp_annotations:
+              summary: "The collector scrapes no Keycloak replica or no database instance."
+              description: "No identity target has reported for 10 minutes: the identity module's metrics Services list no pod, or its network policies refuse the collector."
+  - interval: 1m
+    input_series:
+      - series: 'up{job="identity", instance="10.0.1.1:9000"}'
+        values: '1x15'
+      - series: 'up{job="identity", instance="10.0.1.2:9000"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: IdentityReplicaDown
+        exp_alerts:
+          - exp_labels: {severity: warning, job: identity, instance: "10.0.1.2:9000"}
+            exp_annotations:
+              summary: "A Keycloak replica does not answer."
+              description: "The collector could not scrape Keycloak at 10.0.1.2:9000 for 5 minutes; the other replica carries every sign-in."
+      - eval_time: 6m
+        alertname: IdentityUnavailable
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x15'
+      - series: 'up{job="identity", instance="10.0.1.1:9000"}'
+        values: '0x15'
+      - series: 'up{job="identity", instance="10.0.1.2:9000"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: IdentityUnavailable
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "No Keycloak replica is ready and answering the collector."
+              description: "For 2 minutes the collector has found no Keycloak replica that is ready and answers it. If none is ready, nobody can sign in (tokens already issued work until they expire); if they are, check that the identity module's network policy admits the collector."
+  # No replica ready: the metrics Service lists none, so there is no target at all.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: IdentityUnavailable
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "No Keycloak replica is ready and answering the collector."
+              description: "For 2 minutes the collector has found no Keycloak replica that is ready and answers it. If none is ready, nobody can sign in (tokens already issued work until they expire); if they are, check that the identity module's network policy admits the collector."
+      - eval_time: 3m
+        alertname: IdentityDatabaseNoPrimary
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "No ready identity database instance reports being the primary."
+              description: "For 2 minutes no ready instance the collector reaches has been the primary. If none is, nothing accepts writes and sign-ins fail; the operator normally promotes a replica within seconds. If they are fine, check that the collector reaches them."
+  # Without the collector nothing is scraped: that is ComponentMissing, not identity down.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="metrics-store", instance="10.0.0.2:9090"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: IdentityUnavailable
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: IdentityDatabaseNoPrimary
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x15'
+      - series: 'up{job="identity", instance="10.0.1.1:9000"}'
+        values: '1x15'
+      - series: 'up{job="identity-database", instance="10.0.2.1:9187"}'
+        values: '1x15'
+      - series: 'up{job="identity-database", instance="10.0.2.2:9187"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: IdentityReplicasMissing
+        exp_alerts:
+          - exp_labels: {severity: warning, job: identity}
+            exp_annotations:
+              summary: "Fewer identity replicas are ready than the module asks for."
+              description: "identity has 1 of its 2 replicas ready and answering for 10 minutes: a pod cannot be scheduled, fails its readiness check, or does not answer."
+          - exp_labels: {severity: warning, job: identity-database}
+            exp_annotations:
+              summary: "Fewer identity replicas are ready than the module asks for."
+              description: "identity-database has 1 of its 2 replicas ready and answering for 10 minutes: a pod cannot be scheduled, fails its readiness check, or does not answer."
+  # A rolling update adds a third ready replica for a while: not missing.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="identity", instance="10.0.1.1:9000"}'
+        values: '1x15'
+      - series: 'up{job="identity", instance="10.0.1.2:9000"}'
+        values: '1x15'
+      - series: 'up{job="identity", instance="10.0.1.3:9000"}'
+        values: '1x15'
+      - series: 'up{job="identity-database", instance="10.0.2.1:9187"}'
+        values: '1x15'
+      - series: 'up{job="identity-database", instance="10.0.2.2:9187"}'
+        values: '1x15'
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: IdentityReplicasMissing
+        exp_alerts: []
+  # Every listed replica failing, and none listed at all, count as 0.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="identity", instance="10.0.1.1:9000"}'
+        values: '0x15'
+      - series: 'up{job="identity", instance="10.0.1.2:9000"}'
+        values: '0x15'
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: IdentityReplicasMissing
+        exp_alerts:
+          - exp_labels: {severity: warning, job: identity}
+            exp_annotations:
+              summary: "Fewer identity replicas are ready than the module asks for."
+              description: "identity has 0 of its 2 replicas ready and answering for 10 minutes: a pod cannot be scheduled, fails its readiness check, or does not answer."
+          - exp_labels: {severity: warning, job: identity-database}
+            exp_annotations:
+              summary: "Fewer identity replicas are ready than the module asks for."
+              description: "identity-database has 0 of its 2 replicas ready and answering for 10 minutes: a pod cannot be scheduled, fails its readiness check, or does not answer."
+  # Without the collector nothing is scraped: that is ComponentMissing.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="metrics-store", instance="10.0.0.2:9090"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: IdentityReplicasMissing
+        exp_alerts: []
+  # Server errors count; the collector's own calls to the metrics path do not dilute them.
+  - interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{job="identity", instance="10.0.1.1:9000", method="POST", outcome="SUCCESS", status="200", uri="/realms/{realm}/protocol/{protocol}/token"}'
+        values: '0+60x20'
+      - series: 'http_server_requests_seconds_count{job="identity", instance="10.0.1.1:9000", method="POST", outcome="SERVER_ERROR", status="500", uri="/realms/{realm}/protocol/{protocol}/token"}'
+        values: '0+10x20'
+      - series: 'http_server_requests_seconds_count{job="identity", instance="10.0.1.1:9000", method="GET", outcome="SUCCESS", status="200", uri="/metrics"}'
+        values: '0+600x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: IdentityServerErrors
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "More than 5% of Keycloak's requests fail with a server error."
+              description: "14.29% of Keycloak's requests (its health and metrics paths aside) ended with a 5xx status over the last 5 minutes."
+  # Callers' mistakes (4xx) and a quiet Keycloak are not Keycloak's errors.
+  - interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{job="identity", instance="10.0.1.1:9000", method="POST", outcome="CLIENT_ERROR", status="401", uri="/realms/{realm}/protocol/{protocol}/token"}'
+        values: '0+60x20'
+      - series: 'http_server_requests_seconds_count{job="identity", instance="10.0.1.1:9000", method="GET", outcome="SERVER_ERROR", status="503", uri="/realms/{realm}/account"}'
+        values: '0+1x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: IdentityServerErrors
+        exp_alerts: []
+  # One request a minute, every one failing: still an outage, once five have failed.
+  - interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{job="identity", instance="10.0.1.1:9000", method="GET", outcome="SERVER_ERROR", status="500", uri="/realms/{realm}/account"}'
+        values: '0+1x25'
+    alert_rule_test:
+      - eval_time: 17m
+        alertname: IdentityServerErrors
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "More than 5% of Keycloak's requests fail with a server error."
+              description: "100% of Keycloak's requests (its health and metrics paths aside) ended with a 5xx status over the last 5 minutes."
+  # A single failed request on a quiet Keycloak is not an outage.
+  - interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{job="identity", instance="10.0.1.1:9000", method="GET", outcome="SERVER_ERROR", status="500", uri="/realms/{realm}/account"}'
+        values: '0x5 1x15'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: IdentityServerErrors
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'agroal_awaiting_count{job="identity", instance="10.0.1.1:9000", datasource="default"}'
+        values: '3x10'
+      - series: 'agroal_awaiting_count{job="identity", instance="10.0.1.2:9000", datasource="default"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: IdentityDatabaseConnectionsExhausted
+        exp_alerts:
+          - exp_labels: {severity: warning, job: identity, instance: "10.0.1.1:9000", datasource: default}
+            exp_annotations:
+              summary: "Keycloak's requests wait for a database connection."
+              description: "Requests on 10.0.1.1:9000 have waited for a connection from its pool of 20 for 5 minutes: the database is slow, or the pool is too small for the load."
+
+  # The identity module: its PostgreSQL instances.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="identity-database", instance="10.0.2.1:9187"}'
+        values: '1x10'
+      - series: 'cnpg_collector_up{job="identity-database", instance="10.0.2.1:9187", cluster="keycloak-db"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: IdentityDatabaseInstanceDown
+        exp_alerts:
+          - exp_labels: {severity: warning, job: identity-database, instance: "10.0.2.1:9187", cluster: keycloak-db}
+            exp_annotations:
+              summary: "A PostgreSQL instance of the identity module is down."
+              description: "10.0.2.1:9187 has not answered, or reports PostgreSQL down, for 5 minutes."
+  - interval: 1m
+    input_series:
+      - series: 'cnpg_pg_replication_in_recovery{job="identity-database", instance="10.0.2.1:9187"}'
+        values: '1x10'
+      - series: 'cnpg_pg_replication_in_recovery{job="identity-database", instance="10.0.2.2:9187"}'
+        values: '1x10'
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: IdentityDatabaseNoPrimary
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "No ready identity database instance reports being the primary."
+              description: "For 2 minutes no ready instance the collector reaches has been the primary. If none is, nothing accepts writes and sign-ins fail; the operator normally promotes a replica within seconds. If they are fine, check that the collector reaches them."
+  # A primary and a replica that streams: nothing fires.
+  - interval: 1m
+    input_series:
+      - series: 'cnpg_pg_replication_in_recovery{job="identity-database", instance="10.0.2.1:9187"}'
+        values: '0x15'
+      - series: 'cnpg_pg_replication_in_recovery{job="identity-database", instance="10.0.2.2:9187"}'
+        values: '1x15'
+      - series: 'cnpg_pg_wal_receiver_streaming{job="identity-database", instance="10.0.2.1:9187"}'
+        values: '1x15'
+      - series: 'cnpg_pg_wal_receiver_streaming{job="identity-database", instance="10.0.2.2:9187"}'
+        values: '1x15'
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: IdentityDatabaseReplicaNotStreaming
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: IdentityDatabaseNoPrimary
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'cnpg_pg_replication_in_recovery{job="identity-database", instance="10.0.2.1:9187"}'
+        values: '0x10'
+      - series: 'cnpg_pg_replication_in_recovery{job="identity-database", instance="10.0.2.2:9187"}'
+        values: '1x10'
+      - series: 'cnpg_pg_wal_receiver_streaming{job="identity-database", instance="10.0.2.1:9187"}'
+        values: '1x10'
+      - series: 'cnpg_pg_wal_receiver_streaming{job="identity-database", instance="10.0.2.2:9187"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: IdentityDatabaseReplicaNotStreaming
+        exp_alerts:
+          - exp_labels: {severity: warning, job: identity-database, instance: "10.0.2.2:9187"}
+            exp_annotations:
+              summary: "An identity database replica receives no changes."
+              description: "The replica at 10.0.2.2:9187 has not streamed from the primary for 5 minutes (no WAL receiver, or one waiting or restarting); a failover to it would lose what it has not received."
+  - interval: 1m
+    input_series:
+      - series: 'cnpg_pg_replication_lag{job="identity-database", instance="10.0.2.2:9187"}'
+        values: '300x15'
+      - series: 'cnpg_pg_replication_lag{job="identity-database", instance="10.0.2.1:9187"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: IdentityDatabaseReplicaLagging
+        exp_alerts:
+          - exp_labels: {severity: warning, job: identity-database, instance: "10.0.2.2:9187"}
+            exp_annotations:
+              summary: "An identity database replica is more than 2 minutes behind."
+              description: "The replica at 10.0.2.2:9187 has replayed nothing newer than 5m 0s ago for 10 minutes."
+  # 700 MiB of databases and ten 16 MiB WAL segments: 83.98% of 1 GiB. The other instance holds
+  # 500 MiB and stays silent.
+  - interval: 1m
+    input_series:
+      - series: 'cnpg_pg_database_size_bytes{job="identity-database", instance="10.0.2.1:9187", datname="keycloak"}'
+        values: '726614016x20'
+      - series: 'cnpg_pg_database_size_bytes{job="identity-database", instance="10.0.2.1:9187", datname="postgres"}'
+        values: '7389184x20'
+      - series: 'cnpg_collector_pg_wal{job="identity-database", instance="10.0.2.1:9187", value="size"}'
+        values: '167772160x20'
+      - series: 'cnpg_collector_pg_wal{job="identity-database", instance="10.0.2.1:9187", value="count"}'
+        values: '10x20'
+      - series: 'cnpg_pg_database_size_bytes{job="identity-database", instance="10.0.2.2:9187", datname="keycloak"}'
+        values: '524288000x20'
+      - series: 'cnpg_collector_pg_wal{job="identity-database", instance="10.0.2.2:9187", value="size"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: IdentityDatabaseVolumeNearlyFull
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: "10.0.2.1:9187"}
+            exp_annotations:
+              summary: "An identity database volume is more than four fifths full."
+              description: "The databases and write-ahead log at 10.0.2.1:9187 take 83.98% of the 1 GiB volume. An estimate: PostgreSQL's other files are not counted. A full volume stops PostgreSQL."
+
+  # The ratelimit module's service: ready, not ready (its Service lists it no longer), or down.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x15'
+      - series: 'up{job="ratelimit", instance="10.0.3.1:9090"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RateLimitDown
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x15'
+      - series: 'up{job="ratelimit", instance="10.0.3.1:9090"}'
+        values: '1x3'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: RateLimitDown
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: RateLimitDown
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "The shared rate-limit count is not ready."
+              description: "For 5 minutes the collector has found no ready rate-limit service that answers it. Its health check fails while its store does not answer. If the service is not ready, the gateway's replicas let calls through on their own buckets only, and each user and each company may send up to the limits once per gateway replica. If the service and its store run, check that the ratelimit module's network policy admits the collector."
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x15'
+      - series: 'up{job="ratelimit", instance="10.0.3.1:9090"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: RateLimitDown
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "The shared rate-limit count is not ready."
+              description: "For 5 minutes the collector has found no ready rate-limit service that answers it. Its health check fails while its store does not answer. If the service is not ready, the gateway's replicas let calls through on their own buckets only, and each user and each company may send up to the limits once per gateway replica. If the service and its store run, check that the ratelimit module's network policy admits the collector."
+  # Without the collector nothing is scraped: that is ComponentMissing, not the count down.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="metrics-store", instance="10.0.0.2:9090"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RateLimitDown
+        exp_alerts: []
+  # The gateway's calls against the shared count: each call it lets through is counted, so quiet.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x40'
+      - series: 'up{job="ratelimit", instance="10.0.3.1:9090"}'
+        values: '1x40'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", instance="10.42.0.1:15020", route="agentgateway-system/mcp", method="POST", status="200", le="10"}'
+        values: '0+5x40'
+      - series: 'ratelimit_service_response_time_seconds_count{job="ratelimit", instance="10.0.3.1:9090", grpc_method="ShouldRateLimit"}'
+        values: '0+5x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: RateLimitUnreachable
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: RateLimitUnreachable
+        exp_alerts: []
+  # The count stops at 15 minutes while the gateway serves on: once 11 minutes hold no answer
+  # (at 25), pending for 5 more.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x40'
+      - series: 'up{job="ratelimit", instance="10.0.3.1:9090"}'
+        values: '1x40'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", instance="10.42.0.1:15020", route="agentgateway-system/mcp", method="POST", status="200", le="10"}'
+        values: '0+5x40'
+      - series: 'ratelimit_service_response_time_seconds_count{job="ratelimit", instance="10.0.3.1:9090", grpc_method="ShouldRateLimit"}'
+        values: '0+5x15 75x25'
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: RateLimitUnreachable
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: RateLimitUnreachable
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "The gateway serves calls but the shared rate-limit count answers none."
+              description: "The gateway ended 50 calls within 10 seconds in the last 10 minutes that matched a route and passed its token check and its own buckets, and a ready rate-limit service counted none of them, for 5 minutes. The gateway lets those calls through on each replica's buckets only (fail open), so each user and each company may send up to the limits once per gateway replica. Check the gateway's limits policy (`mcp-limits`), the ReferenceGrant `agentgateway-ratelimit` in `ratelimit` that lets it use the `ratelimit` Service, and that module's network policy `ratelimit`; the gateway logs a warning for each call it could not count."
+  # The count answers again at 33 minutes: quiet once its rise is in the window.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x40'
+      - series: 'up{job="ratelimit", instance="10.0.3.1:9090"}'
+        values: '1x40'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", instance="10.42.0.1:15020", route="agentgateway-system/mcp", method="POST", reason="Upstream", status="200", le="10"}'
+        values: '0+5x40'
+      - series: 'ratelimit_service_response_time_seconds_count{job="ratelimit", instance="10.0.3.1:9090", grpc_method="ShouldRateLimit"}'
+        values: '0+5x15 75x16 80+5x8'
+    alert_rule_test:
+      - eval_time: 31m
+        alertname: RateLimitUnreachable
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "The gateway serves calls but the shared rate-limit count answers none."
+              description: "The gateway ended 50 calls within 10 seconds in the last 10 minutes that matched a route and passed its token check and its own buckets, and a ready rate-limit service counted none of them, for 5 minutes. The gateway lets those calls through on each replica's buckets only (fail open), so each user and each company may send up to the limits once per gateway replica. Check the gateway's limits policy (`mcp-limits`), the ReferenceGrant `agentgateway-ratelimit` in `ratelimit` that lets it use the `ratelimit` Service, and that module's network policy `ratelimit`; the gateway logs a warning for each call it could not count."
+      - eval_time: 33m
+        alertname: RateLimitUnreachable
+        exp_alerts: []
+  # A service the gateway never reached has no count yet: that is none.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x40'
+      - series: 'up{job="ratelimit", instance="10.0.3.1:9090"}'
+        values: '1x20'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", instance="10.42.0.1:15020", route="agentgateway-system/mcp", method="POST", status="200", le="10"}'
+        values: '0+5x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RateLimitUnreachable
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "The gateway serves calls but the shared rate-limit count answers none."
+              description: "The gateway ended 50 calls within 10 seconds in the last 10 minutes that matched a route and passed its token check and its own buckets, and a ready rate-limit service counted none of them, for 5 minutes. The gateway lets those calls through on each replica's buckets only (fail open), so each user and each company may send up to the limits once per gateway replica. Check the gateway's limits policy (`mcp-limits`), the ReferenceGrant `agentgateway-ratelimit` in `ratelimit` that lets it use the `ratelimit` Service, and that module's network policy `ratelimit`; the gateway logs a warning for each call it could not count."
+  # No traffic, or less than 10 calls in 10 minutes: quiet.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x40'
+      - series: 'up{job="ratelimit", instance="10.0.3.1:9090"}'
+        values: '1x20'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", instance="10.42.0.1:15020", route="agentgateway-system/mcp", method="POST", status="200", le="10"}'
+        values: '100x20'
+      - series: 'ratelimit_service_response_time_seconds_count{job="ratelimit", instance="10.0.3.1:9090", grpc_method="ShouldRateLimit"}'
+        values: '100x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: RateLimitUnreachable
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x40'
+      - series: 'up{job="ratelimit", instance="10.0.3.1:9090"}'
+        values: '1x20'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", instance="10.42.0.1:15020", route="agentgateway-system/mcp", method="POST", status="200", le="10"}'
+        values: '0+0.5x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: RateLimitUnreachable
+        exp_alerts: []
+  # Calls refused for their token or by a limit never reach the count, nor does a path no route
+  # matches or the resource metadata the token policy answers itself: quiet.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x40'
+      - series: 'up{job="ratelimit", instance="10.0.3.1:9090"}'
+        values: '1x20'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", instance="10.42.0.1:15020", route="agentgateway-system/mcp", method="POST", status="401", reason="JwtAuth", le="10"}'
+        values: '0+5x20'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", instance="10.42.0.1:15020", route="agentgateway-system/mcp", method="POST", status="200", reason="RateLimit", le="10"}'
+        values: '0+5x20'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", instance="10.42.0.1:15020", route="unknown", method="GET", status="404", reason="NotFound", le="10"}'
+        values: '0+5x20'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", instance="10.42.0.1:15020", route="agentgateway-system/mcp", method="GET", status="200", reason="DirectResponse", le="10"}'
+        values: '0+5x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: RateLimitUnreachable
+        exp_alerts: []
+  # Event streams opened long ago close now: a call is counted when it ends, so only calls that
+  # ended within 10 seconds are compared. Quiet.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x40'
+      - series: 'up{job="ratelimit", instance="10.0.3.1:9090"}'
+        values: '1x20'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", instance="10.42.0.1:15020", route="agentgateway-system/mcp", method="GET", status="200", le="10"}'
+        values: '100x20'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", instance="10.42.0.1:15020", route="agentgateway-system/mcp", method="GET", status="200", le="+Inf"}'
+        values: '100+5x20'
+      - series: 'ratelimit_service_response_time_seconds_count{job="ratelimit", instance="10.0.3.1:9090", grpc_method="ShouldRateLimit"}'
+        values: '100x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: RateLimitUnreachable
+        exp_alerts: []
+  # The service replaced while idle: the new one answers 20 calls before its first scrape, so its
+  # count appears at 20 and stays. That is 20 answers, not none: quiet.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x40'
+      - series: 'up{job="ratelimit", instance="10.0.3.1:9090"}'
+        values: '1x5 stale'
+      - series: 'up{job="ratelimit", instance="10.0.3.2:9090"}'
+        values: '_x11 1x15'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", instance="10.42.0.1:15020", route="agentgateway-system/mcp", method="POST", status="200", le="10"}'
+        values: '0+5x5 25x5 45x15'
+      - series: 'ratelimit_service_response_time_seconds_count{job="ratelimit", instance="10.0.3.1:9090", grpc_method="ShouldRateLimit"}'
+        values: '0+5x5 stale'
+      - series: 'ratelimit_service_response_time_seconds_count{job="ratelimit", instance="10.0.3.2:9090", grpc_method="ShouldRateLimit"}'
+        values: '_x11 20x15'
+    alert_rule_test:
+      - eval_time: 17m
+        alertname: RateLimitUnreachable
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: RateLimitUnreachable
+        exp_alerts: []
+      - eval_time: 21m
+        alertname: RateLimitUnreachable
+        exp_alerts: []
+  # A second replica starts, answers the 20 calls before its first scrape and is gone after it,
+  # while the first stays ready: still 20 answers in the window, so quiet.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x30'
+      - series: 'up{job="ratelimit", instance="10.0.3.1:9090"}'
+        values: '1x30'
+      - series: 'up{job="ratelimit", instance="10.0.3.2:9090"}'
+        values: '_x11 1 stale'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", instance="10.42.0.1:15020", route="agentgateway-system/mcp", method="POST", status="200", le="10"}'
+        values: '25x11 45x18'
+      - series: 'ratelimit_service_response_time_seconds_count{job="ratelimit", instance="10.0.3.1:9090", grpc_method="ShouldRateLimit"}'
+        values: '100x30'
+      - series: 'ratelimit_service_response_time_seconds_count{job="ratelimit", instance="10.0.3.2:9090", grpc_method="ShouldRateLimit"}'
+        values: '_x11 20 stale'
+    alert_rule_test:
+      - eval_time: 17m
+        alertname: RateLimitUnreachable
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: RateLimitUnreachable
+        exp_alerts: []
+      - eval_time: 22m
+        alertname: RateLimitUnreachable
+        exp_alerts: []
+  # The service not ready (RateLimitDown), or not listed at all: quiet.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x40'
+      - series: 'up{job="ratelimit", instance="10.0.3.1:9090"}'
+        values: '0x20'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", instance="10.42.0.1:15020", route="agentgateway-system/mcp", method="POST", status="200", le="10"}'
+        values: '0+5x20'
+      - series: 'ratelimit_service_response_time_seconds_count{job="ratelimit", instance="10.0.3.1:9090", grpc_method="ShouldRateLimit"}'
+        values: '100x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: RateLimitUnreachable
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="10.0.0.1:8888"}'
+        values: '1x40'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", instance="10.42.0.1:15020", route="agentgateway-system/mcp", method="POST", status="200", le="10"}'
+        values: '0+5x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: RateLimitUnreachable
+        exp_alerts: []
+  # Without the collector nothing is scraped: that is ComponentMissing.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="ratelimit", instance="10.0.3.1:9090"}'
+        values: '1x20'
+      - series: 'agentgateway_request_duration_seconds_bucket{job="gateway", instance="10.42.0.1:15020", route="agentgateway-system/mcp", method="POST", status="200", le="10"}'
+        values: '0+5x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: RateLimitUnreachable
+        exp_alerts: []
+  # The gateway's replicas: exactly two answering for the whole window is quiet, and so is a third
+  # that joins during a rolling update and stays for a whole window.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="127.0.0.1:8888"}'
+        values: '1x30'
+      - series: 'up{job="gateway", instance="10.42.0.1:15020"}'
+        values: '1x30'
+      - series: 'up{job="gateway", instance="10.42.0.2:15020"}'
+        values: '1x30'
+      - series: 'up{job="gateway", instance="10.42.0.3:15020"}'
+        values: '_x11 1x19'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayReplicasMissing
+        exp_alerts: []
+      - eval_time: 22m
+        alertname: GatewayReplicasMissing
+        exp_alerts: []
+  # One replica answering, the other listed but not answering: pending until 10 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="127.0.0.1:8888"}'
+        values: '1x30'
+      - series: 'up{job="gateway", instance="10.42.0.1:15020"}'
+        values: '1x15'
+      - series: 'up{job="gateway", instance="10.42.0.2:15020"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: GatewayReplicasMissing
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: GatewayReplicasMissing
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "Fewer gateway replicas answer than the module runs."
+              description: "Fewer than 2 gateway replicas have answered their metrics scrape for 10 minutes; 1 answer now. A pod cannot be scheduled, was evicted, or does not answer."
+  # One replica never scheduled: it has no address, so only one is listed.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="127.0.0.1:8888"}'
+        values: '1x30'
+      - series: 'up{job="gateway", instance="10.42.0.1:15020"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayReplicasMissing
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "Fewer gateway replicas answer than the module runs."
+              description: "Fewer than 2 gateway replicas have answered their metrics scrape for 10 minutes; 1 answer now. A pod cannot be scheduled, was evicted, or does not answer."
+  # None listed at all counts as 0.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="127.0.0.1:8888"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayReplicasMissing
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "Fewer gateway replicas answer than the module runs."
+              description: "Fewer than 2 gateway replicas have answered their metrics scrape for 10 minutes; 0 answer now. A pod cannot be scheduled, was evicted, or does not answer."
+  # The only replica moves to a new address at 5 minutes: still one, so the timer runs on;
+  # a second replica answering at 12 minutes clears it.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="127.0.0.1:8888"}'
+        values: '1x30'
+      - series: 'up{job="gateway", instance="10.42.0.1:15020"}'
+        values: '1x4 stale'
+      - series: 'up{job="gateway", instance="10.42.0.2:15020"}'
+        values: '_x5 1x20'
+      - series: 'up{job="gateway", instance="10.42.0.3:15020"}'
+        values: '_x12 1x13'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayReplicasMissing
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "Fewer gateway replicas answer than the module runs."
+              description: "Fewer than 2 gateway replicas have answered their metrics scrape for 10 minutes; 1 answer now. A pod cannot be scheduled, was evicted, or does not answer."
+      - eval_time: 13m
+        alertname: GatewayReplicasMissing
+        exp_alerts: []
+  # A second replica answering for one minute at 5 minutes resets the timer.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="127.0.0.1:8888"}'
+        values: '1x30'
+      - series: 'up{job="gateway", instance="10.42.0.1:15020"}'
+        values: '1x30'
+      - series: 'up{job="gateway", instance="10.42.0.2:15020"}'
+        values: '_x5 1 stale'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayReplicasMissing
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: GatewayReplicasMissing
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: GatewayReplicasMissing
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "Fewer gateway replicas answer than the module runs."
+              description: "Fewer than 2 gateway replicas have answered their metrics scrape for 10 minutes; 1 answer now. A pod cannot be scheduled, was evicted, or does not answer."
+  # Without the collector nothing is scraped: that is ComponentMissing.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="metrics-store", instance="10.0.0.2:9090"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: GatewayReplicasMissing
+        exp_alerts: []

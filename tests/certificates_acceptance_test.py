@@ -55,14 +55,16 @@ INGRESSES = [ingress("keycloak", "keycloak", ["auth.example.invalid"], "auth-tls
 
 
 class Cluster:
-    def __init__(self, certs=(AUTH, MCP), ingresses=INGRESSES, issuer_ready=True):
+    def __init__(self, certs=(AUTH, MCP), ingresses=INGRESSES, issuer_ready=True, not_ready=()):
         self.certs, self.ingresses, self.issuer_ready = list(certs), list(ingresses), issuer_ready
+        self.not_ready = set(not_ready)
         self.asked = []
 
     def run(self, args):
         self.asked.append(args)
         if args[:2] == ["get", "clusterissuers.cert-manager.io"]:
-            return json.dumps({"status": READY if self.issuer_ready else {}})
+            ok = self.issuer_ready and args[2] not in self.not_ready
+            return json.dumps({"status": READY if ok else {}})
         if args[:2] == ["get", "certificates.cert-manager.io"]:
             return json.dumps({"items": self.certs})
         if args[:2] == ["get", "ingresses.networking.k8s.io"]:
@@ -83,7 +85,8 @@ class CheckTest(unittest.TestCase):
         results = acceptance.check(Cluster().run, connect_ok, NOW)
         self.assertEqual(failed(results), [])
         self.assertEqual([n for n, _, _ in results],
-                         ["issuer platform ready", "keycloak/auth-tls ready", "agentgateway-system/mcp-tls ready",
+                         ["issuer platform ready", "issuer platform-internal ready", "keycloak/auth-tls ready",
+                          "agentgateway-system/mcp-tls ready",
                           "auth.example.invalid ingress", "mcp.example.invalid ingress", "hosts to check",
                           "auth.example.invalid served", "mcp.example.invalid served"])
 
@@ -94,7 +97,25 @@ class CheckTest(unittest.TestCase):
 
     def test_an_issuer_that_is_not_ready_fails(self):
         self.assertEqual(failed(acceptance.check(Cluster(issuer_ready=False).run, connect_ok, NOW)),
-                         ["issuer platform ready"])
+                         ["issuer platform ready", "issuer platform-internal ready"])
+        self.assertEqual(failed(acceptance.check(Cluster(not_ready={"platform-internal"}).run, connect_ok, NOW)),
+                         ["issuer platform-internal ready"])
+
+    def test_internal_certificates_are_checked_for_readiness_and_never_served(self):
+        client = certificate("agentgateway-backend-client", "agentgateway-system",
+                             ["agentgateway-proxy.agentgateway-system.svc.cluster.local"], issuer="platform-internal")
+        server = certificate("mcp-everything-tls", "mcp-test", ["mcp-everything.mcp-test.svc.cluster.local"],
+                             issuer="platform-internal", not_after=(NOW + datetime.timedelta(days=3)).isoformat())
+        asked = []
+        results = acceptance.check(Cluster(certs=(AUTH, MCP, client, server)).run,
+                                   lambda host: asked.append(host) or connect_ok(host), NOW)
+        names = [n for n, _, _ in results]
+        self.assertIn("agentgateway-system/agentgateway-backend-client ready", names)
+        # Expiring within the week fails, as for the platform's own certificates.
+        self.assertEqual(failed(results), ["mcp-test/mcp-everything-tls ready"])
+        # Their names are cluster service names: no Ingress serves them, and none is connected to.
+        self.assertEqual(sorted(asked), ["auth.example.invalid", "mcp.example.invalid"])
+        self.assertFalse([n for n in names if "svc.cluster.local" in n])
 
     def test_a_host_whose_ingress_or_tls_block_is_missing_fails(self):
         no_tls = {"metadata": {"name": "mcp", "namespace": "agentgateway-system"}, "spec": {}}

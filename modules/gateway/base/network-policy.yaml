@@ -1,0 +1,26 @@
+# Who reaches the gateway's pods. Its listener and readiness port answer anyone in the cluster, as
+# before; its metrics, labelled by company, only the telemetry collector. A new listener's port
+# must be added here.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentgateway-proxy
+  namespace: agentgateway-system
+spec:
+  podSelector:
+    matchLabels:
+      gateway.networking.k8s.io/gateway-name: agentgateway-proxy
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - {port: 80}
+        - {port: 15021}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: telemetry
+          podSelector:
+            matchLabels:
+              app: otel-collector
+      ports:
+        - {port: 15020}

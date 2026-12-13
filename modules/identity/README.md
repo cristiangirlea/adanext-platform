@@ -15,6 +15,21 @@ The OAuth 2.1 and OpenID Connect server every token comes from: Keycloak with th
   operator promotes if the primary is lost), from the `postgres-operator` module. The operator
   generates the credentials Secret `keycloak-db-app`; Keycloak reads it and connects to
   `keycloak-db-rw`, which always points at the primary.
+- The database's write-ahead log shares each instance's 1 GiB volume with the data, so the module
+  sets every limit on it: `max_wal_size` 256 MB between checkpoints, `min_wal_size` 80 MB,
+  `wal_keep_size` 128 MB kept for replicas, and `max_slot_wal_keep_size` 256 MB, the most a
+  replica's slot keeps for a replica that has stopped or fallen behind. `max_wal_size` is a target,
+  not a hard limit. What a replica's slot or `wal_keep_size` still needs is kept behind each
+  checkpoint, and new WAL piles up on top of it until the next one, so the module budgets their
+  sum, 512 MB, for the log; at that budget the data and PostgreSQL's other files have the other
+  512 MB. Under constant writes on the pinned image the log peaked at 321 MB, both while a replica
+  streamed and after it stopped and lost its slot; a long burst during a slow checkpoint can go
+  past the budget. Once a replica's slot
+  holds more than 256 MB, the primary's next checkpoint drops the slot and removes WAL the replica
+  still needs instead of keeping it, and that replica cannot stream again until it is rebuilt ("A
+  replica that fell too far behind" below). The operator archives no WAL until a backup store is
+  configured, so archiving holds none back; the backup layer bounds its own.
+  `tests/identity_wal_test.py` keeps these settings and the volume size together.
 - Flux never prunes the namespace, the database or the database's NetworkPolicy, so removing the
   module keeps the users and the `keycloak-admin` Secret, still closed to other pods. To remove
   them too, delete the namespace by hand (`kubectl delete namespace keycloak`) after the module is
@@ -36,10 +51,24 @@ The OAuth 2.1 and OpenID Connect server every token comes from: Keycloak with th
   module), which cert-manager renews.
 - On the `local` profile, a stand-in company to sign in through (below).
 - NetworkPolicies: only Traefik (`kube-system`), the gateway controller, which fetches the
-  signing keys (`agentgateway-system`), and Keycloak itself (for a company whose provider is one of
-  its own realms) reach Keycloak's HTTP port; only the other Keycloak pods
+  signing keys (`agentgateway-system`), the dashboards module's Grafana, which exchanges its
+  sign-in codes and reads keys and user info (`dashboards`), and Keycloak itself (for a company
+  whose provider is one of its own realms) reach Keycloak's HTTP port; only the other Keycloak pods
   reach its cache ports (7800, 57800); only Keycloak, the other database instance and the operator
-  (`cnpg-system`) reach PostgreSQL.
+  (`cnpg-system`) reach PostgreSQL. Only the telemetry module's collector reaches the metrics ports
+  (Keycloak's management port 9000, each database instance's 9187). Keycloak itself reaches only
+  the cluster's DNS, its other replicas (8080, 7800, 57800), its database's instances (5432) and,
+  for the companies' providers, TCP 443 on addresses outside the private, shared, loopback and link-local ranges; any other connection it opens is
+  refused (decision 0019). The policy filters addresses and the port, not the protocol. A company provider on a private network or
+  another port needs an egress rule added in your profile.
+- Headless Services `keycloak-metrics` (9000) and `keycloak-db-metrics` (9187) that name every
+  ready Keycloak replica and every ready database instance, for the telemetry module's health jobs
+  `identity` and `identity-database`. A replica that loses its database, or an instance that is
+  stopped or fenced, fails its readiness check and leaves the name, so the alerts count ready
+  replicas. Its README lists the alerts on them.
+- `keycloak-db-monitoring`, a monitoring query the operator runs in each instance:
+  `cnpg_pg_wal_receiver_streaming` is 1 while a replica streams from the primary (always 1 on the
+  primary) and 0 when its WAL receiver is missing, waiting or restarting.
 
 ## Administration
 
@@ -69,6 +98,11 @@ it sets the user's `company` attribute, and so the `company` claim in the gatewa
 that link, whatever the provider sends. A brokered user is `<company>.<subject>`: accounts are
 never linked by email or by the user, and a first sign-in whose username or email already exists
 is refused. One issuer serves one company, and a company keeps its issuer.
+
+A company's name is lowercase letters, digits and dashes, starting with a letter and not ending
+with a dash, at most 40 characters: it is also the provider's alias. `unknown` is reserved: the gateway's metrics, traces
+and access log label a call without a company `unknown`, so a company of that name would be counted
+with them. The tool refuses it, and so does the `company` attribute.
 
 Email addresses are unique in the realm, so a first sign-in is also refused when the provider
 sends an address another account already has. A provider that sends addresses that are not its
@@ -270,6 +304,35 @@ The dump is readable only by you and replaces `keycloak.dump` only when `pg_dump
 failed run says so, leaves no partial file behind and ends with a failure status. Keep it as you keep any secret: it holds every
 user and client secret.
 
+### A replica that fell too far behind
+
+A database replica that is stopped, or cannot keep up, while the primary writes more than 256 MB
+of WAL can lose its replication slot at the primary's next checkpoint, so that the primary's
+volume does not fill. That replica cannot stream again, and its log says it can no longer access
+its replication slot. Keycloak keeps working on the primary. The telemetry module's alerts show
+it in one of three ways:
+
+- `IdentityDatabaseReplicaNotStreaming`, when the collector scrapes the replica and it reports 0
+  for 5 minutes;
+- `IdentityDatabaseInstanceDown`, when its metrics answer but report PostgreSQL down;
+- `IdentityReplicasMissing`, when it is not ready or does not answer the collector for 10 minutes.
+
+[admin/replica.py](admin/replica.py) checks it and rebuilds it: it deletes the replica's volume
+claim and pod, and the operator creates a new replica copied from the primary. `check` changes
+nothing; a replica that lost its slot shows `in recovery yes, streaming receivers 0`, or
+`PostgreSQL does not answer`:
+
+```sh
+python modules/identity/admin/replica.py check
+python modules/identity/admin/replica.py rebuild --replica keycloak-db-2
+```
+
+`rebuild` refuses unless the pod it is given is the cluster's one replica, neither its current nor
+its target primary, not streaming, and the cluster has no fence. It then fences the replica (the
+operator stops its PostgreSQL, so it can no longer be promoted), waits until its PostgreSQL has
+stopped, checks the primaries again, deletes, and lifts the fence it set, and only that one,
+whatever happened. It deletes nothing when a check fails, and exits 1 with the reason.
+
 ## Values
 
 `PLATFORM_DOMAIN`: the issuer is `https://auth.${PLATFORM_DOMAIN}/realms/mcp`.
@@ -324,6 +387,22 @@ with its name.
     && k get "clients/$id" \
          --fields clientId,directAccessGrantsEnabled,standardFlowEnabled,implicitFlowEnabled,serviceAccountsEnabled
   ```
+
+- **`unknown` is not a company name.** Run `prepare` again
+  (`python modules/identity/admin/companies.py --pod <pod> prepare`): it sets the `company`
+  attribute's pattern that refuses it for new values. It changes no provider, user or session.
+
+  If a company was linked as `unknown`, move it as a migration (Adding a company): until its
+  provider is gone, a sign-in through it still sets `company` to `unknown`, and the provider keeps
+  its issuer, so `link` refuses that issuer under another name. `disable --company unknown` (the
+  one command that still takes the name); sign its users out (signing out ends their Keycloak
+  sessions; an access token already issued still works for the rest of its 5-minute lifetime,
+  plus the gateway's allowance for clock skew);
+  remove its users, since a first sign-in through the new link is refused while an account with the
+  same email exists: their usernames start `unknown.`, but remove only an account whose
+  `k get users/<id>/federated-identity` lists `identityProvider` `unknown`, so no local account
+  with that prefix goes; remove the provider (`k delete identity-provider/instances/unknown`, with
+  `k` as above); then link the company under its new name.
 
 ## Upgrading from the development-mode version
 
