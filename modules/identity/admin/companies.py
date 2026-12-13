@@ -273,6 +273,9 @@ def prepare(run, say):
     auth_time = [m for m in get(run, basic_models) if m.get("name") == "auth_time"]
     if len(auth_time) > 1:
         raise Failed(f"client scope basic has {len(auth_time)} mappers named auth_time; remove all but one")
+    if auth_time and auth_time[0].get("protocol") != AUTH_TIME_CLAIM["protocol"]:
+        raise Failed(f"client scope basic: mapper auth_time has protocol {auth_time[0].get('protocol')}, "
+                     f"not {AUTH_TIME_CLAIM['protocol']}; rename or remove it by hand, then run prepare again")
 
     action = get(run, f"authentication/required-actions/{LINK_ACTION}")
 

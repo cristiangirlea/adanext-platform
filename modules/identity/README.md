@@ -398,7 +398,10 @@ with its name.
   ```
 
 - **Tools marked for approval read `auth_time` (decisions 0021 and 0022).** Run `prepare` again: it adds
-  the `auth_time` claim to the `basic` scope. Then run `link` again for each company, with the
+  the `auth_time` claim to the `basic` scope. If an existing mapper named `auth_time` uses another
+  protocol, preparation stops before any writes. Keycloak preserves the protocol on update.
+  Review the conflicting mapper in `basic`, rename it to keep it or remove it if obsolete,
+  then run `prepare` again. Then run `link` again for each company, with the
   same arguments as before: it sets the link to pass `max_age` on, and `enable` refuses a link
   that does not. `list` flags each link still without it. For approval, clients should send
   `prompt=login` alone. Verify that the company asks again with the gateway acceptance check.

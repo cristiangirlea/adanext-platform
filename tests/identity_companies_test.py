@@ -223,6 +223,30 @@ class PrepareTest(unittest.TestCase):
             self.prepare(kc)
         self.assertEqual(kc.writes, [])
 
+    def test_auth_time_protocol_conflict_stops_before_writes_and_rename_preserves_the_mapper(self):
+        for protocol in ("saml", None):
+            with self.subTest(protocol=protocol):
+                kc = FakeKeycloak()
+                other = {"id": "external", "name": "auth_time"}
+                if protocol:
+                    other["protocol"] = protocol
+                kc.basic_mappers.append(other)
+                before = copy.deepcopy(kc.basic_mappers)
+                with self.assertRaisesRegex(companies.Failed, f"client scope basic: mapper auth_time has protocol "
+                                            f"{protocol}, not openid-connect; rename or remove .*prepare again"):
+                    self.prepare(kc)
+                self.assertEqual(kc.writes, [])
+                self.assertEqual(kc.basic_mappers, before)
+
+                other["name"] = "external_time"
+                preserved = copy.deepcopy(kc.basic_mappers)
+                self.prepare(kc)
+                self.assertEqual(kc.basic_mappers[:-1], preserved)
+                self.assertTrue(companies.same(kc.basic_mappers[-1], companies.AUTH_TIME_CLAIM))
+                kc.writes.clear()
+                self.prepare(kc)
+                self.assertEqual(kc.writes, [])
+
     def test_the_claim_is_added_to_an_existing_mcp_scope(self):
         kc = FakeKeycloak()
         self.prepare(kc)
