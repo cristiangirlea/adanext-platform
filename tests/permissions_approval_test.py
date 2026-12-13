@@ -51,6 +51,8 @@ class ApprovalPolicyTest(unittest.TestCase):
         self.assertEqual(p["methods"], {"tools/call": "Request"})
         self.assertEqual(p["expression"]["condition"], CONDITION)
         self.assertIn(acceptance.APPROVAL_REFUSAL, p["expression"]["reject"])
+        self.assertIn("prompt=login", p["expression"]["reject"])
+        self.assertNotIn("max_age=0", p["expression"]["reject"])
         self.assertNotIn("transform", p["expression"])
 
     def test_the_setting_reaches_the_condition_and_the_message_in_seconds(self):

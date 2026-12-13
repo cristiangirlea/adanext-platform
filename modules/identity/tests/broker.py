@@ -76,7 +76,7 @@ def absolute(url):
         return False
 
 
-def check(fetch, domain, company, issuer, client_id):
+def check(fetch, domain, company, issuer, client_id, *, prompt_login=False):
     """Each check as (name, passed, detail). `fetch(url)` returns (status, Location or None, body)
     and keeps cookies between calls; it raises Failed when the request cannot be made."""
     results = []
@@ -98,10 +98,12 @@ def check(fetch, domain, company, issuer, client_id):
         return results
 
     challenge = base64.urlsafe_b64encode(hashlib.sha256(secrets.token_bytes(32)).digest()).rstrip(b"=").decode()
+    # These are separate requests. An approval must never include a zero-second age limit.
+    request = {"prompt": "login"} if prompt_login else {"max_age": "0"}
     start = f"{auth}/realms/{REALM}/protocol/openid-connect/auth?" + urllib.parse.urlencode({
         "client_id": CLIENT, "redirect_uri": REDIRECT, "response_type": "code", "scope": "openid",
         "code_challenge": challenge, "code_challenge_method": "S256", "state": secrets.token_urlsafe(12),
-        "kc_idp_hint": company, "max_age": "0"})
+        "kc_idp_hint": company, **request})
     status, location, _ = fetch(start)
     first = resolve(start, location)
     ok = status in REDIRECTS and first is not None and base(first) == f"{broker}/login"
@@ -122,8 +124,10 @@ def check(fetch, domain, company, issuer, client_id):
     query = params(target)
     one = {k: v[0] for k, v in query.items() if len(v) == 1}
     wanted = {"client_id": client_id, "redirect_uri": f"{broker}/endpoint", "response_type": "code",
-              "code_challenge_method": "S256", "max_age": "0"}
+              "code_challenge_method": "S256", **request}
     wrong = [f"{k}={one.get(k)!r}, not {v!r}" for k, v in wanted.items() if one.get(k) != v]
+    if prompt_login and "max_age" in query:
+        wrong.append("unexpected max_age on the login prompt")
     wrong += [f"no {k}" for k in ("code_challenge", "state") if not one.get(k)]
     if "openid" not in one.get("scope", "").split():
         wrong.append(f"scope {one.get('scope')!r} without openid")
@@ -210,6 +214,9 @@ def main(argv=None, fetch=None):
     try:
         fetch = fetch or fetcher(args.ca_file, args.address, args.domain)
         results = check(fetch, args.domain, args.company, args.issuer, args.client_id)
+        if results and all(passed for _, passed, _ in results):
+            prompt = check(fetch, args.domain, args.company, args.issuer, args.client_id, prompt_login=True)
+            results.extend((f"prompt=login {name}", passed, detail) for name, passed, detail in prompt)
     except (Failed, OSError, ssl.SSLError) as e:
         print(f"FAIL {e}")
         return 1

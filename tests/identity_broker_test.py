@@ -82,6 +82,17 @@ class CheckTest(unittest.TestCase):
             {"client_id": "mcp-clients", "kc_idp_hint": "acme", "code_challenge_method": "S256",
              "response_type": "code", "redirect_uri": broker.REDIRECT})
 
+    def test_approval_requests_a_prompt_without_a_callback_deadline(self):
+        for prompt, age, ok in (("login", None, True), (None, None, False), ("consent", None, False),
+                                (["login", "login"], None, False), ("login", "0", False)):
+            with self.subTest(prompt=prompt, age=age):
+                site = Site(params={"prompt": prompt, "max_age": age})
+                result = broker.check(site.fetch, DOMAIN, COMPANY, ISSUER, "platform", prompt_login=True)
+                start = urllib.parse.parse_qs(urllib.parse.urlsplit(site.seen[1]).query, keep_blank_values=True)
+                self.assertEqual(start["prompt"], ["login"])
+                self.assertNotIn("max_age", start)
+                self.assertEqual(failed(result), [] if ok else ["authorization request"])
+
     def test_a_wrong_discovery_document_stops_the_check(self):
         disc = ISSUER + "/.well-known/openid-configuration"
         for answer in ((404, None, ""), (200, None, "not json"), (200, None, "[]"),
@@ -180,8 +191,17 @@ class CheckTest(unittest.TestCase):
         args = ["--domain", DOMAIN, "--company", COMPANY, "--issuer", ISSUER, "--client-id", "platform"]
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            self.assertEqual(broker.main(args, fetch=Site().fetch), 0)
+            age = Site()
+            login = Site(params={"prompt": "login", "max_age": None})
+
+            def handover(url):
+                return (age if len(age.seen) < 4 else login).fetch(url)
+
+            self.assertEqual(broker.main(args, fetch=handover), 0)
+            self.assertEqual(len(login.seen), 4)
         self.assertIn("ok   acme accepts the request: HTTP 200", out.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(broker.main(args, fetch=Site().fetch), 1)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertEqual(broker.main(args[:-1] + ["other"], fetch=Site().fetch), 1)

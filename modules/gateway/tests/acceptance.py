@@ -15,7 +15,7 @@ auth.DOMAIN); CA_FILE adds a CA bundle for a local certificate authority. Standa
 it changes nothing in the identity provider or the cluster. It needs the mcp-test module's tool
 marked for approval (get-env). Its approval needs a person: with APPROVAL_COMPANY,
 APPROVAL_USERNAME and APPROVAL_PASSWORD set for a test user at a linked company, it signs that
-user in as a client would (max_age=0) and checks the tool is served; without them that check is
+user in as a client would (prompt=login) and checks the tool is served; without them that check is
 reported as not run. For full acceptance use --approval-window with the installed max_age and
 --company-issuer with the test company's Keycloak realm URL. This requires the user checks,
 waits for the approval to expire and checks refresh. Exit 0 when every required check passes.
@@ -295,8 +295,8 @@ def let_through(g):
             "not in the allowed domains" in json.dumps(reply or {}), str(status))
 
 
-# The words of the mcp-test module's refusal of a tool marked for approval (decision 0021).
-APPROVAL_REFUSAL = "needs a fresh sign-in"
+# The words of the mcp-test module's refusal of a tool marked for approval (decisions 0021 and 0022).
+APPROVAL_REFUSAL = "needs a fresh sign-in: sign in again (OpenID Connect prompt=login)"
 
 
 def approval_refused(status, reply):
@@ -305,11 +305,12 @@ def approval_refused(status, reply):
         return False
     error, result = reply.get("error"), reply.get("result")
     if isinstance(error, dict):
-        return APPROVAL_REFUSAL in str(error.get("message", ""))
-    if isinstance(result, dict) and result.get("isError"):
-        texts = [c.get("text", "") for c in result.get("content", []) if isinstance(c, dict)]
-        return any(APPROVAL_REFUSAL in str(t) for t in texts)
-    return False
+        guidance = str(error.get("message", ""))
+    elif isinstance(result, dict) and result.get("isError"):
+        guidance = "\n".join(str(c.get("text", "")) for c in result.get("content", []) if isinstance(c, dict))
+    else:
+        return False
+    return APPROVAL_REFUSAL in guidance and "max_age=0" not in guidance
 
 
 def approval(g):
@@ -367,13 +368,13 @@ def token_reply(status, body):
 
 def person_sign_in(g, fetch, company, username, password, issuer):
     """A person's sign-in at their company through the mcp realm, as a client starts it after a
-    refusal: PKCE, the company as kc_idp_hint and max_age=0. Returns (the realms whose sign-in form
+    refusal: PKCE, the company as kc_idp_hint and prompt=login. Returns (the realms whose sign-in form
     was shown, the token pair or None, what went wrong)."""
     redirect = "http://localhost:53682/callback"
     verifier = secrets.token_urlsafe(48)
     query = {"response_type": "code", "client_id": "mcp-clients", "redirect_uri": redirect,
              "scope": "openid mcp", "state": secrets.token_urlsafe(8), "resource": g.mcp,
-             "kc_idp_hint": company, "max_age": "0", "code_challenge_method": "S256",
+             "kc_idp_hint": company, "prompt": "login", "code_challenge_method": "S256",
              "code_challenge": base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()}
     url, form, shown = f"{g.realm}/protocol/openid-connect/auth?" + urllib.parse.urlencode(query), None, []
     for _ in range(20):
@@ -441,7 +442,7 @@ def check_expired_approval(g, original, refresh, signed_at, window):
 
 def approval_with_sign_in(g, person, window=None, issuer=None):
     """A fresh sign-in at a company is served the tool marked for approval, and a second sign-in with
-    max_age=0 makes the company ask again. `person` is (company, username, password) of a test user
+    prompt=login makes the company ask again. `person` is (company, username, password) of a test user
     at a linked company; the password is never printed."""
     if not all(person):
         names = ", ".join(PERSON)
@@ -480,7 +481,7 @@ def approval_with_sign_in(g, person, window=None, issuer=None):
     signed_again = claims(tok2).get("auth_time") if tok2 else None
     later = (type(signed_at) is int and type(signed_again) is int and signed_again > signed_at
              and abs(g.clock() - signed_again) <= 60)
-    g.check(f"max_age=0 -> {company} asks again", issuer in again and later,
+    g.check(f"prompt=login -> {company} asks again", issuer in again and later,
             why or f"forms shown {again or 'none'}, auth_time {'renewed' if later else 'not renewed'}")
     if window is not None and issuer in again and later:
         check_expired_approval(g, tok2, pair2[1], signed_again, window)

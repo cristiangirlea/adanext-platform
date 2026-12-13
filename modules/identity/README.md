@@ -142,8 +142,8 @@ link only providers that send their own users' addresses, and `disable` one that
    its own. Then it prepares the realm (below), and creates the link disabled or brings an
    existing one back to what it must be, keeping it enabled or disabled as it was; an enabled link
    whose mappers were changed must be disabled before `link` repairs it. `enable` switches a link
-   on only when it is complete: its two mappers, its vault key, passing `max_age` on (so a client's
-fresh sign-in makes the company ask the user again), the first sign-in flow, and the
+   on only when it is complete: its two mappers, its vault key, passing `max_age` on
+   for clients that request it, the first sign-in flow, and the
    secret file readable and not empty in every Keycloak pod (checked with `test`; the secret
    is never read).
    Both are safe to run again: they change only what differs. Run one administrator's change at a
@@ -380,12 +380,12 @@ with its name.
          --fields clientId,directAccessGrantsEnabled,standardFlowEnabled,implicitFlowEnabled,serviceAccountsEnabled
   ```
 
-- **Tools marked for approval read `auth_time` (decision 0021).** Run `prepare` again: it adds
+- **Tools marked for approval read `auth_time` (decisions 0021 and 0022).** Run `prepare` again: it adds
   the `auth_time` claim to the `basic` scope. Then run `link` again for each company, with the
   same arguments as before: it sets the link to pass `max_age` on, and `enable` refuses a link
-  that does not. `list` flags each link still without it. Until then, a marked tool is refused to
-  everyone (no `auth_time`), or is served after a sign-in the company answered from its own
-  session without asking. Tokens issued before `prepare` carry no `auth_time`; a token refreshed
+  that does not. `list` flags each link still without it. For approval, clients should send
+  `prompt=login` alone. Verify that the company asks again with the gateway acceptance check.
+  Tokens issued before `prepare` carry no `auth_time`. A token refreshed
   after it carries the time of the session's original sign-in.
 
 - **`unknown` is not a company name.** Run `prepare` again
@@ -456,7 +456,9 @@ sign-in to `mcp` with `kc_idp_hint=<company>` is handed to that company:
 - it goes through the realm's broker to the authorization endpoint the company's discovery
   document names;
 - the request carries the company's client, the broker's redirect URI, PKCE and a state;
-- the company does not refuse it.
+- the broker passes on `max_age=0` for existing clients and, in a separate request,
+  `prompt=login` without `max_age` for approval;
+- the company accepts both requests.
 
 It runs against any linked company; for the stand-in:
 

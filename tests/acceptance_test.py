@@ -7,6 +7,7 @@ import json
 import os
 import tempfile
 import unittest
+import urllib.parse
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -219,7 +220,7 @@ class VerdictTest(unittest.TestCase):
 
 
 TOOL_REFUSAL = {"isError": True, "content": [{"type": "text", "text": (
-    "This tool needs a fresh sign-in: sign in again (OpenID Connect max_age=0) and call it within 300 seconds.")}]}
+    "This tool needs a fresh sign-in: sign in again (OpenID Connect prompt=login) and call it within 300 seconds.")}]}
 
 
 def marked(list_get_env=True, refusal=TOOL_REFUSAL, echo=True):
@@ -267,8 +268,26 @@ class ApprovalTest(unittest.TestCase):
         self.assertEqual(results, [True, True], out)
 
     def test_a_json_rpc_error_with_its_words_is_a_refusal_too(self):
-        refusal = {"error": {"code": -32001, "message": "This tool needs a fresh sign-in: sign in again"}}
+        refusal = {"error": {"code": -32001, "message": (
+            "This tool needs a fresh sign-in: sign in again (OpenID Connect prompt=login)")}}
         self.assertEqual(run_approval(marked(refusal=refusal))[0], [True, True])
+
+    def test_legacy_sign_in_instructions_fail_in_both_error_formats(self):
+        old = "This tool needs a fresh sign-in: sign in again (OpenID Connect max_age=0)"
+        for reply in ({"error": {"code": -32001, "message": old}},
+                      {"isError": True, "content": [{"type": "text", "text": old}]}):
+            with self.subTest(reply=reply):
+                self.assertEqual(run_approval(marked(refusal=reply))[0], [True, False])
+
+    def test_mixed_sign_in_instructions_fail_even_in_separate_text_blocks(self):
+        current = "This tool needs a fresh sign-in: sign in again (OpenID Connect prompt=login)"
+        old = "Alternatively, sign in with max_age=0."
+        for reply in ({"error": {"code": -32001, "message": current + " " + old}},
+                      {"isError": True, "content": [{"type": "text", "text": current + " " + old}]},
+                      {"isError": True, "content": [{"type": "text", "text": current},
+                                                    {"type": "text", "text": old}]}):
+            with self.subTest(reply=reply):
+                self.assertEqual(run_approval(marked(refusal=reply))[0], [True, False])
 
     def test_a_marked_tool_that_answers_fails(self):
         results, out = run_approval(marked(refusal=None))
@@ -303,14 +322,16 @@ COMPANY_LOGIN = '<form id="kc-form-login" action="https://auth.lab.example.inval
 def company(asks_again=True, password="right", auth_time=True, refusal=TOOL_REFUSAL,
             refresh="ok", expired_refusal=TOOL_REFUSAL, echo=True, realm="acme", second_realm=None, reuse_seconds=0):
     """The identity provider and the marked test server, for a person at company acme. `asks_again`
-    off: the company keeps its session and auth_time on a second max_age=0 sign-in."""
+    off: the company keeps its session and auth_time on a second prompt=login sign-in."""
     state = {"signed_in": False, "signed_at": None}
     tools = marked(refusal=refusal, echo=echo)
 
     def fetch_for(g):
         def fetch(url, form=None):
             if "/realms/mcp/protocol/openid-connect/auth?" in url:
-                assert "max_age=0" in url and "kc_idp_hint=acme" in url, url
+                query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query, keep_blank_values=True)
+                assert query.get("prompt") == ["login"] and "max_age" not in query
+                assert query.get("kc_idp_hint") == ["acme"]
                 if state["signed_in"] and (not asks_again or g.now - state["signed_at"] < reuse_seconds):
                     return 302, {"location": "http://localhost:53682/callback?code=c"}, ""
                 name = (second_realm or realm) if state["signed_in"] else realm
@@ -373,7 +394,7 @@ def run_sign_in(fetch_for, answer, person=("acme", "worker", "right"), **options
 
 
 class ApprovalSignInTest(unittest.TestCase):
-    def test_a_fresh_sign_in_is_served_and_max_age_asks_again(self):
+    def test_a_fresh_sign_in_is_served_and_prompt_login_asks_again(self):
         g, out = run_sign_in(*company())
         self.assertEqual(g.results, [True, True], out)
         self.assertEqual(g.slept, [1.5])

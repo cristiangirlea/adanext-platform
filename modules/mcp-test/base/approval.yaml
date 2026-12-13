@@ -1,6 +1,6 @@
-# Tools of this server that run only after a fresh sign-in (decision 0021): a call to one is passed
+# Tools of this server that run only after a fresh sign-in (decisions 0021 and 0022): a call to one is passed
 # on only with a token whose auth_time is at most approval.max_age seconds old. A client gets one by
-# signing the user in again with OpenID Connect max_age=0; the identity module passes that on to the
+# signing the user in again with OpenID Connect prompt=login; the identity module passes that on to the
 # user's company, which asks the user again. A token without auth_time (a service account) never
 # approves. Other tools are unchanged, and marked tools stay listed.
 #
@@ -28,5 +28,5 @@ spec:
                 !(has(jwt.auth_time) &&
                 timestamp(int(jwt.auth_time)) + duration("${PLATFORM_APPROVAL_MAX_AGE}s") >= request.startTime)
               reject: >-
-                This tool needs a fresh sign-in: sign in again (OpenID Connect max_age=0) and call it
+                This tool needs a fresh sign-in: sign in again (OpenID Connect prompt=login) and call it
                 within ${PLATFORM_APPROVAL_MAX_AGE} seconds.

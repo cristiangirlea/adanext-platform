@@ -157,13 +157,17 @@ those calls are counted in the shared count.
 - Tools marked for approval (decision 0021): the test server's `get-env` stays listed and is
   refused to the acceptance client, whose tokens carry no `auth_time`, while `echo` is still
   served. With `APPROVAL_COMPANY`, `APPROVAL_USERNAME` and `APPROVAL_PASSWORD` set for a test user
-  at a linked company, it also signs that user in as a client would (`kc_idp_hint`, `max_age=0`,
+  at a linked company, it also signs that user in as a client would (`kc_idp_hint`, `prompt=login`,
   PKCE), checks that `get-env` is served with the fresh token, and signs in again to check that
   the company asks again and `auth_time` is renewed. Without them that check is reported as not
   run. The password is read from the environment only and never printed.
   For a company on a separate Keycloak realm, pass its exact HTTPS realm URL
   with `--company-issuer`. Otherwise the smoke check expects the company alias
   as a realm on the platform identity host.
+
+  [Decision 0022](../../docs/decisions/0022-request-a-new-login-for-approval.md) explains why
+  the client sends the prompt alone. A zero-second age limit can reject a fresh sign-in
+  while the reply travels back to the broker. The gateway still checks `auth_time`.
 
   For full approval acceptance, supply the three test-user settings and both
   `--company-issuer https://login.example.invalid/realms/partner` and

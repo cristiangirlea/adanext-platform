@@ -50,7 +50,7 @@ message_bytes = 2097152
 
 [approval]
 # A tool a server marks for approval runs only for a user who signed in at most this many seconds
-# ago (60 to 3600). The client signs the user in again (OpenID Connect max_age=0), and the user
+# ago (60 to 3600). The client signs the user in again (OpenID Connect prompt=login), and the user
 # confirms at their company's sign-in; a service account's token is never approval.
 max_age = 300
 
