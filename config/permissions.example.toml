@@ -1,0 +1,18 @@
+# Tool names are exact. A department grant includes its teams.
+[[rule]]
+server = "inventory"
+tool = "service_health"
+group = "/acme/operations"
+effect = "allow"
+
+[[rule]]
+server = "inventory"
+tool = "service_health"
+group = "/acme/operations/visitors"
+effect = "deny"
+
+[[rule]]
+server = "inventory"
+tool = "list_regions"
+group = "/acme"
+effect = "allow"

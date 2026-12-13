@@ -57,6 +57,12 @@ hold). Each module's README names the Secrets to create before it.
 Requirements: Python 3.11+, kubectl, GNU make, bash and Docker (the alerting rules' checks run the
 metrics store's promtool in a container).
 
+## Check access to a tool
+
+Run [the offline permissions check](modules/gateway/README.md#check-group-permissions-locally)
+to see which tools a group rule permits and how removing a membership affects the next decision.
+It reads a separate directory file and leaves the deployed gateway unchanged.
+
 ## Contributing
 
 Read [AGENTS.md](AGENTS.md): it holds the working rules for people and coding agents alike.

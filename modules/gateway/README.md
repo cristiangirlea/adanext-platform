@@ -52,6 +52,45 @@ in (RFC 9728 protected resource metadata).
 
 Routes come from the modules that serve something (`mcp-test` now, the server catalog later).
 
+## Check group permissions locally
+
+Use this offline check before proposing a group rule. Run from the checkout with
+the [example policy](../../config/permissions.example.toml) and a synthetic directory.
+
+```bash
+python -m platformctl permissions config/permissions.example.toml \
+  --directory tests/fixtures/permissions/directory.toml \
+  --company acme --subject operator --server inventory --list
+python -m platformctl permissions config/permissions.example.toml \
+  --directory tests/fixtures/permissions/directory.toml \
+  --company acme --subject visitor --server inventory --tool service_health
+```
+
+The first command prints `["list_regions", "service_health"]`. The visitor belongs
+to two teams. One explicitly denies `service_health`, so the second prints `deny`
+and exits with code 3. An allowed tool prints `allow` and exits with code 0.
+Invalid files or names produce an error on stderr and exit with code 1.
+
+Each `[[rule]]` names an exact server, tool, full group path and effect (`allow`
+or `deny`). Server and tool names use ASCII letters, digits, dot, underscore and
+hyphen. The first path segment is the company. A rule for `/acme/operations`
+includes `/acme/operations/emea` and excludes `/acme/operations-west`. Only
+a matching allow with no matching deny grants access. Set `rule = []` for no grants.
+
+The separate [directory fixture](../../tests/fixtures/permissions/directory.toml)
+lists suspended companies and one `[[member]]` per company and subject. Use the
+subject from the platform realm. Only active accounts with matching groups
+can qualify. An absent account or a suspended company gets an empty list.
+Invalid or unavailable data stops the check. Keep local copies under `.data/`.
+
+The checker reads the directory for each operation. Repeat the check after
+changing membership. A previously listed name grants nothing on a later call.
+The operator supplies the inputs, so this command cannot authenticate a user or
+establish how recently a directory was synchronized. It lists permitted policy
+names without querying an MCP server. It makes no cluster changes. The deployed
+gateway still needs a trusted source of current membership and a connection to
+the decision code. Approval for marked tools remains a separate requirement.
+
 ## Limits
 
 Each user (`jwt.sub`) has a bucket of `user_burst` plus `user_requests_per_second` calls, refilled
