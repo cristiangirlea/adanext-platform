@@ -12,12 +12,20 @@ config/platform.local.toml; the limits from --user-requests, --user-burst and --
 count: forward its HTTP port first (kubectl -n ratelimit port-forward deployment/ratelimit 8080:8080);
 --ratelimit-url or RATELIMIT_URL changes the address (default http://127.0.0.1:8080). MCP_URL and AUTH_URL override the hosts it derives from it (mcp.DOMAIN,
 auth.DOMAIN); CA_FILE adds a CA bundle for a local certificate authority. Standard library only;
-it changes nothing in the identity provider or the cluster. Exit 0 when every check passes.
+it changes nothing in the identity provider or the cluster. It needs the mcp-test module's tool
+marked for approval (get-env). Its approval needs a person: with APPROVAL_COMPANY,
+APPROVAL_USERNAME and APPROVAL_PASSWORD set for a test user at a linked company, it signs that
+user in as a client would (prompt=login) and checks the tool is served; without them that check is
+reported as not run. For full acceptance use --approval-window with the installed max_age and
+--company-issuer with the test company's Keycloak realm URL. This requires the user checks,
+waits for the approval to expire and checks refresh. Exit 0 when every required check passes.
 """
 import argparse
 import base64
 import hashlib
 import http.client
+import http.cookiejar
+import html
 import json
 import os
 import re
@@ -87,8 +95,10 @@ class Gateway:
         self.realm = os.environ.get("AUTH_URL", f"https://auth.{domain}") + "/realms/mcp"
         self.secret = secret
         ctx = ssl.create_default_context(cafile=ca_file)
+        self.ctx = ctx
         self.opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx), _NoRedirect)
         self.results = []
+        self.not_run = []
         self.clock = time.time
         self.sleep = time.sleep
 
@@ -102,6 +112,20 @@ class Gateway:
                 return resp.status, {k.lower(): v for k, v in resp.headers.items()}, resp.read().decode()
         except urllib.error.HTTPError as err:
             return err.code, {k.lower(): v for k, v in err.headers.items()}, err.read().decode()
+
+    def browser(self):
+        """fetch(url, form=None) -> (status, headers, body) with a browser's own cookies, no redirects."""
+        opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=self.ctx), _NoRedirect,
+                                             urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+
+        def fetch(url, form=None):
+            body = urllib.parse.urlencode(form).encode() if form is not None else None
+            try:
+                with opener.open(urllib.request.Request(url, data=body), timeout=20) as resp:
+                    return resp.status, {k.lower(): v for k, v in resp.headers.items()}, resp.read().decode()
+            except urllib.error.HTTPError as err:
+                return err.code, {k.lower(): v for k, v in err.headers.items()}, err.read().decode()
+        return fetch
 
     def json_doc(self, url):
         """A metadata document: its fields only when it came back with 200."""
@@ -271,6 +295,198 @@ def let_through(g):
             "not in the allowed domains" in json.dumps(reply or {}), str(status))
 
 
+# The words of the mcp-test module's refusal of a tool marked for approval (decisions 0021 and 0022).
+APPROVAL_REFUSAL = "needs a fresh sign-in: sign in again (OpenID Connect prompt=login)"
+
+
+def approval_refused(status, reply):
+    """A refusal of a tool marked for approval: a JSON-RPC error or a tool error naming it."""
+    if status != 200 or not isinstance(reply, dict):
+        return False
+    error, result = reply.get("error"), reply.get("result")
+    if isinstance(error, dict):
+        guidance = str(error.get("message", ""))
+    elif isinstance(result, dict) and result.get("isError"):
+        guidance = "\n".join(str(c.get("text", "")) for c in result.get("content", []) if isinstance(c, dict))
+    else:
+        return False
+    return APPROVAL_REFUSAL in guidance and "max_age=0" not in guidance
+
+
+def approval(g):
+    """The test server's get-env is marked for approval: it stays listed, and a token without
+    auth_time (a service account's, like mcp-smoke's) is refused it while echo is still served in
+    the same session. A fresh sign-in needs a person, so this check cannot show the approval."""
+    tok = g.token("mcp-smoke")
+    no_auth_time = "auth_time" not in claims(tok)
+    _, hdrs, _ = g.rpc(tok, "initialize", INIT)
+    session = hdrs.get("mcp-session-id")
+    g.rpc(tok, "notifications/initialized", session=session, msg_id=None)
+    status, _, reply = g.rpc(tok, "tools/list", {}, session=session, msg_id=2)
+    names = [t.get("name") for t in reply["result"].get("tools", [])] if answered(status, reply) else []
+    g.check("a tool marked for approval stays listed", "get-env" in names, f"{status} {len(names)} tools")
+    status, _, reply = g.rpc(tok, "tools/call", {"name": "get-env", "arguments": {}}, session=session, msg_id=3)
+    refused = approval_refused(status, reply)
+    _, _, echoed = g.rpc(tok, "tools/call", {"name": "echo", "arguments": {"message": "approval"}},
+                         session=session, msg_id=4)
+    control = "approval" in (tool_text(echoed) or "")
+    g.check("tool marked for approval without a fresh sign-in -> refused", no_auth_time and refused and control,
+            f"{status}, {'refused' if refused else 'not refused'}, control {'served' if control else 'not served'}"
+            f"{'' if no_auth_time else ', but the token has auth_time'}")
+
+
+PERSON = ("APPROVAL_COMPANY", "APPROVAL_USERNAME", "APPROVAL_PASSWORD")
+
+
+def exchange(g, form):
+    """Treat undecodable replies as failed checks, without reporting the response body."""
+    try:
+        status, _, body = g.http(f"{g.realm}/protocol/openid-connect/token", form)
+    except UnicodeDecodeError:
+        return None, "invalid response encoding"
+    return token_reply(status, body), f"HTTP {status}"
+
+
+def token_reply(status, body):
+    """Only keep the fields needed by the acceptance checks. Never log the response."""
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return None
+    if status != 200 or not isinstance(data, dict):
+        return None
+    access = data.get("access_token")
+    if not isinstance(access, str) or not access:
+        return None
+    try:
+        if len(access.split(".")) != 3 or not isinstance(claims(access), dict):
+            return None
+    except (ValueError, IndexError):
+        return None
+    return access, data.get("refresh_token")
+
+
+def person_sign_in(g, fetch, company, username, password, issuer):
+    """A person's sign-in at their company through the mcp realm, as a client starts it after a
+    refusal: PKCE, the company as kc_idp_hint and prompt=login. Returns (the realms whose sign-in form
+    was shown, the token pair or None, what went wrong)."""
+    redirect = "http://localhost:53682/callback"
+    verifier = secrets.token_urlsafe(48)
+    query = {"response_type": "code", "client_id": "mcp-clients", "redirect_uri": redirect,
+             "scope": "openid mcp", "state": secrets.token_urlsafe(8), "resource": g.mcp,
+             "kc_idp_hint": company, "prompt": "login", "code_challenge_method": "S256",
+             "code_challenge": base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()}
+    url, form, shown = f"{g.realm}/protocol/openid-connect/auth?" + urllib.parse.urlencode(query), None, []
+    for _ in range(20):
+        status, hdrs, body = fetch(url, form)
+        form_sent, form = form is not None, None
+        if status in (301, 302, 303, 307) and hdrs.get("location"):
+            url = urllib.parse.urljoin(url, hdrs["location"])
+            if url.startswith(redirect):
+                code = urllib.parse.parse_qs(urllib.parse.urlparse(url).query).get("code", [None])[0]
+                if not code:
+                    return shown, None, "no code at the end of sign-in"
+                pair, detail = exchange(g, {
+                    "grant_type": "authorization_code", "client_id": "mcp-clients", "code": code,
+                    "redirect_uri": redirect, "code_verifier": verifier, "resource": g.mcp})
+                return shown, pair, "" if pair else f"no token: {detail}"
+            continue
+        login = re.search(r'<form[^>]*id="kc-form-login"[^>]*action="([^"]+)"', body or "") if status == 200 else None
+        if not login:
+            return shown, None, f"HTTP {status} at {url.split('?')[0]}, not a sign-in form"
+        if form_sent:
+            return shown, None, "the sign-in form came back (wrong username or password?)"
+        url = html.unescape(login.group(1))
+        action = urllib.parse.urlsplit(url)
+        form_path = action._replace(query="", fragment="").geturl()
+        if not form_path.startswith(issuer + "/login-actions/"):
+            return shown, None, "unexpected sign-in provider"
+        shown.append(issuer)
+        form = {"username": username, "password": password}
+    return shown, None, "too many steps"
+
+
+def check_expired_approval(g, original, refresh, signed_at, window):
+    """Use a newly issued access token after the original approval has expired."""
+    label = "refresh preserves auth_time and expired approval is refused"
+    if not isinstance(refresh, str) or not refresh:
+        g.check(label, False, "no refresh token")
+        return
+    g.sleep(max(0, signed_at + window + 1 - g.clock()))
+    pair, detail = exchange(g, {
+        "grant_type": "refresh_token", "client_id": "mcp-clients", "refresh_token": refresh,
+        "resource": g.mcp})
+    if not pair:
+        g.check(label, False, f"refresh failed, {detail}")
+        return
+    tok, _ = pair
+    if tok == original:
+        g.check(label, False, "refresh did not issue a new access token")
+        return
+    renewed = claims(tok)
+    now = g.clock()
+    if (renewed.get("auth_time") != signed_at or now <= signed_at + window
+            or not isinstance(renewed.get("exp"), int) or renewed["exp"] <= now):
+        g.check(label, False, "expected a valid token with the original, expired approval")
+        return
+    _, hdrs, _ = g.rpc(tok, "initialize", INIT)
+    session = hdrs.get("mcp-session-id")
+    g.rpc(tok, "notifications/initialized", session=session, msg_id=None)
+    status, _, reply = g.rpc(tok, "tools/call", {"name": "get-env", "arguments": {}}, session=session, msg_id=2)
+    refused = approval_refused(status, reply)
+    status, _, echoed = g.rpc(tok, "tools/call", {"name": "echo", "arguments": {"message": "approval"}},
+                              session=session, msg_id=3)
+    control = answered(status, echoed) and "approval" in (tool_text(echoed) or "")
+    g.check(label, refused and control, f"marked tool refused={refused}, echo served={control}")
+
+
+def approval_with_sign_in(g, person, window=None, issuer=None):
+    """A fresh sign-in at a company is served the tool marked for approval, and a second sign-in with
+    prompt=login makes the company ask again. `person` is (company, username, password) of a test user
+    at a linked company; the password is never printed."""
+    if not all(person):
+        names = ", ".join(PERSON)
+        print(f"NOT RUN  fresh sign-in -> tool marked for approval served (set {names} for a test user)")
+        g.not_run.append("fresh sign-in")
+        return
+    company, username, password = person
+    fetch = g.browser()
+    issuer = issuer or g.realm.rsplit("/", 1)[0] + "/" + company
+    shown, pair, why = person_sign_in(g, fetch, company, username, password, issuer)
+    tok = pair[0] if pair else None
+    signed_at = claims(tok).get("auth_time") if tok else None
+    recent = type(signed_at) is int and abs(g.clock() - signed_at) <= 60
+    served = control = False
+    if tok:
+        _, hdrs, _ = g.rpc(tok, "initialize", INIT)
+        session = hdrs.get("mcp-session-id")
+        g.rpc(tok, "notifications/initialized", session=session, msg_id=None)
+        status, _, reply = g.rpc(tok, "tools/call", {"name": "get-env", "arguments": {}}, session=session, msg_id=2)
+        if answered(status, reply):
+            result = reply["result"]
+            content = result.get("content")
+            served = (not result.get("isError") and isinstance(content, list)
+                      and any(isinstance(c, dict) and c.get("type") == "text"
+                              and isinstance(c.get("text"), str) and c["text"].strip() for c in content))
+        status, _, echoed = g.rpc(tok, "tools/call", {"name": "echo", "arguments": {"message": "approval"}},
+                                  session=session, msg_id=3)
+        control = answered(status, echoed) and "approval" in (tool_text(echoed) or "")
+    g.check("fresh sign-in -> tool marked for approval served", tok and recent and served and control,
+            why or f"signed in at {company} ({', '.join(shown)}), auth_time {'recent' if recent else 'missing or old'}, "
+            f"{'served' if served else 'refused'}, control {'served' if control else 'not served'}")
+    # Ask again while the browser session is still recent. auth_time counts whole seconds.
+    g.sleep(1.5)
+    again, pair2, why = person_sign_in(g, fetch, company, username, password, issuer)
+    tok2 = pair2[0] if pair2 else None
+    signed_again = claims(tok2).get("auth_time") if tok2 else None
+    later = (type(signed_at) is int and type(signed_again) is int and signed_again > signed_at
+             and abs(g.clock() - signed_again) <= 60)
+    g.check(f"prompt=login -> {company} asks again", issuer in again and later,
+            why or f"forms shown {again or 'none'}, auth_time {'renewed' if later else 'not renewed'}")
+    if window is not None and issuer in again and later:
+        check_expired_approval(g, tok2, pair2[1], signed_again, window)
+
+
 def refuse(g, expiry_wait):
     """Wrong audience, a broken signature, alg none and an expired token. Each refusal is checked on
     a token that has the one fault it names, and is followed by a fresh good token that must still
@@ -417,18 +633,35 @@ def main(argv=None):
         ap.add_argument(flag, dest=key, type=int, help=f"limits.{key} (default: the settings)")
     ap.add_argument("--ratelimit-url", default=os.environ.get("RATELIMIT_URL", "http://127.0.0.1:8080"),
                     help="the ratelimit service's HTTP port, from a port-forward")
+    ap.add_argument("--approval-window", type=int, help="full sign-in check with the installed approval.max_age")
+    ap.add_argument("--company-issuer", help="expected test company Keycloak realm URL")
     args = ap.parse_args(argv)
+    if args.approval_window is not None:
+        if not 60 <= args.approval_window <= 3600:
+            ap.error("--approval-window must be between 60 and 3600 seconds")
+        if not args.company_issuer or not all(os.environ.get(k) for k in PERSON):
+            ap.error("full approval needs --company-issuer and all three APPROVAL_* settings")
+    if args.company_issuer:
+        issuer = urllib.parse.urlsplit(args.company_issuer)
+        if (issuer.scheme != "https" or not issuer.hostname or issuer.username is not None
+                or issuer.query or issuer.fragment or not re.fullmatch(r".*/realms/[^/]+", issuer.path)):
+            ap.error("--company-issuer must be an HTTPS Keycloak realm URL")
     secret = os.environ.get("MCP_SMOKE_SECRET") or sys.exit("set MCP_SMOKE_SECRET")
     lim = limits_from(args)
     g = Gateway(domain_from(args), secret, os.environ.get("CA_FILE"))
+    if args.company_issuer == g.realm:
+        ap.error("the company issuer must differ from the platform realm")
     discovery(g)
     sign_in(g)
     let_through(g)
+    approval(g)
+    approval_with_sign_in(g, tuple(os.environ.get(k) for k in PERSON), args.approval_window, args.company_issuer)
     refuse(g, args.expiry_wait)
     good = limits(g, lim)
     shared_count(g, lim, args.ratelimit_url.rstrip("/"), good)
-    print(f"\n{sum(g.results)}/{len(g.results)} passed")
-    return 0 if all(g.results) else 1
+    not_run = f" ({len(g.not_run)} not run: {', '.join(g.not_run)})" if g.not_run else ""
+    print(f"\n{sum(g.results)}/{len(g.results)} passed{not_run}")
+    return 0 if all(g.results) and not (args.approval_window and g.not_run) else 1
 
 
 if __name__ == "__main__":

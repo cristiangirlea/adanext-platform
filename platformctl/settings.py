@@ -23,6 +23,9 @@ OBJECTIVE = (0.9, 0.9999)
 RATE = (1, 100_000)
 BURST = (0, 1_000_000)
 MESSAGE_BYTES = (1_048_576, 33_554_432)
+# How recent a sign-in approves a tool marked for approval, in seconds (decision 0021): at least a
+# minute, so a user can make the call after signing in; at most an hour.
+APPROVAL_MAX_AGE = (60, 3600)
 
 
 # The cluster's service names, which only the internal issuer may vouch for (decision 0020): the
@@ -37,7 +40,7 @@ def overlaps(a, b):
 
 def check(settings, modules_dir, where="settings"):
     """Raise Invalid unless the settings match the schema and name modules that can be enabled."""
-    exact_keys(settings, ("profile", "cluster", "source", "slo", "limits", "modules"), where)
+    exact_keys(settings, ("profile", "cluster", "source", "slo", "limits", "approval", "modules"), where)
     if settings["profile"] not in PROFILES:
         raise Invalid(f"{where}: profile must be one of {', '.join(PROFILES)}")
 
@@ -53,6 +56,7 @@ def check(settings, modules_dir, where="settings"):
     check_source(settings["source"], where)
     check_slo(settings["slo"], where)
     check_limits(settings["limits"], where)
+    check_approval(settings["approval"], where)
 
     modules = settings["modules"]
     if not isinstance(modules, dict):
@@ -139,6 +143,17 @@ def check_limits(limits, where):
         if limits[f"company_{kind}"] < limits[f"user_{kind}"]:
             raise Invalid(f"{where}: limits.company_{kind} must be at least limits.user_{kind}: "
                           "a company's limit covers all its users")
+
+
+def check_approval(approval, where):
+    """How recent a sign-in must be for a call to a tool marked for approval."""
+    if not isinstance(approval, dict):
+        raise Invalid(f"{where}: [approval] must be a table")
+    exact_keys(approval, ("max_age",), f"{where} [approval]")
+    value = approval["max_age"]
+    low, high = APPROVAL_MAX_AGE
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise Invalid(f"{where}: approval.max_age must be a whole number of seconds from {low} to {high}, such as 300")
 
 
 def good_url(url):
