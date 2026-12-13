@@ -5,6 +5,8 @@
   python -m platformctl flux [--settings FILE] [--modules DIR] [--out FILE]
                                                    # validate; print or write the Flux install objects
   python -m platformctl check-settings FILE [--modules DIR]        # validate one settings file
+  python -m platformctl permissions POLICY --directory FILE --company NAME --subject ID --server NAME
+                                (--list | --tool NAME)             # evaluate a proposed group policy
   python -m platformctl lint [--modules DIR]                       # check every module
   kubectl kustomize DIR | python -m platformctl check-rendered MODULE_DIR
                                                    # check what Flux will substitute in a build
@@ -18,7 +20,7 @@ import os
 import sys
 import tempfile
 
-from . import contract, install, settings, values
+from . import contract, install, permissions, settings, values
 from .common import DEFAULT_MODULES, DEFAULT_SETTINGS, Invalid, load_toml
 
 
@@ -98,7 +100,22 @@ def main(argv=None):
     r = sub.add_parser("check-rendered", allow_abbrev=False,
                        help="check a kustomize build (stdin) of a module's profile")
     r.add_argument("module", help="the module's folder, whose module.toml lists its values")
+    p = sub.add_parser("permissions", help="evaluate group rules locally", allow_abbrev=False)
+    p.add_argument("policy", help="TOML group rules")
+    p.add_argument("--directory", required=True, help="TOML directory snapshot")
+    p.add_argument("--company", required=True)
+    p.add_argument("--subject", required=True)
+    p.add_argument("--server", required=True)
+    mode = p.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--list", action="store_true", help="list permitted names for this server")
+    mode.add_argument("--tool", help="evaluate one tool (exit 3 if denied)")
     args = ap.parse_args(argv)
+    if args.cmd == "permissions":
+        try:
+            return permissions.command(args)
+        except Invalid as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
     if args.cmd == "check-rendered":
         return check_rendered(args.module, sys.stdin.read())
     # The default modules/ may be absent (no modules yet); a folder named on purpose must exist.
