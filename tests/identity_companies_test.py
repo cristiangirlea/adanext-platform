@@ -884,23 +884,23 @@ class VaultCheckTest(unittest.TestCase):
 
 class KcadmTest(unittest.TestCase):
     def test_the_command_and_its_input(self):
-        done = subprocess.CompletedProcess([], 0, stdout="{}", stderr="")
+        done = subprocess.CompletedProcess([], 0, stdout=b"{}", stderr=b"")
         with mock.patch.object(companies.subprocess, "run", return_value=done) as run:
             companies.kcadm("lab", "keycloak-abc")(["create", "x", "-f", "-"], {"a": 1})
         cmd = run.call_args.args[0]
         self.assertEqual(cmd[:9], ["kubectl", "--context", "lab", "-n", "keycloak", "exec", "-i",
                                    "keycloak-abc", "-c"])
         self.assertEqual(cmd[-4:], ["-r", "mcp", "--config", "/tmp/kcadm.config"])
-        self.assertEqual(run.call_args.kwargs["input"], '{"a": 1}')
+        self.assertEqual(run.call_args.kwargs["input"], b'{"a": 1}')
 
     def test_a_kcadm_error_is_a_failure_with_its_message(self):
-        done = subprocess.CompletedProcess([], 1, stdout="", stderr="Session has expired. Login again")
+        done = subprocess.CompletedProcess([], 1, stdout=b"", stderr=b"Session has expired. Login again")
         with mock.patch.object(companies.subprocess, "run", return_value=done):
             with self.assertRaisesRegex(companies.Failed, "Login again"):
                 companies.kcadm(None, "p")(["get", "x"])
 
     def test_not_found_is_told_apart(self):
-        done = subprocess.CompletedProcess([], 1, stdout="", stderr="Resource not found for url: http://x")
+        done = subprocess.CompletedProcess([], 1, stdout=b"", stderr=b"Resource not found for url: http://x")
         with mock.patch.object(companies.subprocess, "run", return_value=done):
             with self.assertRaises(companies.NotFound):
                 companies.kcadm(None, "p")(["get", "x"])

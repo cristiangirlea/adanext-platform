@@ -130,15 +130,20 @@ def kcadm(context, pod):
                + ["-n", "keycloak", "exec", "-i", pod, "-c", "keycloak", "--", KCADM]
                + args + ["-r", REALM, "--config", "/tmp/kcadm.config"])
         try:
-            r = subprocess.run(cmd, input=json.dumps(body) if body is not None else "",
-                               capture_output=True, text=True, timeout=120)
+            # Decode after capture so decoding errors reach this caller on Windows too.
+            data = json.dumps(body).encode("utf-8") if body is not None else b""
+            r = subprocess.run(cmd, input=data, capture_output=True, timeout=120)
+            stdout = r.stdout.decode("utf-8")
+            stderr = r.stderr.decode("utf-8")
+        except UnicodeError:
+            raise Failed("kcadm.sh returned invalid UTF-8") from None
         except (OSError, subprocess.TimeoutExpired) as e:
             raise Failed(f"kcadm.sh {' '.join(args)}: {e}")
         if r.returncode != 0:
-            message = (r.stderr or r.stdout).strip()
+            message = (stderr or stdout).strip()
             error = NotFound if "Resource not found" in message else Failed
             raise error(f"kcadm.sh {' '.join(args)}: {message}")
-        return r.stdout
+        return stdout
     return run
 
 

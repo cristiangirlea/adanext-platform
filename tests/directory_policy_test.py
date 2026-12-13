@@ -1,6 +1,8 @@
 import contextlib
 import io
 import json
+import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -183,6 +185,33 @@ class DirectoryTest(unittest.TestCase):
         self.assertEqual((rc, out.getvalue()), (1, ""))
         self.assertIn("Keycloak read failed", err.getvalue())
         self.assertEqual(self.kc.reads[-2:], [f"users/{SUBJECT}/groups/count", f"users/{SUBJECT}/groups"])
+
+    def test_group_paths_are_utf8_even_with_a_legacy_host_encoding(self):
+        execute = subprocess.run
+        raw = json.dumps([{"id": "g1", "path": "/acme/caf\u00e9"}], ensure_ascii=False).encode("utf-8")
+
+        def kubectl(command, **options):
+            # Emulate the host default only when the adapter leaves the encoding unspecified.
+            if options.get("text"):
+                options.setdefault("encoding", "cp1252")
+            if f"users/{SUBJECT}/groups" in command:
+                return execute([sys.executable, "-c", f"import sys; sys.stdout.buffer.write({raw!r})"], **options)
+            args = command[command.index("get"):-4]
+            output = self.kc(args)
+            if not options.get("text"):
+                output = output.encode("utf-8")
+            return subprocess.CompletedProcess(command, 0, stdout=output, stderr=b"")
+
+        def render():
+            return directory.render(directory.companies.kcadm("local", "keycloak-0"),
+                                    {"rule": [dict(ALLOW, group="/acme/caf\u00e9")]},
+                                    ROSTER, "inventory", 60, lambda: 100)
+
+        with patch.object(directory.companies.subprocess, "run", side_effect=kubectl):
+            self.assertIn("health", render())
+            raw = raw.replace(b"\xc3\xa9", b"\xff")
+            with self.assertRaisesRegex(Invalid, "Keycloak read failed"):
+                render()
 
     def test_operator_command(self):
         args = ["policy", "--roster", "roster", "--backend", "inventory", "--valid-for", "60",
