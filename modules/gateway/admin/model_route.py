@@ -52,8 +52,8 @@ def text(value):
 
 def parse_chat(raw):
     obj = decode(raw)
-    if set(obj) - {"model", "messages", "stream"} or obj.get("stream", False) is not False:
-        raise ValueError("expected a non-streaming request")
+    if set(obj) - {"model", "messages", "stream"} or type(obj.get("stream", False)) is not bool:
+        raise ValueError("expected chat messages and an optional boolean stream flag")
     messages = obj.get("messages")
     if not text(obj.get("model")) or not isinstance(messages, list) or not messages:
         raise ValueError("expected a model and messages")
@@ -65,7 +65,7 @@ def parse_chat(raw):
         if (not isinstance(item, dict) or set(item) != {"role", "content"}
                 or item["role"] not in ("system", "user", "assistant") or not text(item["content"])):
             raise ValueError("expected text messages")
-    return obj["model"], messages
+    return obj["model"], messages, obj.get("stream", False)
 
 
 def completion(raw, deployment, alias):
@@ -193,9 +193,9 @@ class ChatHandler(BaseHTTPRequestHandler):
             self.unread_upload = False
             if len(raw) != size:
                 return self.fail(400, "incomplete_request")
-            alias, messages = parse_chat(raw)
+            alias, messages, streaming = parse_chat(raw)
             route = self.server.registry.resolve(scope.company, scope.application, scope.environment, alias)
-            request = encode({"model": route["deployment"], "messages": messages, "stream": False})
+            request = encode({"model": route["deployment"], "messages": messages, "stream": streaming})
         except TimeoutError:
             # A timed-out buffered reader cannot be read again.
             self.unread_upload = False
@@ -209,6 +209,9 @@ class ChatHandler(BaseHTTPRequestHandler):
             return self.fail(503, "provider_unavailable")
         if len(request) > MAX_BODY:
             return self.fail(413, "request_too_large")
+        if streaming:
+            from .model_stream import serve_stream
+            return serve_stream(self, port, request, route["deployment"], alias)
         status, body = self.forward(port, request, route["deployment"], alias)
         self.reply(status, body)
 
