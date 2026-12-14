@@ -156,9 +156,102 @@ Use up to 32 subjects, 32 suspended companies, 100 groups per active account and
 100,000 bytes of generated JSON. The command rejects incomplete group counts,
 duplicate group IDs, missing accounts and invalid company paths. Reads are
 sequential and can span directory changes. Limit the roster to what fits
-inside the lifetime. This local workflow needs a maintainer to refresh it.
-It does not provide immediate revocation, automatic synchronization or a
-production directory service.
+inside the lifetime. The renderer runs once. The optional command below
+repeats the refresh. Neither provides immediate revocation or a production
+directory service.
+
+### Refresh a local policy automatically
+
+The optional foreground command below renews one existing policy for a fixed
+number of cycles. Use a single writer. Stop the process before any manual
+change to that policy. It never installs a backend, runs a command in a pod,
+creates a policy or deletes one.
+
+**Prepare the installation before exposing the backend.** Use the manual
+renderer above with an empty roster (`subjects = []` and
+`suspended_companies = []`) to install a policy that denies every tool.
+Inspect the target and the `false` expression. Verify that the policy is
+accepted and attached and that a valid test user sees no tools and cannot
+call them. A missing policy provides no protection.
+
+Keep the following identities separate.
+
+- Use a local Keycloak CLI executable with a dedicated configuration signed
+  in to the correct installation. The directory identity needs read access to
+  users, their group paths and group counts in the `mcp` realm. Use a
+  [read-only role](https://www.keycloak.org/docs/latest/server_admin/index.html)
+  such as `realm-management`'s `view-users` with no management
+  roles. Protect the configuration as a credential. Arrange private access to
+  the administrator endpoint separately. The public realm URL does not expose
+  it. Do not copy the administrator's pod session.
+- Use a dedicated Kubernetes context. Bind a namespaced Role with only the
+  following resource rule for the example backend. The identity does not
+  need to list policies or read Secrets. Kubernetes restricts the resource
+  name, not the fields that a patch can modify. Protect access accordingly.
+
+```yaml
+apiGroups: ["agentgateway.dev"]
+resources: ["agentgatewaypolicies"]
+resourceNames: ["directory-mcp-test"]
+verbs: ["get", "patch"]
+```
+
+For a dedicated service account in the local `mcp` realm, configure a
+confidential client with service accounts enabled. The tested Keycloak
+26.8.2 setup used `basic` and [`kc-admin-api`](https://www.keycloak.org/docs/latest/upgrading/)
+as default client scopes. The Admin REST API checks the latter scope and
+audience. Assign `realm-management`'s `view-users` role to the service account.
+The local realm has no default `roles` scope. On this reader client only, use
+a **User Client Role** mapper for `realm-management` with a multivalued string
+access-token claim named `resource_access.realm-management.roles`. Leave
+the public MCP client unchanged. Sign the reader in again after setup.
+
+Before starting the loop, check the reader from the same private connection
+using a roster member's UUID. Confirm the count matches the expected group
+memberships. Resolve an authentication or permission error before proceeding.
+
+```bash
+"$KCADM" get "users/$SUBJECT/groups/count" -r mcp --config "$READER_CONFIG"
+```
+
+With the normal roster and rules from the example, use the local executable
+path, reader configuration and restricted context for the same installation.
+
+```bash
+python -m modules.gateway.admin.directory_refresh .data/rules.toml \
+  --roster .data/roster.toml --backend mcp-test \
+  --context "$WRITER_CONTEXT" --kcadm "$KCADM" --reader-config "$READER_CONFIG" \
+  --valid-for 120 --every 30 --cycles 10
+```
+
+Each cycle requires the installed policy to report `Accepted` and `Attached`
+as true for its current generation. The status must describe the
+`agentgateway-proxy` Gateway in `agentgateway-system` and come from
+`agentgateway.dev/agentgateway`. A missing `observedGeneration` stops the
+run. The lifetime starts before the first file read. The command re-reads
+both files and Keycloak and submits a
+[JSON Patch](https://kubernetes.io/docs/reference/kubectl/generated/kubectl_patch/)
+for the tool expression. The patch tests the policy UID and resource version.
+A concurrent change during
+the read stops the update. A replacement or spec change between cycles
+stops the run. The temporary patch file contains directory data. Use a
+private temporary directory.
+
+Use 1–100 cycles and an interval from 5 seconds to half the lifetime. Timing
+is measured between cycle starts. Slow cycles run sequentially and can leave
+a gap in access. A read failure stops the command without extending the
+existing deadline. A write timeout has an uncertain outcome. If the deadline
+passes while submitting the patch, the command stops even if the API applied
+it. Inspect the policy and its status before restarting. A successful
+submission does not confirm rollout. On exit, grants last only until their deadline.
+
+On a disposable installation, repeat the verification below while the
+command runs. Change membership in Keycloak without manually reapplying a
+policy. Record how long both discovery and invocation take to change on
+each replica. Check that the same token regains access after restoration.
+Stop the test reader, confirm the command fails without advancing the
+deadline and verify that access ends on the gateway clock. Keep other
+policies, the shared cluster and production identities out of this check.
 
 ### Verify on a local gateway
 
