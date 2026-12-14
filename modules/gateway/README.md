@@ -369,6 +369,26 @@ a non-evicting store for this check. All replicas must use the same registry and
 Without the adapter the local example only checks routing.
 The installed gateway's user and company limits are unchanged.
 
+### Correlate a local chat request
+
+Each chat POST gets a fresh ID. When the gateway sends a response it includes the ID in
+`X-Trace-Id`. The gateway puts the same ID in
+the provider's `traceparent` header and ignores client tracing headers. Pass a fast,
+thread-safe callback as `sink=` to `LocalRoute` to receive one local event when each POST ends.
+Without a sink the gateway still sends the IDs. No collector is installed or contacted.
+
+The event contains `trace_id`, `elapsed_ms`, `status` and `outcome`. After a successful
+lookup it also includes the registered company, application and environment. It omits
+headers, URLs, messages, replies and exception text. The status is null if no response
+headers were sent. Check the outcome even on 200. A stream can end with `provider_error`,
+`provider_timeout` or `client_disconnected` after the first token. Only `completed` means the
+gateway wrote the full result. A 429 distinguishes `request_limit` and `token_limit` from
+`provider_rate_limited`. Sink delivery is synchronous and best effort. A raised exception
+drops the event without repeating the call.
+
+Run `python -m unittest discover -s tests -p model_trace_test.py` from the repository root
+to check both modes against loopback providers.
+
 ## Limits
 
 Each user (`jwt.sub`) has a bucket of `user_burst` plus `user_requests_per_second` calls, refilled

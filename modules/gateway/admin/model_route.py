@@ -12,6 +12,7 @@ import time
 from platformctl.common import Invalid
 from platformctl.registry import identifier
 from .model_quota import ValkeyQuota
+from .model_trace import Trace
 
 
 LOOPBACK = "127.0.0.1"
@@ -89,7 +90,7 @@ def completion(raw, deployment, alias):
 class LocalRoute(ThreadingHTTPServer):
     """No default credentials or deployment. Only operator-configured loopback ports."""
 
-    def __init__(self, registry, authenticate, providers, *, timeout=IO_TIMEOUT, quota=None):
+    def __init__(self, registry, authenticate, providers, *, timeout=IO_TIMEOUT, quota=None, sink=None):
         if not callable(authenticate):
             raise ValueError("a verifier is required")
         if not isinstance(providers, Mapping):
@@ -101,6 +102,9 @@ class LocalRoute(ThreadingHTTPServer):
             raise ValueError("expected an I/O timeout in (0, 300] seconds")
         if quota is not None and not isinstance(quota, ValkeyQuota):
             raise ValueError("expected a Valkey quota adapter")
+        if sink is not None and not callable(sink):
+            raise ValueError("expected a local event sink")
+        self.sink = sink
         self.quota = quota
         self.registry = registry
         self.authenticate = authenticate
@@ -110,6 +114,8 @@ class LocalRoute(ThreadingHTTPServer):
 
 
 class ChatHandler(BaseHTTPRequestHandler):
+    trace = None
+
     def setup(self):
         super().setup()
         self.connection.settimeout(self.server.io_timeout)
@@ -154,22 +160,42 @@ class ChatHandler(BaseHTTPRequestHandler):
         self.fail(code, "invalid_http")
 
     def fail(self, status, code):
-        self.reply(status, encode({"error": {"code": code}}))
+        self.reply(status, encode({"error": {"code": code}}), code)
 
-    def reply(self, status, body):
+    def begin_reply(self, status, media, size=None):
         self.close_connection = True
         self.send_response(status)
-        self.send_header("Content-Type", "application/json")
+        if self.trace is not None:
+            self.send_header("X-Trace-Id", self.trace.trace_id)
+        self.send_header("Content-Type", media)
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Length", str(len(body)))
+        if size is not None:
+            self.send_header("Content-Length", str(size))
         self.send_header("Connection", "close")
         if status == 401:
             self.send_header("WWW-Authenticate", "Bearer")
         self.end_headers()
+        if self.trace is not None:
+            self.trace.status = status
+
+    def reply(self, status, body, outcome):
+        self.begin_reply(status, "application/json", len(body))
         if self.command != "HEAD":
             self.wfile.write(body)
+        if self.trace is not None:
+            self.trace.outcome = outcome
 
     def do_POST(self):
+        self.trace = Trace()
+        try:
+            self.chat()
+        except OSError:
+            self.trace.outcome = "client_disconnected"
+            self.close_connection = True
+        finally:
+            self.trace.finish(self.server.sink)
+
+    def chat(self):
         self.unread_upload = True
         if self.path != CHAT:
             return self.fail(404, "unknown_route")
@@ -199,6 +225,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 return self.fail(400, "incomplete_request")
             alias, messages, streaming = parse_chat(raw)
             route = self.server.registry.resolve(scope.company, scope.application, scope.environment, alias)
+            self.trace.resolved(route)
             payload = {"model": route["deployment"], "messages": messages, "stream": streaming}
             quota = self.server.quota
             if quota is not None:
@@ -227,16 +254,18 @@ class ChatHandler(BaseHTTPRequestHandler):
         if streaming:
             from .model_stream import serve_stream
             return serve_stream(self, port, request, route["deployment"], alias)
-        status, body = self.forward(port, request, route["deployment"], alias)
-        self.reply(status, body)
+        status, result = self.forward(port, request, route["deployment"], alias)
+        if status != 200:
+            return self.fail(status, result)
+        self.reply(200, result, "completed")
 
     def forward(self, port, request, deployment, alias):
         try:
             with closing(HTTPConnection(LOOPBACK, port, timeout=self.server.io_timeout)) as upstream:
-                upstream.request("POST", CHAT, request, {"Content-Type": "application/json"})
+                upstream.request("POST", CHAT, request, self.trace.provider_headers())
                 with upstream.getresponse() as response:
                     if response.status == 429:
-                        return 429, encode({"error": {"code": "provider_rate_limited"}})
+                        return 429, "provider_rate_limited"
                     if response.status != 200 or response.headers.get_content_type() != "application/json":
                         raise ValueError("unexpected provider status or type")
                     if response.length is not None and response.length > MAX_BODY:
@@ -248,7 +277,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                     if len(body) > MAX_BODY:
                         raise ValueError("reply too large")
         except TimeoutError:
-            return 504, encode({"error": {"code": "provider_timeout"}})
+            return 504, "provider_timeout"
         except (HTTPException, OSError, ValueError, RecursionError):
-            return 502, encode({"error": {"code": "provider_error"}})
+            return 502, "provider_error"
         return 200, body
