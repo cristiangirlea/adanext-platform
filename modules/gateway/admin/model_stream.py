@@ -126,39 +126,51 @@ def serve_stream(handler, port, payload, deployment, alias):
         with closing(HTTPConnection(LOOPBACK, port, timeout=handler.server.io_timeout)) as upstream:
             upstream.connect()
             with observe(handler.connection, upstream.sock) as (expired, cancelled):
-                upstream.request("POST", CHAT, payload, {"Content-Type": "application/json",
-                                                        "Accept": "text/event-stream"})
+                headers = handler.trace.provider_headers()
+                headers["Accept"] = "text/event-stream"
+                upstream.request("POST", CHAT, payload, headers)
                 with upstream.getresponse() as response:
                     if response.status == 429:
-                        return handler.fail(429, "provider_rate_limited")
+                        try:
+                            return handler.fail(429, "provider_rate_limited")
+                        except OSError:
+                            handler.trace.outcome = "client_disconnected"
+                            return
                     if response.status != 200 or response.headers.get_content_type() != "text/event-stream":
                         raise ValueError("unexpected provider response")
                     for frame in frames(response, deployment, alias):
                         if cancelled.is_set():
+                            handler.trace.outcome = "client_disconnected"
                             return
                         if expired.is_set():
                             raise TimeoutError
-                        if not started:
-                            handler.close_connection = True
-                            handler.send_response(200)
-                            handler.send_header("Content-Type", "text/event-stream")
-                            handler.send_header("Cache-Control", "no-store")
-                            handler.send_header("Connection", "close")
-                            handler.end_headers()
-                            started = True
-                        handler.wfile.write(frame)
-        return
+                        try:
+                            if not started:
+                                handler.begin_reply(200, "text/event-stream")
+                                started = True
+                            handler.wfile.write(frame)
+                        except OSError:
+                            handler.trace.outcome = "client_disconnected"
+                            return
+                    if not started:
+                        raise ValueError("empty stream")
+                    handler.trace.outcome = "completed"
+                    return
     except TimeoutError:
         timed_out = True
     except (HTTPException, OSError, ValueError, RecursionError):
         timed_out = expired is not None and expired.is_set()
+    # Cleanup can fail after a terminal response. Do not send a second result.
+    if handler.trace.outcome is not None:
+        return
     if cancelled is not None and cancelled.is_set():
+        handler.trace.outcome = "client_disconnected"
         return
     code = "provider_timeout" if timed_out else "provider_error"
     try:
         if not started:
             return handler.fail(504 if timed_out else 502, code)
         handler.wfile.write(b"data: " + encode({"error": {"code": code}}) + b"\n\n")
+        handler.trace.outcome = code
     except OSError:
-        # The client can leave between the last check and the final write.
-        return
+        handler.trace.outcome = "client_disconnected"
