@@ -1,0 +1,53 @@
+# Inspect model registrations offline
+
+An operator can check who owns an application and where an approved model alias points before
+using a configuration. Run these commands from the checkout with Python 3.11 or later.
+
+```sh
+python -m platformctl registry list config/registry.example.toml
+python -m platformctl registry resolve config/registry.example.toml --company acme --application notes --environment test --alias summary
+```
+
+The [example](../config/registry.example.toml) uses synthetic names. The second command selects
+provider `fixture` and deployment `summary-test`. Change `test` to `live` to select `summary-live`.
+Requesting `draft` in `live` fails because only `test` approves it. There is no default environment,
+fallback provider or wildcard match.
+
+## Register an application
+
+Copy the example to the ignored `config/registry.local.toml` and pass that path explicitly.
+Keep credentials, endpoints and personal information out of this file. Use stable team and
+technical owner identifiers. Protect the file and command output as an inventory of all companies.
+
+Each `[[application]]` table registers one unique combination of `company`, `application` and
+`environment`. All fields are required. The registry must contain at least one registration.
+
+| Field | Meaning |
+| --- | --- |
+| `company` | Platform company alias of 1–40 lowercase letters, digits or hyphens, starting with a letter and ending with a letter or digit. The name `unknown` is reserved. |
+| `application`, `environment` | Exact application and environment identifiers. |
+| `team`, `technical_owner` | Accountable team and technical contact identifiers. |
+| `data_classification` | One of `public`, `internal`, `confidential` or `restricted`. |
+| `requests_per_minute`, `tokens_per_minute` | Positive integer budgets for this registration across all its aliases. |
+| `allowed_aliases` | A nonempty array of distinct model alias identifiers. |
+| `[application.routes.ALIAS]` | Exactly one table per approved alias with `provider` and `deployment` identifiers. Place it under the registration it belongs to. Quote an alias containing a dot, for example `[application.routes."summary.v2"]`. |
+
+Identifiers are case-sensitive. Start with an ASCII letter or digit and use only ASCII letters,
+digits, dots, underscores or hyphens. The stricter company rules above apply to company names.
+
+## Read the result
+
+Both commands validate the **entire file** before printing JSON. Unknown fields, duplicate
+registrations, missing routes and routes for unapproved aliases invalidate the file.
+
+- `list` prints a JSON array ordered by company, application and environment. Each entry includes
+  ownership, classification, budgets and sorted aliases. It omits deployment details.
+- `resolve` requires each selector exactly once. It returns one JSON object with the registration
+  metadata, selected alias, provider and deployment. JSON object keys are sorted.
+- Success exits with 0. An invalid file, unknown registration or unapproved alias exits with 1.
+  Command syntax errors exit with 2. Errors go to stderr with no partial result on stdout.
+
+These are local configuration queries. The caller supplies the selectors. The command does
+not authenticate a caller, verify an owner's identity, contact a provider, generate responses,
+enforce a budget or change a cluster. MCP tool access has its own
+[group permission checks](../modules/gateway/README.md#check-group-permissions-locally).
