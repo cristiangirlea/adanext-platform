@@ -134,6 +134,46 @@ class StreamTest(unittest.TestCase):
             self.assertEqual(response.read(), DONE)
         self.assertEqual(self.provider.calls[0][2]["model"], "summary-live")
 
+    def test_role_only_opening_before_text(self):
+        self.provider.first = b": keepalive\n\n" + event({"role": "assistant", "content": None})
+        self.provider.rest = event({"content": "80 MiB"}) + LAST + DONE
+        with self.request().getresponse() as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(self.read_event(response), {
+                "model": "summary", "object": "chat.completion.chunk",
+                "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}]})
+            self.provider.release.set()
+            self.assertEqual(self.read_event(response)["choices"][0]["delta"], {"content": "80 MiB"})
+            self.assertEqual(self.read_event(response)["choices"][0]["finish_reason"], "stop")
+            self.assertEqual(response.read(), DONE)
+        self.assertEqual(len(self.provider.calls), 1)
+
+    def test_null_content_requires_exact_opening_shape(self):
+        self.provider.release.set()
+        self.provider.rest = b""
+        opening = {"role": "assistant", "content": None}
+        for first in (event({"content": None}), event(dict(opening, role="user")),
+                      event(dict(opening, extra=True)), event(opening, "stop"),
+                      event(opening, model="other")):
+            with self.subTest(first=first):
+                self.provider.first = first
+                with self.request().getresponse() as response:
+                    self.assertEqual(response.status, 502)
+                    self.assertEqual(json.loads(response.read()), {"error": {"code": "provider_error"}})
+
+    def test_opening_is_neither_repeatable_nor_a_completion(self):
+        self.provider.release.set()
+        opening = event({"role": "assistant", "content": None})
+        for first, rest in ((FIRST, opening + LAST + DONE), (opening, opening + LAST + DONE),
+                            (opening, b""), (opening, DONE)):
+            with self.subTest(first=first, rest=rest):
+                self.provider.first, self.provider.rest = first, rest
+                with self.request().getresponse() as response:
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(self.read_event(response)["model"], "summary")
+                    self.assertEqual(self.read_event(response), {"error": {"code": "provider_error"}})
+                    self.assertEqual(response.read(), b"")
+
     def test_provider_errors_before_stream_are_json(self):
         self.provider.release.set()
         self.provider.rest = b""

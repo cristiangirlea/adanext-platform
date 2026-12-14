@@ -78,7 +78,7 @@ def events(response):
     raise ValueError("stream too large")
 
 
-def chunk(raw, deployment, alias):
+def chunk(raw, deployment, alias, *, first=False):
     item = decode(raw)
     choices = item.get("choices")
     if item.get("model") != deployment or not isinstance(choices, list) or len(choices) != 1:
@@ -88,6 +88,8 @@ def chunk(raw, deployment, alias):
         raise ValueError("expected a single choice")
     delta = choice.get("delta")
     reason = choice.get("finish_reason")
+    if first and reason is None and delta == {"role": "assistant", "content": None}:
+        delta = {"role": "assistant"}
     if (not isinstance(delta, dict) or set(delta) - {"role", "content"}
             or delta.get("role", "assistant") != "assistant" or reason not in (None, "stop", "length")
             or not isinstance(delta.get("content", ""), str) or not delta and reason is None):
@@ -101,7 +103,7 @@ def frames(response, deployment, alias):
     # Hold the last choice until the provider confirms completion.
     final = None
     left = MAX_STREAM
-    for raw in events(response):
+    for index, raw in enumerate(events(response)):
         if raw == b"[DONE]":
             if final is None:
                 raise ValueError("missing final choice")
@@ -109,7 +111,7 @@ def frames(response, deployment, alias):
             return
         if final is not None:
             raise ValueError("extra choice after finish")
-        frame, reason = chunk(raw, deployment, alias)
+        frame, reason = chunk(raw, deployment, alias, first=index == 0)
         left -= len(frame)
         if left < len(DONE):
             raise ValueError("output stream too large")
