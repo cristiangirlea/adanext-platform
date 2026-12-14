@@ -162,6 +162,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `RateLimitUnreachable` warning: the gateway serves calls that a ready rate-limit service
   never counts (a removed ReferenceGrant, a changed network policy), so each gateway replica limits
   on its own buckets only. `RateLimitDown` still covers a service that is not ready.
+- [Application registrations](docs/registry.md) in TOML declare ownership, budgets and approved
+  model aliases. See `config/registry.example.toml`. The `list` and `resolve` subcommands of
+  `python -m platformctl registry` list applications and resolve an approved model alias for
+  one company, application and environment.
+- The [local chat adapter](modules/gateway/README.md#stream-text-and-cancel-a-local-request)
+  routes ordinary or streaming text to a loopback provider. It supports cancellation, request
+  tracing and optional shared per-application reservations against the registered budgets.
+  It requires a caller verifier and runs separately from the installed gateway.
 
 ### Changed
 
