@@ -324,7 +324,10 @@ registration checks. To run the streaming example and its cancellation tests, us
 
 The provider must send `text/event-stream` with one JSON `data:` line per event, a single
 choice at index zero and the exact deployment name. The client sees text deltas under the
-approved alias. A successful stream ends with a stop or length choice followed by
+approved alias. For the first event only, the gateway converts an assistant delta with
+`"content": null` and no other fields besides the role into `{"role": "assistant"}`.
+This opening event must have no finish reason. Later text must be a string.
+A successful stream ends with a stop or length choice followed by
 `data: [DONE]`. Until the first valid event, failures use the HTTP statuses above. After that,
 an interrupted stream sends a JSON error event when possible and closes without a done marker.
 Treat any stream without the marker as incomplete.
