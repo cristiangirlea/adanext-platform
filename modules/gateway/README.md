@@ -297,7 +297,8 @@ A client sends `POST /v1/chat/completions` with a JSON body like this one.
 ```
 
 The verified scope selects `summary-test` or `summary-live` in the example registry. The provider
-receives only the deployment name, text messages and the boolean `stream` flag. By default
+receives the deployment name, text messages and the boolean `stream` flag, plus an output
+limit when quotas are configured. By default
 the client receives one assistant reply under `summary`. Requests and non-streaming responses
 are limited to 256 KiB each. Both the client and provider sockets have a five-second
 I/O timeout by default. Set a positive value up to 300 seconds per operation. The timeout
@@ -336,6 +337,37 @@ idle. The provider is responsible for stopping its own computation when that con
 
 Use only synthetic data on this local HTTP path. It installs no Kubernetes route, performs no
 Keycloak verification on its own and enforces no budgets. The deployed gateway still serves MCP.
+
+### Check shared model budgets locally
+
+Run `python -m unittest discover -s tests -p model_quota_test.py -v` from the checkout.
+The test starts two local adapters and a temporary Valkey container without network access.
+It uses the image pinned by the ratelimit module and removes the container after the run.
+
+For a local check, pass `quota=ValkeyQuota(evaluate, count_input, output_tokens)` to
+`LocalRoute`. Import the adapter from `modules.gateway.admin.model_quota`.
+
+- Supply a thread-safe, time-bounded Valkey `evaluate(script, numkeys, key, *args)` callable
+  returning an integer. Use the same dedicated store for every replica. Only a registration
+  digest, counts and a duration reach the store.
+- Supply a trusted `count_input(provider, deployment, messages)` function that includes the
+  model's message formatting. The fixture uses synthetic counts. Configure a positive output
+  allowance supported by the deployment. The adapter sends it as `max_tokens` and reserves
+  that amount plus the estimated input. Counts must fit the exact integer range 1 to 2^53 − 1.
+- The first accepted request opens a 60-second window shared by both modes and all aliases of
+  one company, application and environment. One atomic check reserves both budgets or neither.
+  A refusal returns 429 with `request_limit` or `token_limit` before the provider call.
+  A counter or store error returns 503 with `quota_unavailable`. A provider 429 keeps the
+  distinct `provider_rate_limited` code.
+
+An accepted reservation lasts until the window expires, including on a failed or cancelled call.
+If the store accepts a reservation but its reply is lost, the gateway returns 503 without calling
+the provider. The reservation can still count until expiry. Do not retry the store operation.
+These counts measure reservations. They do not measure actual generation or calculate charges.
+The provider must respect the output bound. Store loss or eviction loses reservations, so use
+a non-evicting store for this check. All replicas must use the same registry and counter rules.
+Without the adapter the local example only checks routing.
+The installed gateway's user and company limits are unchanged.
 
 ## Limits
 
