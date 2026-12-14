@@ -69,13 +69,13 @@ def snapshot(run, roster):
     return {"member": members, "suspended_companies": suspended}
 
 
-def render(run, rules, roster, backend, valid_for, clock=time.time):
+def render(run, rules, roster, backend, valid_for, clock=time.time, *, started=None):
     if not BACKEND.fullmatch(backend):
         raise Invalid("backend: expected a DNS label")
     if not 30 <= valid_for <= 300:
         raise Invalid("--valid-for must be between 30 and 300 seconds")
     # Include the directory read in the lifetime. Never extend a stale grant on failure.
-    expires = int(clock()) + valid_for
+    expires = int(clock() if started is None else started) + valid_for
     deadline = datetime.fromtimestamp(expires, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     directory = snapshot(run, roster)
     policy = permissions.Policy(rules, lambda: directory)
