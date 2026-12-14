@@ -275,6 +275,48 @@ lifetime for the last refresh so the token stays valid until after expiry.
    with that valid token. An expired token or a failed list is inconclusive.
    Keep the test response private.
 
+## Check a local model route
+
+Run the loopback example from the checkout with Python 3.11 or later.
+
+```sh
+python -m unittest discover -s tests -p model_route_test.py -v
+```
+
+The test starts two temporary HTTP listeners on the IPv4 loopback interface. One runs
+[`LocalRoute`](admin/model_route.py), the other simulates a text model. The adapter takes a
+[validated registry](../../docs/registry.md), a required authentication callback and a map of
+provider names to local ports. The callback validates a bearer credential and returns a
+`Scope(company, application, environment)` or `None`. Only the test supplies a lookup of
+synthetic identities. No user login or cluster is needed.
+
+A client sends `POST /v1/chat/completions` with a JSON body like this one.
+
+```json
+{"model":"summary","messages":[{"role":"user","content":"Summarize this note."}]}
+```
+
+The verified scope selects `summary-test` or `summary-live` in the example registry. The provider
+receives only the deployment name, text messages and `stream: false`. The client receives one
+assistant reply under `summary`. Bodies are limited to 256 KiB. Only non-streaming requests
+with a content length and text messages are supported. Both the client and provider sockets have a five-second
+I/O timeout by default. Set a positive value up to 300 seconds per operation. The timeout
+applies separately to each socket operation.
+
+The request needs one bearer credential, one JSON content type and one decimal content length.
+Use an uncompressed body. Invalid framing or a malformed alias returns 400, an unsupported
+media type returns 415, and a client body read timeout returns 408. An oversized upload returns
+413. For an early refusal the adapter finishes sending the error before briefly discarding
+in-flight bytes, without parsing them or contacting a provider.
+
+An unrecognized credential returns 401. A denied route returns 403 before contacting a provider.
+An unavailable verifier or unconfigured provider returns 503. Provider throttling returns 429
+with `provider_rate_limited`, an invalid provider reply returns 502, and a provider timeout returns
+504. The adapter makes one attempt and keeps credentials and provider diagnostics out of replies.
+
+Use only synthetic data on this local HTTP path. It installs no Kubernetes route, performs no
+Keycloak verification on its own and enforces no budgets. The deployed gateway still serves MCP.
+
 ## Limits
 
 Each user (`jwt.sub`) has a bucket of `user_burst` plus `user_requests_per_second` calls, refilled
