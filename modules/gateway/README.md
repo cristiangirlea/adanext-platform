@@ -87,9 +87,100 @@ The checker reads the directory for each operation. Repeat the check after
 changing membership. A previously listed name grants nothing on a later call.
 The operator supplies the inputs, so this command cannot authenticate a user or
 establish how recently a directory was synchronized. It lists permitted policy
-names without querying an MCP server. It makes no cluster changes. The deployed
-gateway still needs a trusted source of current membership and a connection to
-the decision code. Approval for marked tools remains a separate requirement.
+names without querying an MCP server. It makes no cluster changes. Approval for marked tools remains a separate requirement.
+
+## Enforce a local Keycloak snapshot
+
+On an isolated local installation, a maintainer can bind a short-lived
+[tool policy](https://agentgateway.dev/docs/kubernetes/latest/documentation/mcp/tool-access/)
+to one `AgentgatewayBackend` in `agentgateway-system`. This is opt-in. The command
+reads Keycloak and prints JSON. Only the separate apply step changes the cluster.
+
+Use a Keycloak pod with a signed-in `kcadm` as described in the
+[identity guide](../identity/README.md). Use only the platform `mcp` realm. Run `companies.py prepare` before assigning
+an administrator-managed `company` attribute to a local test user. Verify the
+company after assignment. Importing the realm alone does not prepare that profile.
+Put the lowercase Keycloak user IDs you intend to include in a private TOML
+roster under `.data/`. These are local user UUIDs, not usernames or company
+provider IDs. The roster selects accounts. Keycloak supplies the enabled flag,
+company and group paths. To suspend a company, add its alias to
+`suspended_companies` and refresh the policy.
+
+```toml
+subjects = ["00000000-0000-0000-0000-000000000001"]
+suspended_companies = []
+```
+
+For a test user in `/acme/sales/emea`, save the following rule in
+`.data/rules.toml`. A rule's server must equal the backend name.
+
+```toml
+[[rule]]
+server = "mcp-test"
+tool = "echo"
+group = "/acme/sales"
+effect = "allow"
+```
+
+From the checkout, set `CONTEXT` and `POD` to the same test installation and
+use the actual user ID in `.data/roster.toml`. Check the generated policy's
+target before applying. It contains subject IDs and company names. Protect
+the file and access to the policy as directory data.
+
+```bash
+python -m modules.gateway.admin.directory_policy .data/rules.toml \
+  --roster .data/roster.toml --backend mcp-test --valid-for 180 \
+  --context "$CONTEXT" --pod "$POD" > .data/directory.json
+# Only after successful rendering and review
+kubectl --context "$CONTEXT" apply -f .data/directory.json
+```
+
+The gateway matches the verified company and subject and checks the requested
+tool name against the permitted names. The generated rule uses `Require`, so a separate allow cannot replace this
+check. Membership in the token cannot grant
+access. Matching tools are visible in discovery and callable subject to other
+checks, including fresh sign-in. An empty roster or no matching grant denies
+all tools on that backend. Keep the policy installed. Deleting it removes
+this restriction.
+
+Refresh by rendering and applying again. Membership changes take effect after
+the new policy reaches the gateway replicas. The old grants expire even if
+the refresh fails. Lifetime is 30 to 300 seconds from the **start** of
+collection, including read and rollout time. Keep clocks synchronized. The
+gateway compares its request time with the deadline set by the operator's
+clock. A slow gateway clock can extend access by the clock difference.
+A failed render produces no policy. The previously applied one retains its
+original deadline. Never rely on a failed first install to restrict a backend.
+
+Use up to 32 subjects, 32 suspended companies, 100 groups per active account and
+100,000 bytes of generated JSON. The command rejects incomplete group counts,
+duplicate group IDs, missing accounts and invalid company paths. Reads are
+sequential and can span directory changes. Limit the roster to what fits
+inside the lifetime. This local workflow needs a maintainer to refresh it.
+It does not provide immediate revocation, automatic synchronization or a
+production directory service.
+
+### Verify on a local gateway
+
+Use a synthetic account on an isolated installation, with an access token that
+will outlive the policy. Keep the same token for steps 1 to 3. Use a short
+lifetime for the last refresh so the token stays valid until after expiry.
+
+1. With the example rule and a nested member, confirm that `tools/list` includes
+   `echo` and that `tools/call` returns the supplied test message.
+2. Remove the membership in Keycloak. Refresh the policy and wait for rollout.
+   Verify that discovery omits `echo` and the call is refused. Restore membership,
+   refresh again and check that both operations recover.
+3. Stop refreshing. Verify that the gateway clock has passed the deadline
+   while the token is valid. The tool must disappear and the
+   gateway must refuse the call.
+4. Separately, grant `get-env` to a second test group while keeping `echo`
+   available to the same user. Confirm both calls work with a fresh sign-in.
+   Keep the directory policy current. After the approval window, refresh the
+   access token and verify that it retains the original `auth_time`. Require
+   the specific fresh-sign-in refusal for `get-env` and a successful `echo`
+   with that valid token. An expired token or a failed list is inconclusive.
+   Keep the test response private.
 
 ## Limits
 
