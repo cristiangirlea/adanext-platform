@@ -11,6 +11,7 @@ import time
 
 from platformctl.common import Invalid
 from platformctl.registry import identifier
+from .model_quota import ValkeyQuota
 
 
 LOOPBACK = "127.0.0.1"
@@ -88,7 +89,7 @@ def completion(raw, deployment, alias):
 class LocalRoute(ThreadingHTTPServer):
     """No default credentials or deployment. Only operator-configured loopback ports."""
 
-    def __init__(self, registry, authenticate, providers, *, timeout=IO_TIMEOUT):
+    def __init__(self, registry, authenticate, providers, *, timeout=IO_TIMEOUT, quota=None):
         if not callable(authenticate):
             raise ValueError("a verifier is required")
         if not isinstance(providers, Mapping):
@@ -98,6 +99,9 @@ class LocalRoute(ThreadingHTTPServer):
             raise ValueError("expected local provider ports")
         if type(timeout) not in (int, float) or not 0 < timeout <= 300:
             raise ValueError("expected an I/O timeout in (0, 300] seconds")
+        if quota is not None and not isinstance(quota, ValkeyQuota):
+            raise ValueError("expected a Valkey quota adapter")
+        self.quota = quota
         self.registry = registry
         self.authenticate = authenticate
         self.providers = ports
@@ -195,7 +199,11 @@ class ChatHandler(BaseHTTPRequestHandler):
                 return self.fail(400, "incomplete_request")
             alias, messages, streaming = parse_chat(raw)
             route = self.server.registry.resolve(scope.company, scope.application, scope.environment, alias)
-            request = encode({"model": route["deployment"], "messages": messages, "stream": streaming})
+            payload = {"model": route["deployment"], "messages": messages, "stream": streaming}
+            quota = self.server.quota
+            if quota is not None:
+                payload["max_tokens"] = quota.output_tokens
+            request = encode(payload)
         except TimeoutError:
             # A timed-out buffered reader cannot be read again.
             self.unread_upload = False
@@ -209,6 +217,13 @@ class ChatHandler(BaseHTTPRequestHandler):
             return self.fail(503, "provider_unavailable")
         if len(request) > MAX_BODY:
             return self.fail(413, "request_too_large")
+        if quota is not None:
+            try:
+                refusal = quota.admit(route, messages)
+            except Exception:
+                return self.fail(503, "quota_unavailable")
+            if refusal is not None:
+                return self.fail(429, refusal)
         if streaming:
             from .model_stream import serve_stream
             return serve_stream(self, port, request, route["deployment"], alias)
