@@ -297,9 +297,9 @@ A client sends `POST /v1/chat/completions` with a JSON body like this one.
 ```
 
 The verified scope selects `summary-test` or `summary-live` in the example registry. The provider
-receives only the deployment name, text messages and `stream: false`. The client receives one
-assistant reply under `summary`. Bodies are limited to 256 KiB. Only non-streaming requests
-with a content length and text messages are supported. Both the client and provider sockets have a five-second
+receives only the deployment name, text messages and the boolean `stream` flag. By default
+the client receives one assistant reply under `summary`. Requests and non-streaming responses
+are limited to 256 KiB each. Both the client and provider sockets have a five-second
 I/O timeout by default. Set a positive value up to 300 seconds per operation. The timeout
 applies separately to each socket operation.
 
@@ -313,6 +313,26 @@ An unrecognized credential returns 401. A denied route returns 403 before contac
 An unavailable verifier or unconfigured provider returns 503. Provider throttling returns 429
 with `provider_rate_limited`, an invalid provider reply returns 502, and a provider timeout returns
 504. The adapter makes one attempt and keeps credentials and provider diagnostics out of replies.
+
+### Stream text and cancel a local request
+
+Set `"stream": true` in the same JSON request with text messages and a content length.
+The local adapter uses the same identity and
+registration checks. To run the streaming example and its cancellation tests, use
+`python -m unittest discover -s tests -p model_stream_test.py -v`.
+
+The provider must send `text/event-stream` with one JSON `data:` line per event, a single
+choice at index zero and the exact deployment name. The client sees text deltas under the
+approved alias. A successful stream ends with a stop or length choice followed by
+`data: [DONE]`. Until the first valid event, failures use the HTTP statuses above. After that,
+an interrupted stream sends a JSON error event when possible and closes without a done marker.
+Treat any stream without the marker as incomplete.
+
+Allow 64 KiB per input line and 4 MiB each for the upstream and downstream event data.
+A stream has a 120-second deadline in addition to the socket timeouts. Keep the connection
+open for one request. Closing either the request side or the whole connection cancels the
+upstream connection, even while the provider is
+idle. The provider is responsible for stopping its own computation when that connection closes.
 
 Use only synthetic data on this local HTTP path. It installs no Kubernetes route, performs no
 Keycloak verification on its own and enforces no budgets. The deployed gateway still serves MCP.

@@ -139,7 +139,7 @@ class ModelRouteTest(unittest.TestCase):
         self.denied(413, "request_too_large", b" " * (route.MAX_BODY + 1))
         for value in (b"{", b"\xff", b'{"model":"summary","model":"draft"}', [],
                       {}, dict(CHAT, company="acme"), dict(CHAT, environment="test"),
-                      dict(CHAT, stream=True), dict(CHAT, stream=0), dict(CHAT, model=5),
+                      dict(CHAT, stream="true"), dict(CHAT, stream=0), dict(CHAT, model=5),
                       dict(CHAT, model="two words"),
                       dict(CHAT, messages=[]), dict(CHAT, messages=["note"]),
                       dict(CHAT, messages=[{"role": "user", "content": ""}]),
