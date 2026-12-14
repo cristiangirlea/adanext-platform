@@ -67,6 +67,12 @@ Keycloak](modules/gateway/README.md#enforce-a-local-keycloak-snapshot) for one b
 [Refresh that policy](modules/gateway/README.md#refresh-a-local-policy-automatically)
 for a fixed number of cycles with a separate read-only directory login.
 
+## Check a model route
+
+Use the [offline model registry](docs/registry.md) to list application owners and budgets, or
+resolve an approved model alias for one company, application and environment. The command reads
+a local TOML file. It contacts no model provider and grants no MCP tool permissions.
+
 ## Contributing
 
 Read [AGENTS.md](AGENTS.md): it holds the working rules for people and coding agents alike.

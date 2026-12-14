@@ -1,0 +1,34 @@
+# Synthetic identifiers only. Budgets are per application and environment.
+[[application]]
+company = "acme"
+application = "notes"
+environment = "test"
+team = "documents"
+technical_owner = "notes-maintainer"
+data_classification = "internal"
+requests_per_minute = 30
+tokens_per_minute = 12000
+allowed_aliases = ["summary", "draft"]
+
+[application.routes.summary]
+provider = "fixture"
+deployment = "summary-test"
+
+[application.routes.draft]
+provider = "fixture"
+deployment = "draft-test"
+
+[[application]]
+company = "acme"
+application = "notes"
+environment = "live"
+team = "documents"
+technical_owner = "notes-maintainer"
+data_classification = "internal"
+requests_per_minute = 60
+tokens_per_minute = 24000
+allowed_aliases = ["summary"]
+
+[application.routes.summary]
+provider = "fixture"
+deployment = "summary-live"
