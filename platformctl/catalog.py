@@ -9,6 +9,7 @@ TOOL = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 IMAGE = re.compile(r"[a-z0-9]+(?:[.-][a-z0-9]+)*(?::[0-9]{1,5})?"
                    r"(?:/[a-z0-9]+(?:[_.-][a-z0-9]+)*)+(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha256:[0-9a-f]{64}")
 FIELDS = ("name", "namespace", "service", "deployment", "container")
+RESOURCE_PREFIX = "catalog-"
 GATEWAY = "agentgateway.dev/v1alpha1"
 NETWORKING = "gateway.networking.k8s.io"
 
@@ -59,11 +60,12 @@ def approved(data):
         require(isinstance(item["optional"], bool), f"{where}.optional must be boolean")
         for field in FIELDS:
             require(matches(item[field], LABEL), f"{where}.{field} must be a DNS label")
+        require(len(RESOURCE_PREFIX + item["name"]) <= 63, f"{where} generated name must fit a DNS label")
         require(matches(item["image"], IMAGE), f"{where} needs an image pinned by SHA-256")
         tools = item["tools"]
         require(isinstance(tools, list) and tools and all(matches(t, TOOL) for t in tools)
                 and len(tools) == len(set(tools)), f"{where} needs distinct tool names")
-        # Ada joins names, replaces punctuation and caps the result at 64 bytes.
+        # Ada preserves hyphens and underscores, maps dots to underscores and caps names at 64 bytes.
         aliases = {item["name"] + "__" + t.replace(".", "_") for t in tools}
         require(len(aliases) == len(tools) and all(len(alias) <= 64 for alias in aliases),
                 f"{where} has colliding or overlong client tool names")
@@ -75,11 +77,17 @@ def approved(data):
     return sorted(servers, key=lambda s: s["name"])
 
 
+def unique_fields(pairs):
+    fields = dict(pairs)
+    require(len(fields) == len(pairs), "duplicate field in the release JSON")
+    return fields
+
+
 def inventory(path):
     try:
         with open(path, encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
+            data = json.load(f, object_pairs_hook=unique_fields)
+    except (OSError, ValueError, RecursionError):
         raise Invalid("catalog: cannot read the release JSON") from None
     require(isinstance(data, dict) and data.get("apiVersion") == "v1" and data.get("kind") == "List"
             and isinstance(data.get("items"), list), "expected a Kubernetes v1 List")
@@ -88,8 +96,7 @@ def inventory(path):
         require(isinstance(item, dict), "invalid inventory object")
         kind = item.get("kind")
         require(isinstance(kind, str), "missing kind")
-        if kind not in ("Service", "Deployment"):
-            continue
+        require(kind in ("Service", "Deployment"), "inventory supports only Service and Deployment objects")
         meta = item.get("metadata")
         require(isinstance(meta, dict) and isinstance(meta.get("name"), str)
                 and isinstance(meta.get("namespace"), str), "missing name or namespace")
@@ -195,7 +202,7 @@ def resources(server, domain, port):
     path = "/mcp/" + name
     url = f"https://mcp.{domain}{path}"
     host = f'{server["service"]}.{server["namespace"]}.svc.cluster.local'
-    meta = {"name": "catalog-" + name, "namespace": "agentgateway-system",
+    meta = {"name": RESOURCE_PREFIX + name, "namespace": "agentgateway-system",
             "annotations": {"adanext.io/approved-image": server["image"]}}
     static = {"host": host, "port": port, "path": "/mcp", "protocol": "StreamableHTTP",
               "policies": {"tls": {"mtlsCertificateRef": [{"name": "agentgateway-backend-client"}]}}}
@@ -228,7 +235,7 @@ def render(path, release, domain, output):
             generated, client = resources(server, domain, verify(server, objects))
             items.extend(generated)
             clients.append(client)
-    except (KeyError, AttributeError, TypeError, OSError, UnicodeError):
+    except (KeyError, AttributeError, TypeError, OSError, UnicodeError, RecursionError):
         raise Invalid("catalog: incomplete or malformed release or catalog") from None
     result = {"mcp_servers": clients} if output == "ada" else {"apiVersion": "v1", "kind": "List", "items": items}
     return json.dumps(result, indent=2, sort_keys=True) + "\n"

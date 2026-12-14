@@ -207,6 +207,77 @@ class CatalogTest(unittest.TestCase):
                     "service_health.choices", f'"{name}".choices')
             self.assertIn("colliding or overlong", self.invoke(source, release(), ok=False))
 
+    def test_inventory_accepts_only_supported_release_objects(self):
+        for kind, version in (("StatefulSet", "apps/v1"), ("Pod", "v1"), ("Other", "example.invalid/v1")):
+            extra = {"apiVersion": version, "kind": kind, "metadata": {"name": "other", "namespace": "operations"}}
+            for fmt in ("routes", "ada"):
+                with self.subTest(kind=kind, fmt=fmt):
+                    self.assertIn("only Service and Deployment",
+                                  self.invoke(entry(), release() + [extra], "--format", fmt, ok=False))
+                    output = self.root / f"{kind}-{fmt}.json"
+                    flags = ("--format", fmt, "--out", str(output))
+                    self.assertIn("only Service and Deployment",
+                                  self.invoke(entry(), release() + [extra], *flags, ok=False))
+                    self.assertFalse(output.exists())
+                    output.write_bytes(b"previous result")
+                    self.assertIn("only Service and Deployment",
+                                  self.invoke(entry(), release() + [extra], *flags, ok=False))
+                    self.assertEqual(output.read_bytes(), b"previous result")
+
+    def test_generated_names_fit_a_dns_label(self):
+        for size in (55, 56):
+            name = "a" * size
+            source = entry(name).replace("service_health", "count")
+            for fmt in ("routes", "ada"):
+                with self.subTest(size=size, fmt=fmt):
+                    if size == 56:
+                        self.assertIn("generated name", self.invoke(source, release(name), "--format", fmt, ok=False))
+                        continue
+                    result = self.invoke(source, release(name), "--format", fmt)
+                    if fmt == "routes":
+                        self.assertEqual([x["metadata"]["name"] for x in result["items"]], ["catalog-" + name] * 3)
+                    else:
+                        self.assertEqual(result["mcp_servers"][0]["name"], name)
+
+    def test_hyphen_and_underscore_are_distinct_client_names(self):
+        prefix, contract = entry().split("[servers.contracts.service_health]")
+        names = ["queue-size", "queue_size"]
+        source = prefix.replace('["service_health"]', json.dumps(names))
+        for name in names:
+            source += f"[servers.contracts.{name}]" + contract.replace("service_health.choices", f"{name}.choices")
+        result = self.invoke(source, release(), "--format", "ada")
+        self.assertEqual(result["mcp_servers"][0]["tools"], names)
+
+    def test_documented_examples_write_matching_files(self):
+        for fmt in ("routes", "ada"):
+            path = self.root / "sample output" / (fmt + ".json")
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                status = main(["catalog", str(ROOT / "config/catalog.example.toml"),
+                               "--inventory", str(ROOT / "tests/fixtures/catalog-release.json"),
+                               "--settings", str(ROOT / "config/platform.example.toml"),
+                               "--format", fmt, "--out", str(path)])
+            self.assertEqual(status, 0, err.getvalue())
+            self.assertTrue(path.is_file())
+        routes = json.loads((self.root / "sample output/routes.json").read_text(encoding="utf-8"))
+        client = json.loads((self.root / "sample output/ada.json").read_text(encoding="utf-8"))
+        server, = client["mcp_servers"]
+        self.assertEqual(server["url"], "https://mcp.lab.example.invalid/mcp/health")
+        self.assertEqual(server["contracts"]["service_health"]["booleans"], [])
+        backend, rule, policy = routes["items"]
+        self.assertEqual(backend["kind"], "AgentgatewayBackend")
+        self.assertEqual(rule["spec"]["rules"][0]["matches"][0]["path"]["value"], "/mcp/health")
+        auth = policy["spec"]["traffic"]["jwtAuthentication"]
+        self.assertEqual(auth["providers"][0]["audiences"], [server["url"]])
+        self.assertEqual(auth["mcp"]["resourceMetadata"]["resource"], server["url"])
+
+    def test_duplicate_release_fields_are_ambiguous(self):
+        inventory = json.dumps({"apiVersion": "v1", "kind": "List", "items": release()})
+        repeated = inventory.replace('"port": 3443', '"port": 3443, "port": 3443')
+        self.assertNotEqual(repeated, inventory)
+        for fmt in ("routes", "ada"):
+            self.invoke(entry(), repeated, "--format", fmt, ok=False)
+
     def test_malformed_inventory(self):
         self.assertIn("cannot read the release JSON", self.invoke(entry(), "{", ok=False))
 

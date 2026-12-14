@@ -5,6 +5,11 @@
   python -m platformctl flux [--settings FILE] [--modules DIR] [--out FILE]
                                                    # validate; print or write the Flux install objects
   python -m platformctl check-settings FILE [--modules DIR]        # validate one settings file
+  python -m platformctl catalog FILE --inventory FILE [--settings FILE] [--format routes|ada] [--out FILE]
+  python -m platformctl permissions POLICY --directory FILE --company NAME --subject ID --server NAME
+                                (--list | --tool NAME)             # evaluate a proposed group policy
+  python -m platformctl registry list FILE                           # show registered applications
+  python -m platformctl registry resolve FILE --company NAME --application NAME --environment NAME --alias NAME
   python -m platformctl lint [--modules DIR]                       # check every module
   kubectl kustomize DIR | python -m platformctl check-rendered MODULE_DIR
                                                    # check what Flux will substitute in a build
@@ -18,7 +23,7 @@ import os
 import sys
 import tempfile
 
-from . import catalog, contract, install, settings, values
+from . import catalog, contract, install, permissions, registry, settings, values
 from .common import DEFAULT_MODULES, DEFAULT_SETTINGS, Invalid, load_toml
 
 
@@ -106,7 +111,30 @@ def main(argv=None):
     cat.add_argument("--settings", default=DEFAULT_SETTINGS)
     cat.add_argument("--modules")
     cat.add_argument("--out")
+    p = sub.add_parser("permissions", help="evaluate group rules locally", allow_abbrev=False)
+    p.add_argument("policy", help="TOML group rules")
+    p.add_argument("--directory", required=True, help="TOML directory snapshot")
+    p.add_argument("--company", required=True)
+    p.add_argument("--subject", required=True)
+    p.add_argument("--server", required=True)
+    mode = p.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--list", action="store_true", help="list permitted names for this server")
+    mode.add_argument("--tool", help="evaluate one tool (exit 3 if denied)")
+    reg = sub.add_parser("registry", help="inspect offline model registrations", allow_abbrev=False)
+    operations = reg.add_subparsers(dest="operation", required=True)
+    for operation in ("list", "resolve"):
+        query = operations.add_parser(operation, allow_abbrev=False)
+        query.add_argument("file", help="TOML application registry")
+        if operation == "resolve":
+            for field in (*registry.SCOPE, "alias"):
+                query.add_argument(f"--{field}", required=True, action="append", metavar=field.upper())
     args = ap.parse_args(argv)
+    if args.cmd in ("permissions", "registry"):
+        try:
+            return registry.command(args) if args.cmd == "registry" else permissions.command(args)
+        except Invalid as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
     if args.cmd == "check-rendered":
         return check_rendered(args.module, sys.stdin.read())
     # The default modules/ may be absent (no modules yet); a folder named on purpose must exist.

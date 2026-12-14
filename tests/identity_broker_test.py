@@ -38,7 +38,7 @@ class Site:
     def __init__(self, params=None, endpoint=AUTHZ, **answers):
         query = {"client_id": "platform", "redirect_uri": f"{BROKER}/endpoint", "response_type": "code",
                  "scope": "openid profile email", "code_challenge": "abc", "code_challenge_method": "S256",
-                 "state": "xyz"}
+                 "state": "xyz", "max_age": "0"}
         query.update(params or {})
         query = {k: v for k, v in query.items() if v is not None}
         self.answers = {
@@ -76,10 +76,22 @@ class CheckTest(unittest.TestCase):
             "company discovery", "mcp sends acme to its broker", "broker sends to acme's authorization endpoint",
             "authorization request", "acme accepts the request"])
         start = urllib.parse.parse_qs(urllib.parse.urlsplit(site.seen[1]).query)
+        self.assertEqual(start["max_age"], ["0"])
         self.assertEqual({k: v[0] for k, v in start.items() if k in (
             "client_id", "kc_idp_hint", "code_challenge_method", "response_type", "redirect_uri")},
             {"client_id": "mcp-clients", "kc_idp_hint": "acme", "code_challenge_method": "S256",
              "response_type": "code", "redirect_uri": broker.REDIRECT})
+
+    def test_approval_requests_a_prompt_without_a_callback_deadline(self):
+        for prompt, age, ok in (("login", None, True), (None, None, False), ("consent", None, False),
+                                (["login", "login"], None, False), ("login", "0", False)):
+            with self.subTest(prompt=prompt, age=age):
+                site = Site(params={"prompt": prompt, "max_age": age})
+                result = broker.check(site.fetch, DOMAIN, COMPANY, ISSUER, "platform", prompt_login=True)
+                start = urllib.parse.parse_qs(urllib.parse.urlsplit(site.seen[1]).query, keep_blank_values=True)
+                self.assertEqual(start["prompt"], ["login"])
+                self.assertNotIn("max_age", start)
+                self.assertEqual(failed(result), [] if ok else ["authorization request"])
 
     def test_a_wrong_discovery_document_stops_the_check(self):
         disc = ISSUER + "/.well-known/openid-configuration"
@@ -114,6 +126,8 @@ class CheckTest(unittest.TestCase):
             ("response_type='token'", {"response_type": "token"}),
             ("code_challenge_method='plain'", {"code_challenge_method": "plain"}),
             ("code_challenge_method=None", {"code_challenge_method": None}),
+            ("max_age=None", {"max_age": None}),
+            ("max_age='300'", {"max_age": "300"}),
             ("no code_challenge", {"code_challenge": None}),
             ("no state", {"state": None}),
             ("without openid", {"scope": "profile email"}),
@@ -177,8 +191,17 @@ class CheckTest(unittest.TestCase):
         args = ["--domain", DOMAIN, "--company", COMPANY, "--issuer", ISSUER, "--client-id", "platform"]
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            self.assertEqual(broker.main(args, fetch=Site().fetch), 0)
+            age = Site()
+            login = Site(params={"prompt": "login", "max_age": None})
+
+            def handover(url):
+                return (age if len(age.seen) < 4 else login).fetch(url)
+
+            self.assertEqual(broker.main(args, fetch=handover), 0)
+            self.assertEqual(len(login.seen), 4)
         self.assertIn("ok   acme accepts the request: HTTP 200", out.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(broker.main(args, fetch=Site().fetch), 1)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertEqual(broker.main(args[:-1] + ["other"], fetch=Site().fetch), 1)

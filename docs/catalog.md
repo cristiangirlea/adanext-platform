@@ -7,7 +7,21 @@ python -m platformctl catalog config/catalog.example.toml --inventory tests/fixt
 python -m platformctl catalog config/catalog.example.toml --inventory tests/fixtures/catalog-release.json --settings config/platform.example.toml --format ada --out .data/ada-servers.json
 ```
 
-For an actual release, use a private `config/catalog.local.toml`, your platform settings and the release's complete Service and Deployment inventory in a Kubernetes v1 JSON List. Supply namespaced objects with explicit namespaces. Keep the inventory outside version control and exclude Secrets. A catalog describes one read-only subset per Service. Each entry must opt into approval and declare a read effect. Verify those semantics at the server before approving the entry.
+For an actual release, use a private `config/catalog.local.toml`, your platform settings
+and a complete Kubernetes v1 JSON List for a dedicated release containing only Service
+and Deployment objects. Give each object an explicit namespace. Keep the inventory
+outside version control. A catalog describes one read-only subset per Service. Each entry
+must opt into approval and declare a read effect. Verify those semantics at the server
+before approving the entry.
+
+Both output modes reject
+other object kinds and duplicate JSON fields. Do not remove unsupported workloads from
+the inventory to make it pass. Verify that no other workloads share the Service selector
+before enabling a route. The compiler cannot see resources missing from the file.
+
+Keep each server name within 55 characters so the generated name including `catalog-`
+fits a single DNS label. The combined server and tool name including `__` must also fit
+64 characters. Tool names keep hyphens and underscores. A dot becomes an underscore.
 
 The compiler requires an internal ClusterIP Service with one TCP port named `mcp`, a nonempty selector matching only the declared Deployment in the supplied inventory, and an exact image digest on its named container. The Deployment selector must match its pod labels. A named target port must resolve to one TCP port on a container or a restartable init sidecar. Numeric targets must be in range. The route uses the Service port. An image may include a version tag before its required digest. The entire reference must match the release.
 
@@ -36,7 +50,7 @@ and underscores up to 64 characters. A field belongs to exactly one group.
 `choices` accepts only the listed strings. At least one field is required.
 Unlisted fields, missing fields and free-form text results cannot supply this result.
 
-The generated client checks the description at discovery and validates the
+A compatible HTTP client checks the description at discovery and validates the
 structured object on each call. The HTTPRoute and gateway do not inspect tool
 responses. Clients that do not consume the reviewed contract need their own checks.
 The compiler does not update approvals from a live server. Review any change in
@@ -44,7 +58,12 @@ the description or result format before replacing the catalog and restarting cli
 
 ## Outputs
 
-Each entry produces an AgentgatewayBackend with the gateway client certificate, an HTTPRoute and a route-specific strict JWT policy. For `health` the exact resource path is `/mcp/health`. The corresponding discovery path is `/.well-known/oauth-protected-resource/mcp/health`. The generated client entry and audience refer to the same URL. The Ada output is a settings fragment. Merge only the reviewed `mcp_servers` list into the client configuration. Optional startup applies to the client alone.
+Each entry produces an AgentgatewayBackend with the gateway client certificate, an HTTPRoute and a route-specific strict JWT policy. For `health` the exact resource path is `/mcp/health`. The corresponding discovery path is `/.well-known/oauth-protected-resource/mcp/health`. The generated client entry and audience refer to the same URL. The Ada output is a settings fragment.
+
+Use the fragment only with an Ada build that supports Streamable HTTP, explicit tool lists,
+optional servers and reviewed result contracts. A build supporting only command-based servers
+cannot load these entries. Merge only the reviewed `mcp_servers` list into the client
+configuration. Optional startup applies to the client alone.
 
 The compiler checks all entries before writing any output. A failed validation leaves an existing output file intact. Routing assumes a dedicated release inventory. Run it again whenever the release changes. Keep removed routes under explicit lifecycle management.
 

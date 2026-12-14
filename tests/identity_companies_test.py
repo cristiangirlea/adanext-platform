@@ -32,6 +32,7 @@ class FakeKeycloak:
     def __init__(self, issuer=ISSUER, page=companies.PAGE):
         self.profile = copy.deepcopy(DEFAULT_PROFILE)
         self.scope_mappers = [{"id": "aud", "name": "mcp-audience"}]
+        self.basic_mappers = [{"id": "sub", "name": "sub", "protocolMapper": "oidc-sub-mapper"}]
         self.link_action = {"alias": "idp_link", "name": "Linking Identity Provider", "enabled": True}
         self.flows = []
         self.executions = []
@@ -66,7 +67,23 @@ class FakeKeycloak:
             self.scope_mappers.append(dict(body, id=f"c{len(self.scope_mappers)}"))
             return ""
         if path.startswith(models + "/") and verb == "update":
-            self.scope_mappers = [body if m["id"] == body["id"] else m for m in self.scope_mappers]
+            # Keycloak keeps a mapper's stored protocol on update.
+            target = path.removeprefix(models + "/")
+            for i, mapper in enumerate(self.scope_mappers):
+                if mapper["id"] == target:
+                    if body["id"] != target:
+                        raise AssertionError("mapper ID in body differs from update path")
+                    self.scope_mappers[i] = dict(body, protocol=mapper.get("protocol"))
+                    return ""
+            raise companies.NotFound("no such mapper")
+        basic = "client-scopes/s-basic/protocol-mappers/models"
+        if path == basic:
+            if verb == "get":
+                return json.dumps(self.basic_mappers)
+            self.basic_mappers.append(dict(body, id=f"b{len(self.basic_mappers)}"))
+            return ""
+        if path.startswith(basic + "/") and verb == "update":
+            self.basic_mappers = [body if m["id"] == body["id"] else m for m in self.basic_mappers]
             return ""
         if path == "authentication/required-actions/idp_link":
             if verb == "update":
@@ -188,6 +205,48 @@ class PrepareTest(unittest.TestCase):
         self.assertEqual([a for a in kc.profile["attributes"] if a["name"] == "company"],
                          [companies.COMPANY_ATTRIBUTE])
 
+    def test_the_auth_time_claim_is_added_to_the_basic_scope_corrected_and_never_doubled(self):
+        kc = FakeKeycloak()
+        self.prepare(kc)
+        self.assertEqual([m["name"] for m in kc.basic_mappers], ["sub", "auth_time"])
+        self.assertTrue(companies.same(kc.basic_mappers[1], companies.AUTH_TIME_CLAIM))
+        kc.basic_mappers[1]["config"]["access.token.claim"] = "false"
+        self.prepare(kc)
+        self.assertEqual(kc.writes[-1][0:2], ("update", "client-scopes/s-basic/protocol-mappers/models/b1"))
+        self.assertTrue(companies.same(kc.basic_mappers[1], companies.AUTH_TIME_CLAIM))
+        kc.writes.clear()
+        self.prepare(kc)
+        self.assertEqual([w for w in kc.writes if "s-basic" in w[1]], [])
+        kc.basic_mappers.append(dict(companies.AUTH_TIME_CLAIM, id="b9"))
+        kc.writes.clear()
+        with self.assertRaisesRegex(companies.Failed, "client scope basic has 2 mappers named auth_time"):
+            self.prepare(kc)
+        self.assertEqual(kc.writes, [])
+
+    def test_auth_time_protocol_conflict_stops_before_writes_and_rename_preserves_the_mapper(self):
+        for protocol in ("saml", None):
+            with self.subTest(protocol=protocol):
+                kc = FakeKeycloak()
+                other = {"id": "external", "name": "auth_time"}
+                if protocol:
+                    other["protocol"] = protocol
+                kc.basic_mappers.append(other)
+                before = copy.deepcopy(kc.basic_mappers)
+                with self.assertRaisesRegex(companies.Failed, f"client scope basic: mapper auth_time has protocol "
+                                            f"{protocol}, not openid-connect; rename or remove .*prepare again"):
+                    self.prepare(kc)
+                self.assertEqual(kc.writes, [])
+                self.assertEqual(kc.basic_mappers, before)
+
+                other["name"] = "external_time"
+                preserved = copy.deepcopy(kc.basic_mappers)
+                self.prepare(kc)
+                self.assertEqual(kc.basic_mappers[:-1], preserved)
+                self.assertTrue(companies.same(kc.basic_mappers[-1], companies.AUTH_TIME_CLAIM))
+                kc.writes.clear()
+                self.prepare(kc)
+                self.assertEqual(kc.writes, [])
+
     def test_the_claim_is_added_to_an_existing_mcp_scope(self):
         kc = FakeKeycloak()
         self.prepare(kc)
@@ -196,11 +255,82 @@ class PrepareTest(unittest.TestCase):
         self.assertTrue(companies.same(claim[0], companies.COMPANY_CLAIM))
 
     def test_a_changed_claim_is_corrected(self):
+        for claim in (companies.COMPANY_CLAIM, companies.GROUPS_CLAIM):
+            kc = FakeKeycloak()
+            self.prepare(kc)
+            mapper = [m for m in kc.scope_mappers if m["name"] == claim["name"]][0]
+            neighbors = copy.deepcopy([m for m in kc.scope_mappers if m["id"] != mapper["id"]])
+            mapper["config"]["claim.name"] = "tenant"
+            kc.writes.clear()
+            self.prepare(kc)
+            target = f"client-scopes/s-mcp/protocol-mappers/models/{mapper['id']}"
+            self.assertEqual([(op, path) for op, path, _ in kc.writes], [("update", target)])
+            self.assertEqual([m for m in kc.scope_mappers if m["id"] != mapper["id"]], neighbors)
+            fixed = [m for m in kc.scope_mappers if m["name"] == claim["name"]]
+            self.assertEqual(len(fixed), 1, claim["name"])
+            self.assertTrue(companies.same(fixed[0], claim), claim["name"])
+
+    def test_the_groups_claim_is_added_with_full_paths_to_access_tokens_only(self):
         kc = FakeKeycloak()
         self.prepare(kc)
-        kc.scope_mappers[-1]["config"]["claim.name"] = "tenant"
+        groups = [m for m in kc.scope_mappers if m["name"] == "groups"]
+        self.assertEqual(len(groups), 1)
+        self.assertTrue(companies.same(groups[0], companies.GROUPS_CLAIM))
+        c = groups[0]["config"]
+        self.assertEqual(c["introspection.token.claim"], "true")
+        self.assertEqual(companies.GROUPS_CLAIM["protocolMapper"], "oidc-group-membership-mapper")
+        self.assertEqual((c["claim.name"], c["full.path"]), ("groups", "true"))
+        self.assertEqual((c["access.token.claim"], c["id.token.claim"], c["userinfo.token.claim"]),
+                         ("true", "false", "false"))
+
+    def test_a_claim_of_another_mapper_type_is_corrected_in_place(self):
+        kc = FakeKeycloak()
         self.prepare(kc)
-        self.assertEqual(kc.scope_mappers[-1]["config"]["claim.name"], "company")
+        mapper = [m for m in kc.scope_mappers if m["name"] == "groups"][0]
+        mapper["protocolMapper"] = "oidc-hardcoded-claim-mapper"
+        self.prepare(kc)
+        fixed = [m for m in kc.scope_mappers if m["name"] == "groups"]
+        self.assertEqual([m["id"] for m in fixed], [mapper["id"]])
+        self.assertTrue(companies.same(fixed[0], companies.GROUPS_CLAIM))
+
+    def test_a_claim_under_another_protocol_is_refused_before_anything_is_written(self):
+        # Keycloak cannot change a stored mapper's protocol, so an update would never repair it.
+        for name in ("company", "groups"):
+            kc = FakeKeycloak()
+            kc.scope_mappers.append({"id": "s1", "name": name, "protocol": "saml"})
+            with self.assertRaisesRegex(companies.Failed, f"mapper {name} .*protocol saml.*remove it"):
+                self.prepare(kc)
+            self.assertEqual(kc.writes, [], name)
+
+    def test_renaming_a_conflicting_mapper_preserves_it_and_allows_preparation(self):
+        kc = FakeKeycloak()
+        other = {"id": "s1", "name": "groups", "protocol": "saml"}
+        kc.scope_mappers.append(other)
+        with self.assertRaisesRegex(companies.Failed, "mapper groups .*protocol saml"):
+            self.prepare(kc)
+        self.assertEqual(kc.writes, [])
+
+        # An administrator resolves the name conflict without deleting the SAML mapper.
+        other["name"] = "reporting"
+        original = copy.deepcopy(kc.scope_mappers)
+        self.prepare(kc)
+        self.assertEqual(kc.scope_mappers[:len(original)], original)
+        groups, = [m for m in kc.scope_mappers if m["name"] == "groups"]
+        self.assertTrue(companies.same(groups, companies.GROUPS_CLAIM))
+        models = "client-scopes/s-mcp/protocol-mappers/models"
+        self.assertEqual([(op, path) for op, path, body in kc.writes if body == companies.GROUPS_CLAIM],
+                         [("create", models)])
+        kc.writes.clear()
+        self.prepare(kc)
+        self.assertEqual(kc.writes, [])
+
+    def test_two_mappers_of_one_claim_are_refused_before_anything_is_written(self):
+        for name in ("company", "groups"):
+            kc = FakeKeycloak()
+            kc.scope_mappers += [{"id": "x1", "name": name}, {"id": "x2", "name": name}]
+            with self.assertRaisesRegex(companies.Failed, f"2 mappers named {name}"):
+                self.prepare(kc)
+            self.assertEqual(kc.writes, [], name)
 
     def test_self_service_linking_is_switched_off(self):
         kc = FakeKeycloak()
@@ -297,6 +427,7 @@ class LinkTest(unittest.TestCase):
         self.assertEqual((c["validateSignature"], c["useJwksUrl"]), ("true", "true"))
         self.assertEqual((c["pkceEnabled"], c["pkceMethod"]), ("true", "S256"))
         self.assertEqual(c["jwksUrl"], ISSUER + "/certs")
+        self.assertEqual(c["passMaxAge"], "true")
 
     def test_the_company_comes_from_the_link_on_every_sign_in(self):
         kc = FakeKeycloak()
@@ -600,6 +731,18 @@ class SwitchTest(unittest.TestCase):
             companies.switch(kc.run, lambda line: None, "acme", True)
         self.assertFalse(kc.providers["acme"]["enabled"])
 
+    def test_enable_needs_max_age_passed_on(self):
+        kc = FakeKeycloak()
+        link(kc)
+        del kc.providers["acme"]["config"]["passMaxAge"]
+        with self.assertRaisesRegex(companies.Failed, "does not pass max_age on"):
+            companies.switch(kc.run, lambda line: None, "acme", True)
+        self.assertFalse(kc.providers["acme"]["enabled"])
+        link(kc)
+        self.assertEqual(kc.providers["acme"]["config"]["passMaxAge"], "true")
+        companies.switch(kc.run, lambda line: None, "acme", True)
+        self.assertTrue(kc.providers["acme"]["enabled"])
+
     def test_enable_needs_a_basic_flow(self):
         kc = FakeKeycloak()
         link(kc)
@@ -662,7 +805,8 @@ class ListTest(unittest.TestCase):
         kc.writes.clear()
         companies.listing(kc.run, lines.append)
         self.assertEqual(lines, [f"acme: company=acme, enabled, issuer {ISSUER}",
-                                 "stray: company=NOT LINKED (0 company mappers), disabled, issuer https://x.example.invalid"])
+                                 "stray: company=NOT LINKED (0 company mappers), disabled, issuer "
+                                 "https://x.example.invalid, max_age NOT PASSED ON"])
         self.assertEqual(kc.writes, [])
 
 
@@ -676,6 +820,28 @@ class RealmTest(unittest.TestCase):
         scope = [s for s in realm["clientScopes"] if s["name"] == "mcp"][0]
         self.assertEqual([m for m in scope["protocolMappers"] if m["name"] == "company"],
                          [companies.COMPANY_CLAIM])
+
+    def test_the_mcp_scope_holds_the_tools_groups_claim(self):
+        with open(os.path.join(ROOT, "modules", "identity", "base", "realm.json"), encoding="utf-8") as f:
+            realm = json.load(f)
+        scope = [s for s in realm["clientScopes"] if s["name"] == "mcp"][0]
+        self.assertEqual([m for m in scope["protocolMappers"] if m["name"] == "groups"],
+                         [companies.GROUPS_CLAIM])
+
+    def test_the_basic_scope_holds_the_tools_auth_time_claim(self):
+        with open(os.path.join(ROOT, "modules", "identity", "base", "realm.json"), encoding="utf-8") as f:
+            realm = json.load(f)
+        scope = [s for s in realm["clientScopes"] if s["name"] == "basic"][0]
+        self.assertEqual([m for m in scope["protocolMappers"] if m["name"] == "auth_time"],
+                         [companies.AUTH_TIME_CLAIM])
+        mapper = companies.AUTH_TIME_CLAIM
+        self.assertEqual(mapper["protocolMapper"], "oidc-usersessionmodel-note-mapper")
+        self.assertEqual(mapper["config"]["user.session.note"], "AUTH_TIME")
+        self.assertEqual(mapper["config"]["claim.name"], "auth_time")
+        self.assertEqual(mapper["config"]["jsonType.label"], "long")
+        self.assertEqual(mapper["config"]["access.token.claim"], "true")
+        self.assertEqual(mapper["config"]["id.token.claim"], "true")
+        self.assertEqual(mapper["config"]["introspection.token.claim"], "true")
 
     def test_no_client_takes_a_password_alone(self):
         # Keycloak's built-in admin-cli allows the password grant unless the realm declares it.
@@ -718,23 +884,23 @@ class VaultCheckTest(unittest.TestCase):
 
 class KcadmTest(unittest.TestCase):
     def test_the_command_and_its_input(self):
-        done = subprocess.CompletedProcess([], 0, stdout="{}", stderr="")
+        done = subprocess.CompletedProcess([], 0, stdout=b"{}", stderr=b"")
         with mock.patch.object(companies.subprocess, "run", return_value=done) as run:
             companies.kcadm("lab", "keycloak-abc")(["create", "x", "-f", "-"], {"a": 1})
         cmd = run.call_args.args[0]
         self.assertEqual(cmd[:9], ["kubectl", "--context", "lab", "-n", "keycloak", "exec", "-i",
                                    "keycloak-abc", "-c"])
         self.assertEqual(cmd[-4:], ["-r", "mcp", "--config", "/tmp/kcadm.config"])
-        self.assertEqual(run.call_args.kwargs["input"], '{"a": 1}')
+        self.assertEqual(run.call_args.kwargs["input"], b'{"a": 1}')
 
     def test_a_kcadm_error_is_a_failure_with_its_message(self):
-        done = subprocess.CompletedProcess([], 1, stdout="", stderr="Session has expired. Login again")
+        done = subprocess.CompletedProcess([], 1, stdout=b"", stderr=b"Session has expired. Login again")
         with mock.patch.object(companies.subprocess, "run", return_value=done):
             with self.assertRaisesRegex(companies.Failed, "Login again"):
                 companies.kcadm(None, "p")(["get", "x"])
 
     def test_not_found_is_told_apart(self):
-        done = subprocess.CompletedProcess([], 1, stdout="", stderr="Resource not found for url: http://x")
+        done = subprocess.CompletedProcess([], 1, stdout=b"", stderr=b"Resource not found for url: http://x")
         with mock.patch.object(companies.subprocess, "run", return_value=done):
             with self.assertRaises(companies.NotFound):
                 companies.kcadm(None, "p")(["get", "x"])

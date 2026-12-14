@@ -64,6 +64,22 @@ a release inventory and generate gateway resources and matching client settings.
 The catalog requires an approved description and a structured result contract for each tool.
 It runs offline. Enabling per-server audiences requires a separate integration check.
 
+## Check access to a tool
+
+Run [the offline permissions check](modules/gateway/README.md#check-group-permissions-locally)
+to see which tools a group rule permits and how removing a membership affects the next decision.
+It reads a separate directory file and leaves the deployed gateway unchanged.
+For a local installation, a maintainer can also [render an expiring tool policy from
+Keycloak](modules/gateway/README.md#enforce-a-local-keycloak-snapshot) for one backend.
+[Refresh that policy](modules/gateway/README.md#refresh-a-local-policy-automatically)
+for a fixed number of cycles with a separate read-only directory login.
+
+## Check a model route
+
+Use the [offline model registry](docs/registry.md) to list application owners and budgets, or
+resolve an approved model alias for one company, application and environment. The command reads
+a local TOML file. It contacts no model provider and grants no MCP tool permissions.
+
 ## Contributing
 
 Read [AGENTS.md](AGENTS.md): it holds the working rules for people and coding agents alike.

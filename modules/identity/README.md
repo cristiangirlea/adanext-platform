@@ -40,8 +40,11 @@ The OAuth 2.1 and OpenID Connect server every token comes from: Keycloak with th
     `127.0.0.1`. MCP clients sign in with it.
   - Clients `mcp-smoke` and `mcp-smoke-noaud`: client credentials, no user, for the gateway's
     acceptance check. `mcp-smoke`'s tokens live 10 seconds.
-  - Scope `mcp` adds the gateway's audience (`https://mcp.<domain>/mcp`) to access tokens; access
-    tokens live 5 minutes, offline sessions at most 30 days.
+  - Scope `mcp` adds the gateway's audience (`https://mcp.<domain>/mcp`), the user's `company` and
+    their `groups` to access tokens; access tokens live 5 minutes, offline sessions at most 30
+    days. `groups` lists every group the user is in by its full path (`/acme/sales/emea`), so a
+    rule for `/acme/sales` can also match the groups below it; a user in no group has no `groups`
+    claim at all.
   - Anonymous client registration and self sign-up are off, and no client takes the password
     grant (Keycloak's built-in `admin-cli` included): users sign in only through a browser.
 - Certificate `auth-tls` for `auth.<domain>`, from the issuer `platform` (the certificates
@@ -142,17 +145,26 @@ link only providers that send their own users' addresses, and `disable` one that
    its own. Then it prepares the realm (below), and creates the link disabled or brings an
    existing one back to what it must be, keeping it enabled or disabled as it was; an enabled link
    whose mappers were changed must be disabled before `link` repairs it. `enable` switches a link
-   on only when it is complete: its two mappers, its vault key, the first sign-in flow, and the
+   on only when it is complete: its two mappers, its vault key, passing `max_age` on
+   for clients that request it, the first sign-in flow, and the
    secret file readable and not empty in every Keycloak pod (checked with `test`; the secret
    is never read).
    Both are safe to run again: they change only what differs. Run one administrator's change at a
    time.
 
 `prepare` (run by `link`, or alone before giving a local account a `company`) sets up the realm:
-the `company` attribute, which only administrators can set; the `company` claim in the `mcp`
-scope (also on a realm imported before this version); the first sign-in flow
+the `company` attribute, which only administrators can set; the `company` and `groups` claims in the `mcp`
+scope (also on a realm imported before this version); the `auth_time` claim in the `basic`
+scope, which tools marked for approval read (decision 0021); the first sign-in flow
 `broker-first-login`, which only creates accounts; and self-service account linking switched off
 (the `idp_link` action), so no user can attach another company's provider to an account.
+
+A company's departments and teams are groups under one top-level group named after the company:
+`/acme`, `/acme/sales`, `/acme/sales/emea`. Put a user only in their own company's groups. A rule
+that grants something to a group must also check the `company` claim, so that a user placed in
+another company's group by mistake gains nothing there. Membership in an issued token is a
+snapshot. A removal takes effect in newly issued tokens. Permission decisions still require
+current membership from the directory ([decision 0023](../../docs/decisions/0023-group-paths-in-access-tokens.md)).
 
 Only platform administrators change a link. A company that rotates its signing keys needs nothing
 here (the link reads them from the provider's key URL); one that moves its endpoints needs `link`
@@ -363,6 +375,13 @@ reaches an installed cluster only through the admin API. Apply each one below th
 your installation, in one pod you signed in to with `kcadm.sh` (Adding a company); replace `<pod>`
 with its name.
 
+- **Access tokens carry `groups`.** Run `companies.py --pod <pod> prepare` (Adding a company): it
+  adds a missing mapper to the `mcp` scope or corrects the existing OpenID Connect mapper in
+  place. A second run leaves correct settings alone. Preparation stops before any writes if
+  multiple mappers share the name `company` or `groups`, or if a mapper with either name belongs
+  to another protocol. Keycloak preserves the protocol on update.
+  Review the conflicting entry and remove or rename it before retrying. The tool does not
+  delete a mapper belonging to a different protocol.
 - **`admin-cli` takes no password grant.** Keycloak's built-in client allowed it; the platform's
   users sign in only through a browser. This changes only the `mcp` realm's client: `kcadm.sh`
   signs in through the `master` realm and keeps working.
@@ -377,6 +396,17 @@ with its name.
     && k get "clients/$id" \
          --fields clientId,directAccessGrantsEnabled,standardFlowEnabled,implicitFlowEnabled,serviceAccountsEnabled
   ```
+
+- **Tools marked for approval read `auth_time` (decisions 0021 and 0022).** Run `prepare` again: it adds
+  the `auth_time` claim to the `basic` scope. If an existing mapper named `auth_time` uses another
+  protocol, preparation stops before any writes. Keycloak preserves the protocol on update.
+  Review the conflicting mapper in `basic`, rename it to keep it or remove it if obsolete,
+  then run `prepare` again. Then run `link` again for each company, with the
+  same arguments as before: it sets the link to pass `max_age` on, and `enable` refuses a link
+  that does not. `list` flags each link still without it. For approval, clients should send
+  `prompt=login` alone. Verify that the company asks again with the gateway acceptance check.
+  Tokens issued before `prepare` carry no `auth_time`. A token refreshed
+  after it carries the time of the session's original sign-in.
 
 - **`unknown` is not a company name.** Run `prepare` again
   (`python modules/identity/admin/companies.py --pod <pod> prepare`): it sets the `company`
@@ -446,7 +476,9 @@ sign-in to `mcp` with `kc_idp_hint=<company>` is handed to that company:
 - it goes through the realm's broker to the authorization endpoint the company's discovery
   document names;
 - the request carries the company's client, the broker's redirect URI, PKCE and a state;
-- the company does not refuse it.
+- the broker passes on `max_age=0` for existing clients and, in a separate request,
+  `prompt=login` without `max_age` for approval;
+- the company accepts both requests.
 
 It runs against any linked company; for the stand-in:
 

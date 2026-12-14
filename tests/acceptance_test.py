@@ -7,6 +7,7 @@ import json
 import os
 import tempfile
 import unittest
+import urllib.parse
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -217,6 +218,333 @@ class VerdictTest(unittest.TestCase):
             acceptance.let_through(g)
         self.assertIn("FAIL  valid token -> tools/call echo", out.getvalue())
 
+
+TOOL_REFUSAL = {"isError": True, "content": [{"type": "text", "text": (
+    "This tool needs a fresh sign-in: sign in again (OpenID Connect prompt=login) and call it within 300 seconds.")}]}
+
+
+def marked(list_get_env=True, refusal=TOOL_REFUSAL, echo=True):
+    """The test server behind a gateway that marks get-env for approval: a token without auth_time
+    gets `refusal` for it; echo answers when `echo` is on."""
+    def answer(g, url, headers):
+        msg = json.loads(g.data) if g.data else {}
+        params = msg.get("params") or {}
+        if msg.get("method") == "tools/list":
+            tools = [{"name": "echo"}] + ([{"name": "get-env"}] if list_get_env else [])
+            result = {"tools": tools}
+        elif msg.get("method") == "tools/call" and params.get("name") == "get-env":
+            tok = headers.get("authorization", "").removeprefix("Bearer ")
+            fresh = "auth_time" in acceptance.claims(tok)
+            result = {"content": [{"type": "text", "text": "{}"}]} if fresh or refusal is None else refusal
+            if isinstance(result, dict) and "error" in result:
+                return 200, {}, json.dumps({"jsonrpc": "2.0", "id": msg["id"], **result})
+        elif msg.get("method") == "tools/call":
+            text = params["arguments"]["message"] if echo else "unavailable"
+            result = {"content": [{"type": "text", "text": f"Echo: {text}"}], "isError": not echo}
+        else:
+            result = {"protocolVersion": "2025-06-18"}
+        return 200, {"mcp-session-id": "s1"}, json.dumps({"jsonrpc": "2.0", "id": msg.get("id"), "result": result})
+    return answer
+
+
+def run_approval(answer, auth_time=False):
+    g = Fake(answer)
+    if auth_time:
+        minted = g.token
+        g.token = lambda client_id: _with_auth_time(minted(client_id))
+    with contextlib.redirect_stdout(io.StringIO()) as out:
+        acceptance.approval(g)
+    return g.results, out.getvalue()
+
+
+def _with_auth_time(tok):
+    head, body, sig = tok.split(".")
+    return f"{head}.{acceptance.b64({**acceptance.claims(tok), 'auth_time': 1})}.{sig}"
+
+
+class ApprovalTest(unittest.TestCase):
+    def test_a_marked_tool_refused_with_its_words_passes(self):
+        results, out = run_approval(marked())
+        self.assertEqual(results, [True, True], out)
+
+    def test_a_json_rpc_error_with_its_words_is_a_refusal_too(self):
+        refusal = {"error": {"code": -32001, "message": (
+            "This tool needs a fresh sign-in: sign in again (OpenID Connect prompt=login)")}}
+        self.assertEqual(run_approval(marked(refusal=refusal))[0], [True, True])
+
+    def test_legacy_sign_in_instructions_fail_in_both_error_formats(self):
+        old = "This tool needs a fresh sign-in: sign in again (OpenID Connect max_age=0)"
+        for reply in ({"error": {"code": -32001, "message": old}},
+                      {"isError": True, "content": [{"type": "text", "text": old}]}):
+            with self.subTest(reply=reply):
+                self.assertEqual(run_approval(marked(refusal=reply))[0], [True, False])
+
+    def test_mixed_sign_in_instructions_fail_even_in_separate_text_blocks(self):
+        current = "This tool needs a fresh sign-in: sign in again (OpenID Connect prompt=login)"
+        old = "Alternatively, sign in with max_age=0."
+        for reply in ({"error": {"code": -32001, "message": current + " " + old}},
+                      {"isError": True, "content": [{"type": "text", "text": current + " " + old}]},
+                      {"isError": True, "content": [{"type": "text", "text": current},
+                                                    {"type": "text", "text": old}]}):
+            with self.subTest(reply=reply):
+                self.assertEqual(run_approval(marked(refusal=reply))[0], [True, False])
+
+    def test_a_marked_tool_that_answers_fails(self):
+        results, out = run_approval(marked(refusal=None))
+        self.assertEqual(results, [True, False])
+        self.assertIn("not refused", out)
+
+    def test_another_error_is_not_the_refusal(self):
+        other = {"isError": True, "content": [{"type": "text", "text": "Tool get-env not found"}]}
+        self.assertEqual(run_approval(marked(refusal=other))[0], [True, False])
+
+    def test_a_refusal_with_the_server_down_fails(self):
+        results, out = run_approval(marked(echo=False))
+        self.assertEqual(results, [True, False])
+        self.assertIn("control not served", out)
+
+    def test_a_hidden_marked_tool_fails_the_listing(self):
+        self.assertEqual(run_approval(marked(list_get_env=False))[0], [False, True])
+
+    def test_the_refusal_needs_a_token_without_auth_time(self):
+        results, out = run_approval(marked(refusal=TOOL_REFUSAL), auth_time=True)
+        self.assertFalse(results[1])
+        self.assertIn("but the token has auth_time", out)
+
+    def test_a_gateway_that_answers_nothing_fails_both(self):
+        results, _ = run_approval(lambda g, url, headers: (503, {}, "upstream unavailable"))
+        self.assertEqual(results, [False, False])
+
+
+COMPANY_LOGIN = '<form id="kc-form-login" action="https://auth.lab.example.invalid/realms/acme/login-actions/authenticate?x=1&amp;y=2">'
+
+
+def company(asks_again=True, password="right", auth_time=True, refusal=TOOL_REFUSAL,
+            refresh="ok", expired_refusal=TOOL_REFUSAL, echo=True, realm="acme", second_realm=None, reuse_seconds=0):
+    """The identity provider and the marked test server, for a person at company acme. `asks_again`
+    off: the company keeps its session and auth_time on a second prompt=login sign-in."""
+    state = {"signed_in": False, "signed_at": None}
+    tools = marked(refusal=refusal, echo=echo)
+
+    def fetch_for(g):
+        def fetch(url, form=None):
+            if "/realms/mcp/protocol/openid-connect/auth?" in url:
+                query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query, keep_blank_values=True)
+                assert query.get("prompt") == ["login"] and "max_age" not in query
+                assert query.get("kc_idp_hint") == ["acme"]
+                if state["signed_in"] and (not asks_again or g.now - state["signed_at"] < reuse_seconds):
+                    return 302, {"location": "http://localhost:53682/callback?code=c"}, ""
+                name = (second_realm or realm) if state["signed_in"] else realm
+                return 200, {}, COMPANY_LOGIN.replace("/realms/acme/", f"/realms/{name}/")
+            if f"/realms/{realm}/login-actions/authenticate" in url:
+                assert "&amp;" not in url, url
+                if form != {"username": "worker", "password": password}:
+                    return 200, {}, COMPANY_LOGIN
+                state["signed_in"], state["signed_at"] = True, int(g.now)
+                return 302, {"location": "http://localhost:53682/callback?code=c&state=s"}, ""
+            return 404, {}, ""
+        return fetch
+
+    def answer(g, url, headers):
+        if url.endswith("/protocol/openid-connect/token"):
+            is_refresh = isinstance(g.data, dict) and g.data.get("grant_type") == "refresh_token"
+            if is_refresh:
+                assert g.data["client_id"] == "mcp-clients" and g.data["resource"] == g.mcp
+                assert g.data["refresh_token"] == f"fixture-{state['signed_at']}"
+                if refresh == "failed":
+                    return 400, {}, "{}"
+            body = {"sub": "p", "aud": g.mcp, "exp": int(g.now) + 300}
+            if is_refresh and refresh == "expired":
+                body["exp"] = int(g.now) - 1
+            if auth_time:
+                body["auth_time"] = int(g.now) if is_refresh and refresh == "renewed" else state["signed_at"]
+                if is_refresh and refresh == "missing-time":
+                    del body["auth_time"]
+            tok = f"{acceptance.b64({'alg': 'RS256'})}.{acceptance.b64(body)}.{SIG}"
+            if not is_refresh:
+                state["original"] = tok
+            elif refresh == "same":
+                tok = state["original"]
+            elif refresh == "invalid":
+                tok = "invalid"
+            elif refresh == "non-object":
+                tok = f"fixture.{acceptance.b64([])}.fixture"
+            response = {"access_token": tok}
+            if refresh != "missing":
+                response["refresh_token"] = f"fixture-{state['signed_at']}"
+            return 200, {}, json.dumps(response)
+        tok = headers.get("authorization", "").removeprefix("Bearer ")
+        if json.loads(g.data or "{}").get("params", {}).get("name") == "get-env" and "auth_time" in acceptance.claims(tok):
+            msg = json.loads(g.data)
+            if g.now - acceptance.claims(tok)["auth_time"] > 60 and expired_refusal is not None:
+                return 200, {}, json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": expired_refusal})
+            return 200, {}, json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": (
+                refusal if refusal is not TOOL_REFUSAL and refusal is not None else
+                {"content": [{"type": "text", "text": "{}"}]})})
+        return tools(g, url, headers)
+    return fetch_for, answer
+
+
+def run_sign_in(fetch_for, answer, person=("acme", "worker", "right"), **options):
+    g = Fake(answer)
+    g.browser = lambda: fetch_for(g)
+    with contextlib.redirect_stdout(io.StringIO()) as out:
+        acceptance.approval_with_sign_in(g, person, **options)
+    return g, out.getvalue()
+
+
+class ApprovalSignInTest(unittest.TestCase):
+    def test_a_fresh_sign_in_is_served_and_prompt_login_asks_again(self):
+        g, out = run_sign_in(*company())
+        self.assertEqual(g.results, [True, True], out)
+        self.assertEqual(g.slept, [1.5])
+
+    def test_without_a_test_user_it_is_reported_as_not_run(self):
+        for person in ((None, None, None), ("acme", "worker", None), ("acme", "worker", "")):
+            g, out = run_sign_in(*company(), person=person)
+            self.assertEqual((g.results, g.not_run), ([], ["fresh sign-in"]))
+            self.assertIn("NOT RUN", out)
+
+    def test_a_company_that_does_not_ask_again_fails(self):
+        g, out = run_sign_in(*company(asks_again=False))
+        self.assertEqual(g.results, [True, False], out)
+        self.assertIn("auth_time not renewed", out)
+
+    def test_a_wrong_password_fails_and_is_named(self):
+        g, out = run_sign_in(*company(password="other"))
+        self.assertEqual(g.results, [False, False])
+        self.assertIn("wrong username or password", out)
+        self.assertNotIn("right", out.replace("served", ""))
+
+    def test_a_token_without_auth_time_fails(self):
+        g, out = run_sign_in(*company(auth_time=False))
+        self.assertFalse(g.results[0])
+        self.assertIn("auth_time missing or old", out)
+
+    def test_a_gateway_that_refuses_a_fresh_sign_in_fails(self):
+        g, out = run_sign_in(*company(refusal={"isError": True, "content": [{"type": "text", "text": (
+            "This tool needs a fresh sign-in")}]}))
+        self.assertFalse(g.results[0])
+        self.assertIn("refused", out)
+
+    def test_full_check_uses_the_company_issuer_and_observes_expiry(self):
+        issuer = f"https://auth.{DOMAIN}/realms/partner"
+        g, out = run_sign_in(*company(realm="partner"), window=60, issuer=issuer)
+        self.assertEqual(g.results, [True, True, True], out)
+        self.assertEqual(g.slept, [1.5, 60.5])
+
+    def test_a_prompt_only_after_browser_expiry_is_not_a_repeat_confirmation(self):
+        g, out = run_sign_in(*company(reuse_seconds=30), window=60)
+        self.assertEqual(g.results, [True, False], out)
+        self.assertEqual(g.slept, [1.5])
+
+    def test_platform_prompt_is_not_company_confirmation(self):
+        g, out = run_sign_in(*company(second_realm="mcp"))
+        self.assertEqual(g.results, [True, False], out)
+        self.assertIn("unexpected sign-in provider", out)
+
+    def test_only_a_nonempty_tool_text_confirms_the_fresh_call(self):
+        for result in ({}, {"content": []}, {"content": [{"type": "text", "text": " "}]}):
+            with self.subTest(result=result):
+                g, out = run_sign_in(*company(refusal=result))
+                self.assertFalse(g.results[0], out)
+
+    def test_refresh_must_preserve_sign_in_and_show_a_specific_refusal_with_a_working_control(self):
+        failures = ("failed", "expired", "missing", "renewed", "missing-time", "same", "invalid", "non-object")
+        cases = [{"refresh": reason} for reason in failures]
+        cases.extend([{"expired_refusal": None}, {"expired_refusal": {"isError": True}}, {"echo": False}])
+        for options in cases:
+            with self.subTest(options=options):
+                g, out = run_sign_in(*company(**options), window=60)
+                self.assertEqual(g.results[1:], [True, False], out)
+                self.assertNotIn("fixture", out)
+
+    def test_undecodable_token_responses_record_failure_without_printing_the_body(self):
+        for grant in ("authorization_code", "refresh_token"):
+            with self.subTest(grant=grant):
+                fetch_for, answer = company()
+                g = Fake(answer)
+                g.browser = lambda: fetch_for(g)
+                fixture_http = g.http
+
+                def http(url, data=None, headers=None, method=None):
+                    if isinstance(data, dict) and data.get("grant_type") == grant:
+                        return acceptance.Gateway.http(g, url, data, headers, method)
+                    return fixture_http(url, data, headers, method)
+
+                g.http = http
+                response = mock.MagicMock(status=200, headers={})
+                response.read.return_value = b"fixture-marker\xff"
+                with mock.patch.object(g.opener, "open") as opened, contextlib.redirect_stdout(io.StringIO()) as out, \
+                        contextlib.redirect_stderr(io.StringIO()) as err:
+                    opened.return_value.__enter__.return_value = response
+                    acceptance.approval_with_sign_in(g, ("acme", "worker", "right"), window=60)
+                self.assertTrue(opened.called)
+                self.assertEqual(g.results, [False, False] if grant == "authorization_code" else [True, True, False])
+                self.assertIn("invalid response encoding", out.getvalue())
+                self.assertNotIn("fixture-marker", out.getvalue() + err.getvalue())
+                self.assertNotIn("Traceback", out.getvalue() + err.getvalue())
+
+    def test_incomplete_full_check_stops_before_contacting_the_gateway(self):
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(acceptance, "Gateway") as gateway:
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught:
+                acceptance.main(["--approval-window", "60", "--company-issuer", f"https://auth.{DOMAIN}/realms/acme"])
+            self.assertEqual(caught.exception.code, 2)
+            gateway.assert_not_called()
+
+    def test_full_window_bounds_and_optional_smoke_exit(self):
+        env = {"MCP_SMOKE_SECRET": "x", "APPROVAL_COMPANY": "acme", "APPROVAL_USERNAME": "worker",
+               "APPROVAL_PASSWORD": "pw"}
+        args = ["--domain", DOMAIN, "--user-requests", "5", "--user-burst", "10", "--message-bytes", "1000"]
+        full = args + ["--company-issuer", f"https://auth.{DOMAIN}/realms/acme", "--approval-window"]
+        with mock.patch.dict(os.environ, env, clear=True), contextlib.ExitStack() as stack:
+            for fn in ("discovery", "sign_in", "let_through", "approval", "refuse", "limits", "shared_count"):
+                stack.enter_context(mock.patch.object(acceptance, fn))
+            with mock.patch.object(acceptance, "approval_with_sign_in") as signed:
+                for window in ("59", "3601"):
+                    with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught:
+                        acceptance.main(full + [window])
+                    self.assertEqual(caught.exception.code, 2)
+                signed.assert_not_called()
+                for window in ("60", "3600"):
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        self.assertEqual(acceptance.main(full + [window]), 0)
+                    self.assertEqual(signed.call_args.args[2], int(window))
+            del os.environ["APPROVAL_USERNAME"]
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(acceptance.main(args), 0)
+            self.assertIn("NOT RUN", out.getvalue())
+
+    def test_full_check_rejects_the_platform_realm_and_an_incomplete_result(self):
+        env = {"MCP_SMOKE_SECRET": "x", "APPROVAL_COMPANY": "acme", "APPROVAL_USERNAME": "worker",
+               "APPROVAL_PASSWORD": "pw"}
+        args = ["--domain", DOMAIN, "--user-requests", "5", "--user-burst", "10",
+                "--message-bytes", "1000", "--approval-window", "300", "--company-issuer"]
+        with mock.patch.dict(os.environ, env, clear=True), contextlib.ExitStack() as stack:
+            for fn in ("discovery", "sign_in", "let_through", "approval", "refuse", "limits", "shared_count"):
+                stack.enter_context(mock.patch.object(acceptance, fn))
+            def skipped(g, person, window, issuer):
+                self.assertEqual((window, issuer), (300, f"https://auth.{DOMAIN}/realms/partner"))
+                g.not_run.append("fresh sign-in")
+            stack.enter_context(mock.patch.object(acceptance, "approval_with_sign_in", skipped))
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught:
+                acceptance.main(args + [f"https://auth.{DOMAIN}/realms/mcp"])
+            self.assertEqual(caught.exception.code, 2)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(acceptance.main(args + [f"https://auth.{DOMAIN}/realms/partner"]), 1)
+
+    def test_main_reads_the_test_user_from_the_environment(self):
+        env = {"MCP_SMOKE_SECRET": "x", "APPROVAL_COMPANY": "acme", "APPROVAL_USERNAME": "worker",
+               "APPROVAL_PASSWORD": "pw"}
+        with mock.patch.object(acceptance, "approval_with_sign_in") as signed, \
+                mock.patch.object(acceptance, "limits"), mock.patch.object(acceptance, "shared_count"), \
+                mock.patch.object(acceptance, "discovery"), mock.patch.object(acceptance, "sign_in"), \
+                mock.patch.object(acceptance, "let_through"), mock.patch.object(acceptance, "refuse"), \
+                mock.patch.object(acceptance, "approval"), mock.patch.dict(os.environ, env), \
+                contextlib.redirect_stdout(io.StringIO()):
+            acceptance.main(["--domain", DOMAIN, "--user-requests", "5", "--user-burst", "10",
+                             "--message-bytes", "1000"])
+        self.assertEqual(signed.call_args.args[1], ("acme", "worker", "pw"))
 
 
 LIMITS = {"user_requests_per_second": 5, "user_burst": 10, "message_bytes": 1000}
@@ -462,6 +790,7 @@ class SharedCountTest(unittest.TestCase):
                 mock.patch.object(acceptance, "shared_count") as shared, \
                 mock.patch.object(acceptance, "discovery"), mock.patch.object(acceptance, "sign_in"), \
                 mock.patch.object(acceptance, "let_through"), mock.patch.object(acceptance, "refuse"), \
+                mock.patch.object(acceptance, "approval") as approval, \
                 mock.patch.dict(os.environ, {"MCP_SMOKE_SECRET": "x"}), \
                 contextlib.redirect_stdout(io.StringIO()):
             acceptance.main(["--domain", DOMAIN, "--user-requests", "5", "--user-burst", "10",
@@ -469,6 +798,7 @@ class SharedCountTest(unittest.TestCase):
         self.assertEqual(shared.call_args.args[1:], ({"user_requests_per_second": 5, "user_burst": 10,
                                                       "message_bytes": 1000}, RL, "tok"))
         lim.assert_called_once()
+        approval.assert_called_once()
 
 
 class LimitsFromTest(SettingsFile):

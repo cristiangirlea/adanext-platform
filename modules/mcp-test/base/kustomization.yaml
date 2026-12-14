@@ -4,6 +4,7 @@ resources:
   - server.yaml
   - certificate.yaml
   - route.yaml
+  - approval.yaml
 configMapGenerator:
   - name: mcp-test-packages
     namespace: mcp-test

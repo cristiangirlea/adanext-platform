@@ -1,0 +1,20 @@
+# Synthetic operator input. The company and subject together identify one account.
+suspended_companies = []
+
+[[member]]
+company = "acme"
+subject = "operator"
+active = true
+groups = ["/acme/operations/emea"]
+
+[[member]]
+company = "acme"
+subject = "visitor"
+active = true
+groups = ["/acme/operations/visitors", "/acme/operations/emea"]
+
+[[member]]
+company = "other"
+subject = "operator"
+active = true
+groups = ["/other/operations/emea"]

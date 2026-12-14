@@ -52,6 +52,346 @@ in (RFC 9728 protected resource metadata).
 
 Routes come from the modules that serve something (`mcp-test` now, the server catalog later).
 
+## Check group permissions locally
+
+Use this offline check before proposing a group rule. Run from the checkout with
+the [example policy](../../config/permissions.example.toml) and a synthetic directory.
+
+```bash
+python -m platformctl permissions config/permissions.example.toml \
+  --directory tests/fixtures/permissions/directory.toml \
+  --company acme --subject operator --server inventory --list
+python -m platformctl permissions config/permissions.example.toml \
+  --directory tests/fixtures/permissions/directory.toml \
+  --company acme --subject visitor --server inventory --tool service_health
+```
+
+The first command prints `["list_regions", "service_health"]`. The visitor belongs
+to two teams. One explicitly denies `service_health`, so the second prints `deny`
+and exits with code 3. An allowed tool prints `allow` and exits with code 0.
+Invalid files or names produce an error on stderr and exit with code 1.
+
+Each `[[rule]]` names an exact server, tool, full group path and effect (`allow`
+or `deny`). Server and tool names use ASCII letters, digits, dot, underscore and
+hyphen. The first path segment is the company. A rule for `/acme/operations`
+includes `/acme/operations/emea` and excludes `/acme/operations-west`. Only
+a matching allow with no matching deny grants access. Set `rule = []` for no grants.
+
+The separate [directory fixture](../../tests/fixtures/permissions/directory.toml)
+lists suspended companies and one `[[member]]` per company and subject. Use the
+subject from the platform realm. Only active accounts with matching groups
+can qualify. An absent account or a suspended company gets an empty list.
+Invalid or unavailable data stops the check. Keep local copies under `.data/`.
+
+The checker reads the directory for each operation. Repeat the check after
+changing membership. A previously listed name grants nothing on a later call.
+The operator supplies the inputs, so this command cannot authenticate a user or
+establish how recently a directory was synchronized. It lists permitted policy
+names without querying an MCP server. It makes no cluster changes. Approval for marked tools remains a separate requirement.
+
+## Enforce a local Keycloak snapshot
+
+On an isolated local installation, a maintainer can bind a short-lived
+[tool policy](https://agentgateway.dev/docs/kubernetes/latest/documentation/mcp/tool-access/)
+to one `AgentgatewayBackend` in `agentgateway-system`. This is opt-in. The command
+reads Keycloak and prints JSON. Only the separate apply step changes the cluster.
+
+Use a Keycloak pod with a signed-in `kcadm` as described in the
+[identity guide](../identity/README.md). Use only the platform `mcp` realm. Run `companies.py prepare` before assigning
+an administrator-managed `company` attribute to a local test user. Verify the
+company after assignment. Importing the realm alone does not prepare that profile.
+Put the lowercase Keycloak user IDs you intend to include in a private TOML
+roster under `.data/`. These are local user UUIDs, not usernames or company
+provider IDs. The roster selects accounts. Keycloak supplies the enabled flag,
+company and group paths. To suspend a company, add its alias to
+`suspended_companies` and refresh the policy.
+
+```toml
+subjects = ["00000000-0000-0000-0000-000000000001"]
+suspended_companies = []
+```
+
+For a test user in `/acme/sales/emea`, save the following rule in
+`.data/rules.toml`. A rule's server must equal the backend name.
+
+```toml
+[[rule]]
+server = "mcp-test"
+tool = "echo"
+group = "/acme/sales"
+effect = "allow"
+```
+
+From the checkout, set `CONTEXT` and `POD` to the same test installation and
+use the actual user ID in `.data/roster.toml`. Check the generated policy's
+target before applying. It contains subject IDs and company names. Protect
+the file and access to the policy as directory data.
+
+```bash
+python -m modules.gateway.admin.directory_policy .data/rules.toml \
+  --roster .data/roster.toml --backend mcp-test --valid-for 180 \
+  --context "$CONTEXT" --pod "$POD" > .data/directory.json
+# Only after successful rendering and review
+kubectl --context "$CONTEXT" apply -f .data/directory.json
+```
+
+The gateway matches the verified company and subject and checks the requested
+tool name against the permitted names. The generated rule uses `Require`, so a separate allow cannot replace this
+check. Membership in the token cannot grant
+access. Matching tools are visible in discovery and callable subject to other
+checks, including fresh sign-in. An empty roster or no matching grant denies
+all tools on that backend. Keep the policy installed. Deleting it removes
+this restriction.
+
+Refresh by rendering and applying again. Membership changes take effect after
+the new policy reaches the gateway replicas. The old grants expire even if
+the refresh fails. Lifetime is 30 to 300 seconds from the **start** of
+collection, including read and rollout time. Keep clocks synchronized. The
+gateway compares its request time with the deadline set by the operator's
+clock. A slow gateway clock can extend access by the clock difference.
+A failed render produces no policy. The previously applied one retains its
+original deadline. Never rely on a failed first install to restrict a backend.
+
+Use up to 32 subjects, 32 suspended companies, 100 groups per active account and
+100,000 bytes of generated JSON. The command rejects incomplete group counts,
+duplicate group IDs, missing accounts and invalid company paths. Reads are
+sequential and can span directory changes. Limit the roster to what fits
+inside the lifetime. The renderer runs once. The optional command below
+repeats the refresh. Neither provides immediate revocation or a production
+directory service.
+
+### Refresh a local policy automatically
+
+The optional foreground command below renews one existing policy for a fixed
+number of cycles. Use a single writer. Stop the process before any manual
+change to that policy. It never installs a backend, runs a command in a pod,
+creates a policy or deletes one.
+
+**Prepare the installation before exposing the backend.** Use the manual
+renderer above with an empty roster (`subjects = []` and
+`suspended_companies = []`) to install a policy that denies every tool.
+Inspect the target and the `false` expression. Verify that the policy is
+accepted and attached and that a valid test user sees no tools and cannot
+call them. A missing policy provides no protection.
+
+Keep the following identities separate.
+
+- Use a local Keycloak CLI executable with a dedicated configuration signed
+  in to the correct installation. The directory identity needs read access to
+  users, their group paths and group counts in the `mcp` realm. Use a
+  [read-only role](https://www.keycloak.org/docs/latest/server_admin/index.html)
+  such as `realm-management`'s `view-users` with no management
+  roles. Protect the configuration as a credential. Arrange private access to
+  the administrator endpoint separately. The public realm URL does not expose
+  it. Do not copy the administrator's pod session.
+- Use a dedicated Kubernetes context. Bind a namespaced Role with only the
+  following resource rule for the example backend. The identity does not
+  need to list policies or read Secrets. Kubernetes restricts the resource
+  name, not the fields that a patch can modify. Protect access accordingly.
+
+```yaml
+apiGroups: ["agentgateway.dev"]
+resources: ["agentgatewaypolicies"]
+resourceNames: ["directory-mcp-test"]
+verbs: ["get", "patch"]
+```
+
+For a dedicated service account in the local `mcp` realm, configure a
+confidential client with service accounts enabled. The tested Keycloak
+26.8.2 setup used `basic` and [`kc-admin-api`](https://www.keycloak.org/docs/latest/upgrading/)
+as default client scopes. The Admin REST API checks the latter scope and
+audience. Assign `realm-management`'s `view-users` role to the service account.
+The local realm has no default `roles` scope. On this reader client only, use
+a **User Client Role** mapper for `realm-management` with a multivalued string
+access-token claim named `resource_access.realm-management.roles`. Leave
+the public MCP client unchanged. Sign the reader in again after setup.
+
+Before starting the loop, check the reader from the same private connection
+using a roster member's UUID. Confirm the count matches the expected group
+memberships. Resolve an authentication or permission error before proceeding.
+
+```bash
+"$KCADM" get "users/$SUBJECT/groups/count" -r mcp --config "$READER_CONFIG"
+```
+
+With the normal roster and rules from the example, use the local executable
+path, reader configuration and restricted context for the same installation.
+
+```bash
+python -m modules.gateway.admin.directory_refresh .data/rules.toml \
+  --roster .data/roster.toml --backend mcp-test \
+  --context "$WRITER_CONTEXT" --kcadm "$KCADM" --reader-config "$READER_CONFIG" \
+  --valid-for 120 --every 30 --cycles 10
+```
+
+Each cycle requires the installed policy to report `Accepted` and `Attached`
+as true for its current generation. The status must describe the
+`agentgateway-proxy` Gateway in `agentgateway-system` and come from
+`agentgateway.dev/agentgateway`. A missing `observedGeneration` stops the
+run. The lifetime starts before the first file read. The command re-reads
+both files and Keycloak and submits a
+[JSON Patch](https://kubernetes.io/docs/reference/kubectl/generated/kubectl_patch/)
+for the tool expression. The patch tests the policy UID and resource version.
+A concurrent change during
+the read stops the update. A replacement or spec change between cycles
+stops the run. The temporary patch file contains directory data. Use a
+private temporary directory.
+
+Use 1–100 cycles and an interval from 5 seconds to half the lifetime. Timing
+is measured between cycle starts. Slow cycles run sequentially and can leave
+a gap in access. A read failure stops the command without extending the
+existing deadline. A write timeout has an uncertain outcome. If the deadline
+passes while submitting the patch, the command stops even if the API applied
+it. Inspect the policy and its status before restarting. A successful
+submission does not confirm rollout. On exit, grants last only until their deadline.
+
+On a disposable installation, repeat the verification below while the
+command runs. Change membership in Keycloak without manually reapplying a
+policy. Record how long both discovery and invocation take to change on
+each replica. Check that the same token regains access after restoration.
+Stop the test reader, confirm the command fails without advancing the
+deadline and verify that access ends on the gateway clock. Keep other
+policies, the shared cluster and production identities out of this check.
+
+### Verify on a local gateway
+
+Use a synthetic account on an isolated installation, with an access token that
+will outlive the policy. Keep the same token for steps 1 to 3. Use a short
+lifetime for the last refresh so the token stays valid until after expiry.
+
+1. With the example rule and a nested member, confirm that `tools/list` includes
+   `echo` and that `tools/call` returns the supplied test message.
+2. Remove the membership in Keycloak. Refresh the policy and wait for rollout.
+   Verify that discovery omits `echo` and the call is refused. Restore membership,
+   refresh again and check that both operations recover.
+3. Stop refreshing. Verify that the gateway clock has passed the deadline
+   while the token is valid. The tool must disappear and the
+   gateway must refuse the call.
+4. Separately, grant `get-env` to a second test group while keeping `echo`
+   available to the same user. Confirm both calls work with a fresh sign-in.
+   Keep the directory policy current. After the approval window, refresh the
+   access token and verify that it retains the original `auth_time`. Require
+   the specific fresh-sign-in refusal for `get-env` and a successful `echo`
+   with that valid token. An expired token or a failed list is inconclusive.
+   Keep the test response private.
+
+## Check a local model route
+
+Run the loopback example from the checkout with Python 3.11 or later.
+
+```sh
+python -m unittest discover -s tests -p model_route_test.py -v
+```
+
+The test starts two temporary HTTP listeners on the IPv4 loopback interface. One runs
+[`LocalRoute`](admin/model_route.py), the other simulates a text model. The adapter takes a
+[validated registry](../../docs/registry.md), a required authentication callback and a map of
+provider names to local ports. The callback validates a bearer credential and returns a
+`Scope(company, application, environment)` or `None`. Only the test supplies a lookup of
+synthetic identities. No user login or cluster is needed.
+
+A client sends `POST /v1/chat/completions` with a JSON body like this one.
+
+```json
+{"model":"summary","messages":[{"role":"user","content":"Summarize this note."}]}
+```
+
+The verified scope selects `summary-test` or `summary-live` in the example registry. The provider
+receives the deployment name, text messages and the boolean `stream` flag, plus an output
+limit when quotas are configured. By default
+the client receives one assistant reply under `summary`. Requests and non-streaming responses
+are limited to 256 KiB each. Both the client and provider sockets have a five-second
+I/O timeout by default. Set a positive value up to 300 seconds per operation. The timeout
+applies separately to each socket operation.
+
+The request needs one bearer credential, one JSON content type and one decimal content length.
+Use an uncompressed body. Invalid framing or a malformed alias returns 400, an unsupported
+media type returns 415, and a client body read timeout returns 408. An oversized upload returns
+413. For an early refusal the adapter finishes sending the error before briefly discarding
+in-flight bytes, without parsing them or contacting a provider.
+
+An unrecognized credential returns 401. A denied route returns 403 before contacting a provider.
+An unavailable verifier or unconfigured provider returns 503. Provider throttling returns 429
+with `provider_rate_limited`, an invalid provider reply returns 502, and a provider timeout returns
+504. The adapter makes one attempt and keeps credentials and provider diagnostics out of replies.
+
+### Stream text and cancel a local request
+
+Set `"stream": true` in the same JSON request with text messages and a content length.
+The local adapter uses the same identity and
+registration checks. To run the streaming example and its cancellation tests, use
+`python -m unittest discover -s tests -p model_stream_test.py -v`.
+
+The provider must send `text/event-stream` with one JSON `data:` line per event, a single
+choice at index zero and the exact deployment name. The client sees text deltas under the
+approved alias. For the first event only, the gateway converts an assistant delta with
+`"content": null` and no other fields besides the role into `{"role": "assistant"}`.
+This opening event must have no finish reason. Later text must be a string.
+A successful stream ends with a stop or length choice followed by
+`data: [DONE]`. Until the first valid event, failures use the HTTP statuses above. After that,
+an interrupted stream sends a JSON error event when possible and closes without a done marker.
+Treat any stream without the marker as incomplete.
+
+Allow 64 KiB per input line and 4 MiB each for the upstream and downstream event data.
+A stream has a 120-second deadline in addition to the socket timeouts. Keep the connection
+open for one request. Closing either the request side or the whole connection cancels the
+upstream connection, even while the provider is
+idle. The provider is responsible for stopping its own computation when that connection closes.
+
+Use only synthetic data on this local HTTP path. It installs no Kubernetes route, performs no
+Keycloak verification on its own and enforces no budgets. The deployed gateway still serves MCP.
+
+### Check shared model budgets locally
+
+Run `python -m unittest discover -s tests -p model_quota_test.py -v` from the checkout.
+The test starts two local adapters and a temporary Valkey container without network access.
+It uses the image pinned by the ratelimit module and removes the container after the run.
+
+For a local check, pass `quota=ValkeyQuota(evaluate, count_input, output_tokens)` to
+`LocalRoute`. Import the adapter from `modules.gateway.admin.model_quota`.
+
+- Supply a thread-safe, time-bounded Valkey `evaluate(script, numkeys, key, *args)` callable
+  returning an integer. Use the same dedicated store for every replica. Only a registration
+  digest, counts and a duration reach the store.
+- Supply a trusted `count_input(provider, deployment, messages)` function that includes the
+  model's message formatting. The fixture uses synthetic counts. Configure a positive output
+  allowance supported by the deployment. The adapter sends it as `max_tokens` and reserves
+  that amount plus the estimated input. Counts must fit the exact integer range 1 to 2^53 − 1.
+- The first accepted request opens a 60-second window shared by both modes and all aliases of
+  one company, application and environment. One atomic check reserves both budgets or neither.
+  A refusal returns 429 with `request_limit` or `token_limit` before the provider call.
+  A counter or store error returns 503 with `quota_unavailable`. A provider 429 keeps the
+  distinct `provider_rate_limited` code.
+
+An accepted reservation lasts until the window expires, including on a failed or cancelled call.
+If the store accepts a reservation but its reply is lost, the gateway returns 503 without calling
+the provider. The reservation can still count until expiry. Do not retry the store operation.
+These counts measure reservations. They do not measure actual generation or calculate charges.
+The provider must respect the output bound. Store loss or eviction loses reservations, so use
+a non-evicting store for this check. All replicas must use the same registry and counter rules.
+Without the adapter the local example only checks routing.
+The installed gateway's user and company limits are unchanged.
+
+### Correlate a local chat request
+
+Each chat POST gets a fresh ID. When the gateway sends a response it includes the ID in
+`X-Trace-Id`. The gateway puts the same ID in
+the provider's `traceparent` header and ignores client tracing headers. Pass a fast,
+thread-safe callback as `sink=` to `LocalRoute` to receive one local event when each POST ends.
+Without a sink the gateway still sends the IDs. No collector is installed or contacted.
+
+The event contains `trace_id`, `elapsed_ms`, `status` and `outcome`. After a successful
+lookup it also includes the registered company, application and environment. It omits
+headers, URLs, messages, replies and exception text. The status is null if no response
+headers were sent. Check the outcome even on 200. A stream can end with `provider_error`,
+`provider_timeout` or `client_disconnected` after the first token. Only `completed` means the
+gateway wrote the full result. A 429 distinguishes `request_limit` and `token_limit` from
+`provider_rate_limited`. Sink delivery is synchronous and best effort. A raised exception
+drops the event without repeating the call.
+
+Run `python -m unittest discover -s tests -p model_trace_test.py` from the repository root
+to check both modes against loopback providers.
+
 ## Limits
 
 Each user (`jwt.sub`) has a bucket of `user_burst` plus `user_requests_per_second` calls, refilled
@@ -153,7 +493,34 @@ those calls are counted in the shared count.
   from `--user-requests`, `--user-burst` and `--message-bytes`, else `[limits]` in
   `config/platform.local.toml`.
 - The registration probe uses a redirect URI no client may have, so even an open registration
-  would leave no client behind. It needs Python 3.11+ and nothing else, changes
+  would leave no client behind.
+- Tools marked for approval (decision 0021): the test server's `get-env` stays listed and is
+  refused to the acceptance client, whose tokens carry no `auth_time`, while `echo` is still
+  served. With `APPROVAL_COMPANY`, `APPROVAL_USERNAME` and `APPROVAL_PASSWORD` set for a test user
+  at a linked company, it also signs that user in as a client would (`kc_idp_hint`, `prompt=login`,
+  PKCE), checks that `get-env` is served with the fresh token, and signs in again to check that
+  the company asks again and `auth_time` is renewed. Without them that check is reported as not
+  run. The password is read from the environment only and never printed.
+  For a company on a separate Keycloak realm, pass its exact HTTPS realm URL
+  with `--company-issuer`. Otherwise the smoke check expects the company alias
+  as a realm on the platform identity host.
+
+  [Decision 0022](../../docs/decisions/0022-request-a-new-login-for-approval.md) explains why
+  the client sends the prompt alone. A zero-second age limit can reject a fresh sign-in
+  while the reply travels back to the broker. The gateway still checks `auth_time`.
+
+  For full approval acceptance, supply the three test-user settings and both
+  `--company-issuer https://login.example.invalid/realms/partner` and
+  `--approval-window 300`. Substitute the test company's actual issuer and the
+  installed `approval.max_age` in seconds (60 to 3600). Use a test realm whose
+  refresh lifetime exceeds that window. The check requests a second sign-in
+  immediately and requires another prompt at the company. It waits just beyond
+  the approval window, then requires a newly issued access token with the second
+  sign-in's original `auth_time`, a specific approval refusal and a successful
+  `echo`. Missing required inputs stop the
+  full run. A shorter smoke check can report skipped steps.
+
+The smoke check needs Python 3.11+ and nothing else, changes
 nothing, and takes about 90 seconds (it waits for a token to expire):
 
 ```sh

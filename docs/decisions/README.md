@@ -8,7 +8,7 @@ it. A decision is changed by a new record that supersedes the old one, never by 
 | [0001](0001-modules-and-profiles.md) | Everything is a module with a local and a cloud profile | Superseded in part by 0010 |
 | [0002](0002-settings-outside-git.md) | A user's settings never enter git | Accepted |
 | [0003](0003-one-gateway-streamable-http.md) | One gateway, Streamable HTTP, OAuth 2.1 | Accepted |
-| [0004](0004-tokens-checked-locally-exchanged-for-backends.md) | Tokens are checked locally and exchanged for backends | Superseded in part by 0011 |
+| [0004](0004-tokens-checked-locally-exchanged-for-backends.md) | Tokens are checked locally and exchanged for backends | Superseded in part by 0011 and 0023 |
 | [0005](0005-tenancy.md) | Companies, departments and teams | Accepted |
 | [0006](0006-built-for-thousands-of-users.md) | Built for thousands of users | Superseded in part by 0011 |
 | [0007](0007-identity-binds-the-company.md) | The platform's identity provider binds every user to one company | Accepted |
@@ -25,3 +25,6 @@ it. A decision is changed by a new record that supersedes the old one, never by 
 | [0018](0018-egress-per-workload.md) | Each workload may reach only what it needs | Superseded in part by 0019 |
 | [0019](0019-port-443-outside-the-cluster.md) | Workloads that reach outside the cluster get TCP 443 outside the private ranges only | Accepted |
 | [0020](0020-mutual-tls-between-the-gateway-and-its-backends.md) | The gateway and its backends use mutual TLS, with a TLS sidecar per backend and an internal CA | Accepted |
+| [0021](0021-tools-marked-for-approval-need-a-fresh-sign-in.md) | Tools marked for approval need a fresh sign-in | Superseded in part by 0022 |
+| [0022](0022-request-a-new-login-for-approval.md) | Request a new login for approval | Accepted |
+| [0023](0023-group-paths-in-access-tokens.md) | Include a snapshot of group paths in access tokens | Accepted |
