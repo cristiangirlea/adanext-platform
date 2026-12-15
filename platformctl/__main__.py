@@ -5,6 +5,7 @@
   python -m platformctl flux [--settings FILE] [--modules DIR] [--out FILE]
                                                    # validate; print or write the Flux install objects
   python -m platformctl check-settings FILE [--modules DIR]        # validate one settings file
+  python -m platformctl catalog FILE --inventory FILE [--settings FILE] [--format routes|ada] [--out FILE]
   python -m platformctl permissions POLICY --directory FILE --company NAME --subject ID --server NAME
                                 (--list | --tool NAME)             # evaluate a proposed group policy
   python -m platformctl registry list FILE                           # show registered applications
@@ -22,7 +23,7 @@ import os
 import sys
 import tempfile
 
-from . import contract, install, permissions, registry, settings, values
+from . import catalog, contract, install, permissions, registry, settings, values
 from .common import DEFAULT_MODULES, DEFAULT_SETTINGS, Invalid, load_toml
 
 
@@ -102,6 +103,14 @@ def main(argv=None):
     r = sub.add_parser("check-rendered", allow_abbrev=False,
                        help="check a kustomize build (stdin) of a module's profile")
     r.add_argument("module", help="the module's folder, whose module.toml lists its values")
+    cat = sub.add_parser("catalog", help="render approved server routes or read-only client settings",
+                         allow_abbrev=False)
+    cat.add_argument("catalog")
+    cat.add_argument("--inventory", required=True, help="release manifests as a Kubernetes JSON List")
+    cat.add_argument("--format", choices=("routes", "ada"), default="routes")
+    cat.add_argument("--settings", default=DEFAULT_SETTINGS)
+    cat.add_argument("--modules")
+    cat.add_argument("--out")
     p = sub.add_parser("permissions", help="evaluate group rules locally", allow_abbrev=False)
     p.add_argument("policy", help="TOML group rules")
     p.add_argument("--directory", required=True, help="TOML directory snapshot")
@@ -148,10 +157,15 @@ def main(argv=None):
         if args.cmd == "check-settings":
             print(f"check-settings: {args.settings} is valid")
         else:
-            rendered = values.render(loaded) if args.cmd == "values" else install.render(loaded, modules)
-            if args.out:
-                # One destination for the check and the write.
-                out = os.path.normpath(args.out)
+            out = os.path.normpath(args.out) if args.out else None
+            if args.cmd == "catalog":
+                rendered = catalog.render(args.catalog, args.inventory, loaded["cluster"]["domain"], args.format)
+                if out and os.path.exists(out) and any(
+                        os.path.samefile(out, p) for p in (args.catalog, args.inventory)):
+                    raise Invalid("choose an output file separate from the catalog and inventory")
+            else:
+                rendered = values.render(loaded) if args.cmd == "values" else install.render(loaded, modules)
+            if out:
                 if os.path.exists(out) and os.path.samefile(out, args.settings):
                     raise Invalid(f"--out {out} is the settings file; write the output elsewhere")
                 write_atomically(out, rendered)

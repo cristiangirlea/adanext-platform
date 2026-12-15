@@ -1,0 +1,20 @@
+# Only include tools the operator has verified to be read-only.
+[[servers]]
+name = "health"
+namespace = "operations"
+service = "health"
+deployment = "health"
+container = "server"
+image = "registry.example.invalid/ops/health@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+approved = true
+optional = true
+effect = "read"
+tools = ["service_health"]
+
+[servers.contracts.service_health]
+description = "Read requests, failures and p95 latency in milliseconds for one service over the last five minutes."
+unsigned = ["requests", "failures", "p95_ms", "window_minutes"]
+booleans = []
+[servers.contracts.service_health.choices]
+service = ["checkout", "billing"]
+status = ["healthy", "degraded", "no-data"]
