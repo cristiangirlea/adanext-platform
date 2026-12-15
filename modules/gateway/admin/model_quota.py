@@ -60,13 +60,18 @@ class ValkeyQuota:
         count(self.output_tokens)
 
     def admit(self, route, messages):
+        refusal, _ = self.reserve(route, messages)
+        return refusal
+
+    def reserve(self, route, messages):
+        """Return the decision and the input count used for that single attempt."""
         requests = count(route["requests_per_minute"])
         tokens = count(route["tokens_per_minute"])
         inputs = count(self.count_input(route["provider"], route["deployment"], messages))
         cost = inputs + self.output_tokens
         if cost > tokens:
-            return "token_limit"
+            return "token_limit", inputs
         result = self.evaluate(RESERVE, 1, registration_key(route), requests, tokens, cost, WINDOW_SECONDS)
         if type(result) is not int or result not in (0, 1, 2):
             raise ValueError("invalid quota response")
-        return (None, "request_limit", "token_limit")[result]
+        return (None, "request_limit", "token_limit")[result], inputs

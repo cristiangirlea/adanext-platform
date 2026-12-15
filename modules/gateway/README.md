@@ -397,18 +397,42 @@ For a local check, pass `quota=ValkeyQuota(evaluate, count_input, output_tokens)
   that amount plus the estimated input. Counts must fit the exact integer range 1 to 2^53 − 1.
 - The first accepted request opens a 60-second window shared by both modes and all aliases of
   one company, application and environment. One atomic check reserves both budgets or neither.
-  A refusal returns 429 with `request_limit` or `token_limit` before the provider call.
+  A refusal returns 429 with `request_limit` or `token_limit` before generation.
   A counter or store error returns 503 with `quota_unavailable`. A provider 429 keeps the
   distinct `provider_rate_limited` code.
 
 An accepted reservation lasts until the window expires, including on a failed or cancelled call.
-If the store accepts a reservation but its reply is lost, the gateway returns 503 without calling
-the provider. The reservation can still count until expiry. Do not retry the store operation.
+If the store accepts a reservation but its reply is lost, the gateway returns 503 without starting
+generation. The reservation can still count until expiry. Do not retry the store operation.
 These counts measure reservations. They do not measure actual generation or calculate charges.
 The provider must respect the output bound. Store loss or eviction loses reservations, so use
 a non-evicting store for this check. All replicas must use the same registry and counter rules.
 Without the adapter the local example only checks routing.
 The installed gateway's user and company limits are unchanged.
+
+### Compare a local model's input estimate with its usage report
+
+For a single trusted llama.cpp deployment, pass
+`LlamaCppCounter(provider, deployment, port)` from `modules.gateway.admin.model_route`
+as the quota's `count_input`. Match all three values to the registry route and local provider
+port. The counter's `timeout=` sets the limit in seconds for each socket operation.
+The default is five seconds. Allow longer for a cold start. This places no overall
+deadline on the count request.
+Use only synthetic messages. Even a request denied by the budget sends its messages to the
+local count endpoint and can load the model. The endpoint receives no client credentials.
+
+Verify the model and template before use. Compare `POST /v1/messages/count_tokens` with
+`usage.prompt_tokens` from chat completions for representative messages. A missing or
+invalid count stops the call with `quota_unavailable`. There is no fallback estimate.
+
+With this counter, an accepted reservation adds `reserved` to the local event. Its
+`input_tokens` and `output_tokens` are the count and allowance. On completion, a valid
+provider report adds `reported` with the corresponding actual counts. Streaming asks for
+one optional usage event after the final choice and before `[DONE]`. The gateway consumes
+it locally. Missing or invalid numbers leave `reported` absent. Compare the two sets of
+counts to spot drift. Reports never change a reservation or appear in client responses.
+
+Run `python -m unittest discover -s tests -p model_usage_test.py` for the loopback fixtures.
 
 ### Correlate a local chat request
 
