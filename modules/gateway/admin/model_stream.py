@@ -99,9 +99,10 @@ def chunk(raw, deployment, alias, *, first=False):
     return b"data: " + encode(data) + b"\n\n", reason
 
 
-def frames(response, deployment, alias):
+def frames(response, deployment, alias, trace=None):
     # Hold the last choice until the provider confirms completion.
     final = None
+    trailer = False
     left = MAX_STREAM
     for index, raw in enumerate(events(response)):
         if raw == b"[DONE]":
@@ -110,7 +111,14 @@ def frames(response, deployment, alias):
             yield final + DONE
             return
         if final is not None:
-            raise ValueError("extra choice after finish")
+            if trace is None or trace.reserved is None or trailer:
+                raise ValueError("extra choice after finish")
+            item = decode(raw)
+            if item.get("model") != deployment or item.get("choices") != [] or "usage" not in item:
+                raise ValueError("expected a final usage report")
+            trace.usage(item["usage"])
+            trailer = True
+            continue
         frame, reason = chunk(raw, deployment, alias, first=index == 0)
         left -= len(frame)
         if left < len(DONE):
@@ -140,7 +148,7 @@ def serve_stream(handler, port, payload, deployment, alias):
                             return
                     if response.status != 200 or response.headers.get_content_type() != "text/event-stream":
                         raise ValueError("unexpected provider response")
-                    for frame in frames(response, deployment, alias):
+                    for frame in frames(response, deployment, alias, handler.trace):
                         if cancelled.is_set():
                             handler.trace.outcome = "client_disconnected"
                             return

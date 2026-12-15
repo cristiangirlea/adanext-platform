@@ -1,9 +1,10 @@
-"""One local outcome per chat POST, using only gateway-owned metadata."""
+"""One local outcome per chat POST, with scoped metadata and optional token counts."""
 from dataclasses import dataclass, field
 import secrets
 import time
 
 from platformctl.registry import SCOPE
+from .model_quota import MAX_COUNT
 
 
 def random_id(size):
@@ -20,6 +21,20 @@ class Trace:
     status: int | None = None
     outcome: str | None = None
     scope: dict = field(default_factory=dict)
+    reserved: dict | None = None
+    reported: dict | None = None
+
+    def usage(self, report):
+        if self.reserved is None or not isinstance(report, dict):
+            return
+        inputs = report.get("prompt_tokens")
+        outputs = report.get("completion_tokens")
+        if type(inputs) is not int or type(outputs) is not int:
+            return
+        total = report.get("total_tokens", inputs + outputs)
+        if (type(total) is int and total == inputs + outputs and total <= MAX_COUNT
+                and inputs > 0 and outputs >= 0):
+            self.reported = {"input_tokens": inputs, "output_tokens": outputs}
 
     def resolved(self, route):
         self.scope = {key: route[key] for key in SCOPE}
@@ -34,6 +49,10 @@ class Trace:
         elapsed = int((time.monotonic() - self.started) * 1000)
         event = {**self.scope, "trace_id": self.trace_id, "status": self.status,
                  "outcome": self.outcome or "internal_error", "elapsed_ms": elapsed}
+        if self.reserved is not None:
+            event["reserved"] = self.reserved
+        if self.outcome == "completed" and self.reported is not None:
+            event["reported"] = self.reported
         try:
             sink(event)
         except Exception:

@@ -18,6 +18,7 @@ from .model_trace import Trace
 LOOPBACK = "127.0.0.1"
 CHAT = "/v1/chat/completions"
 MAX_BODY = 256 * 1024
+MAX_COUNT_BODY = 8192
 IO_TIMEOUT = 5.0
 CLOSE_GRACE = 0.2
 
@@ -74,8 +75,39 @@ def parse_chat(raw):
     return obj["model"], messages, obj.get("stream", False)
 
 
-def completion(raw, deployment, alias):
-    obj = decode(raw)
+@dataclass(frozen=True)
+class LlamaCppCounter:
+    """Use one verified loopback deployment's chat template and tokenizer."""
+    provider: str
+    deployment: str
+    port: int
+    timeout: float = IO_TIMEOUT
+
+    def __post_init__(self):
+        if type(self.port) is not int or not 1 <= self.port <= 65535:
+            raise ValueError("expected a local provider port")
+        if type(self.timeout) not in (int, float) or not 0 < self.timeout <= 300:
+            raise ValueError("expected an I/O timeout in (0, 300] seconds")
+
+    def __call__(self, provider, deployment, messages):
+        if (provider, deployment) != (self.provider, self.deployment):
+            raise ValueError("unconfigured token counter")
+        body = encode({"model": deployment, "messages": messages})
+        with closing(HTTPConnection(LOOPBACK, self.port, timeout=self.timeout)) as upstream:
+            upstream.request("POST", "/v1/messages/count_tokens", body, {"Content-Type": "application/json"})
+            with upstream.getresponse() as response:
+                if response.status != 200 or response.headers.get_content_type() != "application/json":
+                    raise ValueError("count unavailable")
+                raw = response.read(MAX_COUNT_BODY + 1)
+                if len(raw) > MAX_COUNT_BODY or response.length:
+                    raise ValueError("unexpected count response size")
+                result = decode(raw)
+                if set(result) != {"input_tokens"}:
+                    raise ValueError("unexpected count result")
+                return result["input_tokens"]
+
+
+def completion(obj, deployment, alias):
     choices = obj.get("choices")
     if obj.get("model") != deployment or not isinstance(choices, list) or len(choices) != 1:
         raise ValueError("unexpected provider result")
@@ -234,8 +266,11 @@ class ChatHandler(BaseHTTPRequestHandler):
             self.trace.resolved(route)
             payload = {"model": route["deployment"], "messages": messages, "stream": streaming}
             quota = self.server.quota
+            measured = quota is not None and isinstance(quota.count_input, LlamaCppCounter)
             if quota is not None:
                 payload["max_tokens"] = quota.output_tokens
+                if measured and streaming:
+                    payload["stream_options"] = {"include_usage": True}
             request = encode(payload)
         except TimeoutError:
             # A timed-out buffered reader cannot be read again.
@@ -251,12 +286,19 @@ class ChatHandler(BaseHTTPRequestHandler):
         if len(request) > MAX_BODY:
             return self.fail(413, "request_too_large")
         if quota is not None:
+            if measured and quota.count_input.port != port:
+                return self.fail(503, "quota_unavailable")
             try:
-                refusal = quota.admit(route, messages)
+                if measured:
+                    refusal, inputs = quota.reserve(route, messages)
+                else:
+                    refusal = quota.admit(route, messages)
             except Exception:
                 return self.fail(503, "quota_unavailable")
             if refusal is not None:
                 return self.fail(429, refusal)
+            if measured:
+                self.trace.reserved = {"input_tokens": inputs, "output_tokens": quota.output_tokens}
         if streaming:
             from .model_stream import serve_stream
             return serve_stream(self, port, request, route["deployment"], alias)
@@ -279,7 +321,9 @@ class ChatHandler(BaseHTTPRequestHandler):
                     raw = response.read(MAX_BODY + 1)
                     if len(raw) > MAX_BODY or response.length:
                         raise ValueError("unexpected response size")
-                    body = encode(completion(raw, deployment, alias))
+                    obj = decode(raw)
+                    body = encode(completion(obj, deployment, alias))
+                    self.trace.usage(obj.get("usage"))
                     if len(body) > MAX_BODY:
                         raise ValueError("reply too large")
         except TimeoutError:
