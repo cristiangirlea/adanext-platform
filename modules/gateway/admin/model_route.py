@@ -30,6 +30,10 @@ class Scope:
     environment: str
 
 
+class ScopeDenied(Exception):
+    """The authenticated caller has no matching application binding."""
+
+
 def unique_object(pairs):
     result = dict(pairs)
     if len(result) != len(pairs):
@@ -204,6 +208,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             return self.fail(401, "unauthenticated")
         try:
             scope = self.server.authenticate(credentials[0].split(" ", 1)[1])
+        except ScopeDenied:
+            return self.fail(403, "route_denied")
         except Exception:
             return self.fail(503, "identity_unavailable")
         if not isinstance(scope, Scope):
