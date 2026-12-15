@@ -170,6 +170,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   routes ordinary or streaming text to a loopback provider. It supports cancellation, request
   tracing and optional shared per-application reservations against the registered budgets.
   It requires a caller verifier and runs separately from the installed gateway.
+- `python -m platformctl catalog` checks the approved [read-only server catalog](docs/catalog.md)
+  against the release inventory. Each run writes either gateway route resources or an Ada
+  `mcp_servers` settings fragment. The command works offline and leaves deployment to the operator.
 
 ### Changed
 
