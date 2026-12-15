@@ -170,6 +170,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   routes ordinary or streaming text to a loopback provider. It supports cancellation, request
   tracing and optional shared per-application reservations against the registered budgets.
   It requires a caller verifier and runs separately from the installed gateway.
+- The [local model adapter](modules/gateway/README.md#bind-a-workload-to-an-application)
+  can bind a verified workload to one registered application and environment. The operator
+  supplies the token verifier and configures the issuer, audience, subject, client and company.
 - `python -m platformctl catalog` checks the approved [read-only server catalog](docs/catalog.md)
   against the release inventory. Each run writes either gateway route resources or an Ada
   `mcp_servers` settings fragment. The command works offline and leaves deployment to the operator.
