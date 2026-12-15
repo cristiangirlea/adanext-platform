@@ -170,6 +170,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   routes ordinary or streaming text to a loopback provider. It supports cancellation, request
   tracing and optional shared per-application reservations against the registered budgets.
   It requires a caller verifier and runs separately from the installed gateway.
+- The [local chat adapter](modules/gateway/README.md#compare-a-local-models-input-estimate-with-its-usage-report)
+  can count a formatted prompt with llama.cpp before reserving quota. Its local event
+  shows the reservation and any valid usage report separately for ordinary and streamed replies.
 - The [local model adapter](modules/gateway/README.md#bind-a-workload-to-an-application)
   can bind a verified workload to one registered application and environment. The operator
   supplies the token verifier and configures the issuer, audience, subject, client and company.
