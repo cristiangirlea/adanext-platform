@@ -315,6 +315,44 @@ An unavailable verifier or unconfigured provider returns 503. Provider throttlin
 with `provider_rate_limited`, an invalid provider reply returns 502, and a provider timeout returns
 504. The adapter makes one attempt and keeps credentials and provider diagnostics out of replies.
 
+### Bind a workload to an application
+
+Use `WorkloadBindings` as the authentication callback when the local adapter serves
+registered workloads. The operator supplies a thread-safe token verifier and binds each
+subject from a trusted issuer to one client and one registered scope. For example, with
+the [example registry](../../config/registry.example.toml) already loaded as `registry`:
+
+```python
+from modules.gateway.admin.model_identity import Binding, WorkloadBindings
+from modules.gateway.admin.model_route import LocalRoute, Scope
+
+def model_server(registry, verify_workload, ports):
+    authenticate = WorkloadBindings(
+        registry, [Binding("worker-001", "notes-client", Scope("acme", "notes", "test"))],
+        verify=verify_workload, issuer="https://auth.example.invalid/realms/workloads",
+        audience="https://models.example.invalid",
+    )
+    return LocalRoute(registry, authenticate, ports)
+```
+
+The verifier runs on every request. It must validate the signature against the trusted
+issuer's keys, token type, validity period and eligibility as a workload credential
+before returning a dictionary of claims. Return `None` for invalid credentials and raise
+on verifier outage. Never pass decoded, unverified claims. Use a dedicated model audience
+separate from MCP. This helper installs no keys, issuer or Kubernetes policy.
+
+The adapter requires the configured issuer (`iss`) and a single exact audience (`aud`,
+a string or one-element list). Missing or malformed identity claims return 401. For
+verified identities, the subject (`sub`), authorized client (`azp`) and `company` must
+match one binding. An unbound identity returns 403 before quota or provider work.
+Only the binding selects the application and environment. The registry still checks
+the requested alias. Use a separate subject for each environment.
+
+Startup rejects an empty binding list, duplicate subjects and unregistered scopes.
+Build a new adapter with the same registry snapshot used to validate the bindings
+when registrations or bindings change. Run the local fixture checks with
+`python -m unittest discover -s tests -p model_identity_test.py`.
+
 ### Stream text and cancel a local request
 
 Set `"stream": true` in the same JSON request with text messages and a content length.
