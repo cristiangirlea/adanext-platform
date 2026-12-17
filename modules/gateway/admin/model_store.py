@@ -17,7 +17,10 @@ def reservation(script, numkeys, key, requests, tokens, cost, seconds):
     if (script != RESERVE or count(numkeys) != 1 or count(seconds) != WINDOW_SECONDS
             or not isinstance(key, str) or not re.fullmatch(r"model-quota:v1:[0-9a-f]{64}", key)):
         raise ValueError("expected a model quota reservation")
-    parts = ("EVAL", RESERVE, 1, key, count(requests), count(tokens), count(cost), WINDOW_SECONDS)
+    return _command(("EVAL", RESERVE, 1, key, count(requests), count(tokens), count(cost), WINDOW_SECONDS))
+
+
+def _command(parts):
     result = bytearray(f"*{len(parts)}\r\n", "ascii")
     for value in parts:
         data = str(value).encode("ascii")
@@ -64,9 +67,9 @@ class QuotaStore:
         """Check store reachability without touching any registration."""
         self._exchange(b"*1\r\n$4\r\nPING\r\n", {b"+PONG\r\n": None})
 
-    def _exchange(self, payload, replies):
+    def _exchange(self, payload, replies, *, timeout=None):
         limit = max(map(len, replies))
-        deadline = time.monotonic() + self.timeout
+        deadline = time.monotonic() + (self.timeout if timeout is None else timeout)
         with socket.socket(self.family, socket.SOCK_STREAM) as raw:
             raw.settimeout(remaining(deadline))
             raw.connect(self.endpoint)
