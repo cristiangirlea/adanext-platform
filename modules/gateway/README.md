@@ -381,6 +381,56 @@ The store has its own five-second deadline.
 
 This process does not install a cluster route, a key publisher or a store.
 
+### Build a local model service image
+
+This optional Linux amd64 image runs the loopback service as UID and GID 65532.
+It needs the same registry, signing snapshot, provider and quota store as the process above.
+Keep the provider in the same private network namespace. A published container port alone
+cannot reach the loopback listener.
+
+Use a clean checkout, Python 3.11 or later and a new scratch directory outside the
+repository on a filesystem that supports hard links. Use regular input files without links.
+In Bash, set `scratch` to its absolute path. First obtain the base and four
+[hash-pinned wheels](admin/model-image/requirements.txt) on a connected machine.
+Skip this step if the same inputs are already available.
+
+```sh
+docker pull --platform linux/amd64 python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+python -m pip download --only-binary=:all: --require-hashes --no-deps \
+  --platform manylinux_2_34_x86_64 --platform manylinux2014_x86_64 \
+  --implementation cp --python-version 3.12 --abi cp312 --abi abi3 \
+  -r modules/gateway/admin/model-image/requirements.txt -d "$scratch/wheels"
+```
+
+The remaining steps use the local Docker builder with the base cached. Use the generated
+archive as the build context. It contains only the recipe, lock, verified wheels and
+runtime sources. The helper prints its SHA-256 digest and refuses to replace an archive.
+
+```sh
+python -m modules.gateway.admin.model_image "$scratch/wheels" "$scratch/context.tar"
+docker build --pull=false --network=none --platform=linux/amd64 \
+  --iidfile "$scratch/image.id" - < "$scratch/context.tar"
+```
+
+Place `service.toml` and its referenced files in a dedicated directory outside the
+checkout. Give the service user read access. Set `config` to that directory's absolute
+path. Use relative paths inside the configuration. The image contains no operator settings.
+Start a private instance with no external network or published ports.
+
+```sh
+docker run --rm --pull=never --network none --read-only --cap-drop ALL \
+  --security-opt no-new-privileges --pids-limit 48 --memory 256m \
+  --mount "type=bind,source=$config,target=/config,readonly" "$(cat "$scratch/image.id")"
+```
+
+For this isolated check, use a loopback store address and a dedicated TLS server name.
+The process stays unready until its dependencies are available. Start trusted test fixtures
+in the same network namespace using `--network container:<service-id>`. Keep the store's
+server key and the issuer's signing key outside the service mount. Run the chat client in
+that namespace and confirm that a second request against a one-request window gets
+`request_limit`. Stop the service with `docker stop --time 16 <service-id>`.
+This procedure creates no cluster resources and publishes no image.
+
 ### Bind a workload to an application
 
 Use `WorkloadBindings` as the authentication callback when the local adapter serves
