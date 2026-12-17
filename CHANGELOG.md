@@ -186,6 +186,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The [local model service](modules/gateway/README.md#run-a-local-model-service) serves one
   configured deployment on loopback from a TOML file. It connects workload bindings,
   token counting and shared quotas, with liveness and readiness checks and bounded shutdown.
+- [Offline image packaging](modules/gateway/README.md#build-a-local-model-service-image)
+  prepares a Linux amd64 build context for the local model service. The image runs as an
+  unprivileged user and supports a read-only filesystem.
+- Operators run the [signing-key publisher](modules/gateway/README.md#publish-model-signing-keys-from-a-realm)
+  to fetch public keys over HTTPS from a configured Keycloak realm, once or on a timer.
+  Failed updates preserve the previous model service snapshot and its original timestamp.
 - `python -m platformctl catalog` checks the approved [read-only server catalog](docs/catalog.md)
   against the release inventory. Each run writes either gateway route resources or an Ada
   `mcp_servers` settings fragment. The command works offline and leaves deployment to the operator.
