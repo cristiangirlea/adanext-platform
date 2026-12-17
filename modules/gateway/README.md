@@ -482,7 +482,7 @@ python -m modules.gateway.tests.workload_tokens
 
 A trusted operator must publish a read-only local JSON file for the configured issuer.
 Fetch its public keys from the trusted issuer on a timer, verify the issuer connection,
-then atomically replace the file. The adapter does not install a publisher. Write only
+then atomically replace the file. The [publisher below](#publish-model-signing-keys-from-a-realm) can do this. Write only
 these fields and never copy private keys or tokens.
 
 | Field | Required value |
@@ -524,6 +524,43 @@ between the verifier and the adapter. Run
 `python -m unittest discover -s tests -p model_keys_test.py` for the standard-library
 snapshot and outage tests. The signed acceptance above uses temporary RSA keys.
 Neither command changes an installed gateway.
+
+### Publish model signing keys from a realm
+
+Use one trusted publisher per realm, separate from the model service. Run it from
+the checkout in the same kind of isolated Python environment as the verifier.
+It needs read access to a trusted CA bundle for the issuer and exclusive write access
+to a dedicated local directory. Create that directory first. Use the same user for
+the publisher and reader on Unix, since the replacement file is private.
+
+```sh
+python -m modules.gateway.admin.model_publisher \
+  https://issuer.example.invalid/realms/workloads issuer-ca.crt snapshot-dir --watch
+```
+
+Set `identity.snapshot` to the reader's path to `snapshot-dir/keys.json`. Mount the
+directory read-only in a service container so atomic replacements become visible.
+A single-file mount can keep the earlier file. Do not mount the publisher's CA bundle
+or grant the model process write access to the snapshot directory.
+
+The operator supplies the exact HTTPS realm issuer. The publisher requests only its
+`/protocol/openid-connect/certs` endpoint with server name and chain verification.
+It sends no credentials and follows no redirects. It reads at most 256 KiB of key data
+and rejects a fetch or validation taking over five seconds. The socket timeout bounds
+individual I/O operations. It does not impose a hard deadline on DNS resolution.
+Only public RS256 signing fields enter the snapshot. Standard certificate metadata is
+discarded. Retain the old and new signing keys at the issuer during rotation.
+
+Without `--watch` the command runs once and exits nonzero on failure. With it, the first
+attempt runs immediately and the next runs five minutes after each attempt. A failed
+fetch, invalid set or failed replacement leaves the previous file and timestamp in place.
+An existing file must belong to this issuer and have an older timestamp. Check file
+ownership, issuer and clock if refresh fails. Use Ctrl+C to stop the publisher.
+
+Publisher and service refresh independently. Follow [decision 0011](../../docs/decisions/0011-signing-keys-refreshed-on-a-timer.md)
+and confirm every reader has loaded the new key before activating it. Keep the old key
+published until its last token expires. A failed publisher cannot extend the reader's
+15-minute freshness window. Readers can recover at the next successful reload.
 
 ### Stream text and cancel a local request
 

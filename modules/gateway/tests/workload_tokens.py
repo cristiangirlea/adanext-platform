@@ -1,16 +1,26 @@
 """Offline acceptance of signed workload tokens with temporary RSA keys."""
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from ipaddress import ip_address
 import json
 from pathlib import Path
+import ssl
+import subprocess
+import sys
 import tempfile
+import threading
 import time
 import unittest
 
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 import jwt
 
 from modules.gateway.admin.model_identity import Binding, WorkloadBindings
 from modules.gateway.admin.model_route import Scope, ScopeDenied
-from modules.gateway.admin.model_verifier import workload_verifier
+from modules.gateway.admin.model_publisher import publish, selected
+from modules.gateway.admin.model_verifier import public_keys, workload_verifier
 from platformctl.registry import load
 
 
@@ -48,6 +58,75 @@ class WorkloadTest(unittest.TestCase):
         claims = dict(iss=ISSUER, aud=AUDIENCE, azp="notes-client", company="acme",
                       sub="worker-1", iat=self.now - 60, exp=self.now + 300, typ="Bearer", kind="workload")
         return jwt.encode(claims | changes, pair[0], algorithm="RS256", headers={"kid": pair[1]["kid"]})
+
+    def test_publisher_validates_overlap_before_activation_and_retirement(self):
+        old, new = self.first[1], self.second[1]
+
+        def update(age, *entries):
+            keys = selected({"keys": list(entries)}, public_keys)
+            publish(self.path.parent, ISSUER, keys, self.now - age)
+            self.assertTrue(self.keys.refresh())
+
+        update(600, dict(old, x5c=["fixture"]))
+        self.assertEqual(self.auth(self.token(self.first)), SCOPE)
+        self.assertIsNone(self.auth(self.token(self.second)))
+        previous = self.path.read_bytes()
+        for bad in (dict(new, kid=old["kid"]), dict(new, n="AQAB")):
+            with self.assertRaises((ValueError, jwt.InvalidKeyError)):
+                update(500, old, bad)
+            self.assertEqual(self.path.read_bytes(), previous)
+        update(300, old, new)
+        self.assertEqual(self.auth(self.token(self.first)), SCOPE)
+        self.assertEqual(self.auth(self.token(self.second)), SCOPE)
+        update(60, new)
+        self.assertIsNone(self.auth(self.token(self.first)))
+        self.assertEqual(self.auth(self.token(self.second)), SCOPE)
+
+    def test_cli_fetches_https_keys_for_a_signed_workload(self):
+        body = json.dumps({"keys": [self.first[1]]}).encode()
+
+        class Realm(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "fixture")])
+        now = datetime.now(timezone.utc)
+        cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+                .serial_number(x509.random_serial_number()).not_valid_before(now - timedelta(minutes=5))
+                .not_valid_after(now + timedelta(minutes=15))
+                .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ip_address("127.0.0.1"))]), False)
+                .sign(key, hashes.SHA256()))
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        ca, private = folder / "realm.crt", folder / "realm.key"
+        ca.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+        private.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                              serialization.NoEncryption()))
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(ca, private)
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Realm))
+        server.socket = tls.wrap_socket(server.socket, server_side=True)
+        worker = threading.Thread(target=server.serve_forever)
+        worker.start()
+        self.addCleanup(worker.join)
+        self.addCleanup(server.shutdown)
+        issuer = f"https://127.0.0.1:{server.server_port}/realms/test"
+        command = [sys.executable, "-B", "-m", "modules.gateway.admin.model_publisher",
+                   issuer, str(ca), str(self.path.parent)]
+        result = subprocess.run(command, capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stderr, b"")
+        self.assertEqual(result.stdout.strip(), b"Signing keys published.")
+        keys = workload_verifier(self.path, issuer=issuer, audience=AUDIENCE)
+        self.assertTrue(keys.refresh())
+        self.assertEqual(keys(self.token(self.first, iss=issuer))["sub"], "worker-1")
+        self.assertIsNone(keys(self.token(self.second, iss=issuer)))
 
     def test_require_audience_and_a_valid_credential(self):
         with self.assertRaises(ValueError):
