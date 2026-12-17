@@ -61,3 +61,44 @@ provider. They do not measure a model's ability to select the relevant passage.
 ```sh
 python -m unittest discover -s tests -p guide_test.py -v
 ```
+
+## Compare model changes
+
+Use an isolated test workload on the same local service as above. The
+[evaluation](evaluate_guide.py) makes up to 16 ordinary requests in sequence. It sends
+two questions per passage and eight related questions the collection cannot answer.
+It spends the workload's normal request and token budgets, including the output
+allowance on each accepted call. Allow enough time for any previous quota window to
+expire. The command does not install or start a model.
+
+```sh
+python -m examples.evaluate_guide "$MODEL_PORT" summary
+```
+
+Record the checkout revision, approved model revision and serving settings alongside
+the report. Repeat with the same cases, passages, prompt and provider settings when
+comparing models. Keep the model fixed when comparing prompts. Use the same warm-up
+procedure for both runs. The JSON report omits questions, responses and trace IDs.
+
+| Outcome | Meaning |
+| --- | --- |
+| `correct_selection` | Both the quote and section match the expected passage. |
+| `wrong_selection` | Another approved passage was selected. |
+| `missed_answer` | The application abstained on an answerable question. |
+| `correct_abstention` | The application abstained when the guide lacked an answer. |
+| `unsupported_answer` | The application selected a passage for an unsupported question. |
+| `invalid_evidence` | The answer has an invalid shape, trace ID or quote and source pair. |
+
+The score measures the application. An unrecognized model reply becomes an abstention
+just as it does in the guide CLI. Use new questions to assess generalization.
+
+- Exit 0 (`passed`) requires eight correct selections and eight correct abstentions.
+- Exit 2 (`mismatch`) means all cases ran and at least one result was incorrect.
+- Exit 1 (`incomplete`) on a client error stops at the first failure without retrying.
+  Compare `completed` with `total` before using the counts. Invalid command usage,
+  missing credentials or an invalid case set can instead produce a one-line diagnostic.
+
+`median_ms` covers completed requests only, including the first call and any model
+startup it triggered. It is null if no request completed. Run the deterministic checks
+with `python -m unittest discover -s tests -p guide_eval_test.py`. They use a controlled
+provider and require no model.
