@@ -33,6 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   let you preview a shared MCP route with `python -m platformctl workstation FILE`.
   The command prints loopback addresses from a TOML file without installing a gateway.
   The isolated gateway check can use the same file with its synthetic inventory server.
+- [Client transport conversion](modules/gateway/README.md#switch-a-standalone-client-registration)
+  prepares an HTTP registration from one standalone JSON or TOML stdio file. Keep the
+  workstation profile, both files and the conversion receipt unchanged to restore the
+  original bytes. Both commands write new files in a directory that supports hard links.
 - `python -m platformctl flux` (or `make flux`), which writes the Flux objects that install the
   enabled modules from a pinned tag or commit, each after the modules it needs. The settings gain
   a required `[source]` table with the repository URL and that tag or commit.
