@@ -802,6 +802,42 @@ None.
   README).
 - `cloud`: not yet; it comes with the cloud layer.
 
+## Check a workstation gateway in isolation
+
+Run this check from the checkout root with Python 3.11 or later and a **local** Docker
+engine for Linux amd64. It exercises a standalone gateway with a synthetic read-only
+inventory tool. It needs no cluster, installed MCP server, client configuration,
+model or sign-in. It uses two pinned images. If necessary, fetch them first.
+
+```sh
+docker pull cr.agentgateway.dev/agentgateway:v1.8.1@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695
+docker pull docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+python modules/gateway/tests/workstation.py
+```
+
+[The runner](tests/workstation.py) uses cached images only. It starts the gateway with
+networking disabled and shares that network namespace with a non-root
+[Python fixture](tests/workstation_probe.py). The two containers use read-only root
+filesystems and publish no ports. Both clients, the tool server, and the gateway's
+data, administration, metrics and readiness listeners are confined to loopback.
+The gateway receives a digest of a random per-run value. The clients receive the
+value through standard input. The fixture checks that the backend receives no
+Authorization header.
+
+Both clients initialize independent Streamable HTTP sessions at `/inventory/mcp`
+before either calls a tool. Each must see the exact read-only `lookup` tool. One
+asks for blue inventory and the other for green. The single backend must observe
+those two calls in order, and both replies must identify that same backend instance.
+Success prints a summary after cleanup and exits with 0. Missing images, Docker
+errors, an unexpected listener, an incomplete exchange or a cleanup error fail
+the check. If Docker becomes unavailable during cleanup, check for containers
+with the `workstation-check` label after the engine recovers.
+
+This is an isolated transport check. It uses synthetic clients and a disposable
+authorization value. It does not install a workstation service, modify client
+registrations or test the cluster's identity and permissions. The cluster acceptance
+procedure follows separately.
+
 ## Tests
 
 [tests/acceptance.py](tests/acceptance.py) checks a running platform with the `identity`, `gateway`
