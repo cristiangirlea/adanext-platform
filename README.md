@@ -80,6 +80,10 @@ Use the [offline model registry](docs/registry.md) to list application owners an
 resolve an approved model alias for one company, application and environment. The command reads
 a local TOML file. It contacts no model provider and grants no MCP tool permissions.
 
+With a running [local model service](modules/gateway/README.md#run-a-local-model-service),
+try the [Python client and cited guide example](examples/README.md). Ask a question about
+the service and get a passage from the guide, a section link and a trace ID, or an abstention.
+
 ## Contributing
 
 Read [AGENTS.md](AGENTS.md): it holds the working rules for people and coding agents alike.
