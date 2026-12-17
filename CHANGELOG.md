@@ -173,6 +173,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The [local chat adapter](modules/gateway/README.md#compare-a-local-models-input-estimate-with-its-usage-report)
   can count a formatted prompt with llama.cpp before reserving quota. Its local event
   shows the reservation and any valid usage report separately for ordinary and streamed replies.
+- The [local model quota client](modules/gateway/README.md#connect-the-model-budget-to-valkey-over-mutual-tls)
+  can reserve a shared budget directly in Valkey over mutual TLS. If a reply is lost,
+  the adapter stops before generation and never retries the reservation.
 - The [local model adapter](modules/gateway/README.md#bind-a-workload-to-an-application)
   can bind a verified workload to one registered application and environment. The operator
   supplies the token verifier and configures the issuer, audience, subject, client and company.
