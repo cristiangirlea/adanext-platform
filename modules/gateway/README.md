@@ -353,6 +353,62 @@ Build a new adapter with the same registry snapshot used to validate the binding
 when registrations or bindings change. Run the local fixture checks with
 `python -m unittest discover -s tests -p model_identity_test.py`.
 
+### Verify model workload tokens from a local signing-key snapshot
+
+For Keycloak service accounts, the optional verifier uses PyJWT to check RS256 signatures
+and validity times. Install the pinned packages in an isolated Python environment for
+this adapter. The CLI and the default test suite need no additional packages.
+
+```sh
+python -m pip install 'PyJWT[crypto]==2.15.1' 'cryptography==51.0.1'
+python -m modules.gateway.tests.workload_tokens
+```
+
+A trusted operator must publish a read-only local JSON file for the configured issuer.
+Fetch its public keys from the trusted issuer on a timer, verify the issuer connection,
+then atomically replace the file. The adapter does not install a publisher. Write only
+these fields and never copy private keys or tokens.
+
+| Field | Required value |
+| --- | --- |
+| `issuer` | Exact configured issuer, also checked on the signed token |
+| `refreshed_at` | Integer Unix seconds of a successful issuer fetch, increasing with each update |
+| `keys` | Nonempty list of public keys with exactly `kid`, `kty` (`RSA`), `alg` (`RS256`), `use` (`sig`), `n` and `e` |
+
+Select the issuer's RSA signing keys of at least 2048 bits. Each key must have a unique
+identifier. Publish a new timestamp only after a successful fetch, even when the keys
+are unchanged. Keep both keys during the overlap in [decision 0011](../../docs/decisions/0011-signing-keys-refreshed-on-a-timer.md).
+Use a regular file on local storage. Restrict write access to the publisher.
+
+```python
+from modules.gateway.admin.model_identity import WorkloadBindings
+from modules.gateway.admin.model_verifier import workload_verifier
+
+def serve(registry, bindings, path, issuer, audience, run):
+    keys = workload_verifier(path, issuer=issuer, audience=audience)
+    with keys.refreshing():
+        authenticate = WorkloadBindings(registry, bindings, verify=keys,
+                                        issuer=issuer, audience=audience)
+        run(authenticate, keys.ready)
+```
+
+Pass the authentication callback to the local route and check the readiness callback
+before serving traffic. The context loads at startup, refreshes every five minutes and
+joins its worker on exit. Requests use only the last accepted snapshot. An unknown
+key returns 401 without reading the file or contacting the issuer. A missing, invalid
+or older update cannot extend the previous snapshot's 15-minute lifetime, measured
+from the issuer fetch. Without a fresh snapshot, readiness is false and authentication
+returns 503. Keep the publisher and gateway clocks synchronized. Files larger than
+256 KiB are rejected.
+
+Configure the issuer to assign `kind=workload` only to authorized service accounts.
+The verifier requires `typ=Bearer`, `iat`, `exp`, a single dedicated audience and the
+issuer and binding claims above. Keep the issuer, audience and binding checks consistent
+between the verifier and the adapter. Run
+`python -m unittest discover -s tests -p model_keys_test.py` for the standard-library
+snapshot and outage tests. The signed acceptance above uses temporary RSA keys.
+Neither command changes an installed gateway.
+
 ### Stream text and cancel a local request
 
 Set `"stream": true` in the same JSON request with text messages and a content length.
