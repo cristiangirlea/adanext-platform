@@ -13,6 +13,7 @@
   python -m platformctl registry verify --latest FILE --candidate FILE --combined FILE --record FILE
   python -m platformctl registry list FILE                           # show registered applications
   python -m platformctl registry resolve FILE --company NAME --application NAME --environment NAME --alias NAME
+  python -m platformctl workstation FILE                           # preview a loopback MCP route
   python -m platformctl lint [--modules DIR]                       # check every module
   kubectl kustomize DIR | python -m platformctl check-rendered MODULE_DIR
                                                    # check what Flux will substitute in a build
@@ -26,7 +27,7 @@ import os
 import sys
 import tempfile
 
-from . import catalog, contract, install, permissions, proposal, registry, review, settings, values
+from . import catalog, contract, install, permissions, proposal, registry, review, settings, values, workstation
 from .common import DEFAULT_MODULES, DEFAULT_SETTINGS, Invalid, load_toml
 
 
@@ -99,10 +100,17 @@ class ProposalParser(argparse.ArgumentParser):
         super().error("registry propose: unexpected or missing arguments, REQUEST --routes FILE required")
 
 
+class WorkstationParser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(1, "error: workstation requires one profile file\n")
+
+
 def main(argv=None):
     arguments = sys.argv[1:] if argv is None else list(argv)
     parser = argparse.ArgumentParser
-    if arguments[:2] == ["registry", "propose"]:
+    if arguments[:1] == ["workstation"]:
+        parser = WorkstationParser
+    elif arguments[:2] == ["registry", "propose"]:
         parser = ProposalParser
     elif arguments[:2] in (["registry", "record"], ["registry", "verify"]):
         parser = ReviewParser
@@ -142,6 +150,8 @@ def main(argv=None):
     mode = p.add_mutually_exclusive_group(required=True)
     mode.add_argument("--list", action="store_true", help="list permitted names for this server")
     mode.add_argument("--tool", help="evaluate one tool (exit 3 if denied)")
+    ws = sub.add_parser("workstation", help="preview a loopback MCP route", allow_abbrev=False)
+    ws.add_argument("profile", help="workstation HTTP profile in TOML")
     reg = sub.add_parser("registry", help="prepare or inspect offline model registrations", allow_abbrev=False)
     operations = reg.add_subparsers(dest="operation", required=True)
     candidate = operations.add_parser("propose", help="print a registration for review", allow_abbrev=False)
@@ -162,8 +172,10 @@ def main(argv=None):
             for field in (*registry.SCOPE, "alias"):
                 query.add_argument(f"--{field}", required=True, action="append", metavar=field.upper())
     args = ap.parse_args(arguments)
-    if args.cmd in ("permissions", "registry"):
+    if args.cmd in ("permissions", "registry", "workstation"):
         try:
+            if args.cmd == "workstation":
+                return workstation.command(args)
             if args.cmd == "permissions":
                 return permissions.command(args)
             if args.operation == "propose":

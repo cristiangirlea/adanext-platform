@@ -802,6 +802,39 @@ None.
   README).
 - `cloud`: not yet; it comes with the cloud layer.
 
+## Preview a workstation HTTP profile
+
+Use a separate TOML file to plan a route for one shared MCP service. Save this example
+as `workstation.toml` outside the checkout and substitute its path in the commands.
+
+```toml
+service = "warehouse-2"
+gateway = 28400
+backend = 28401
+admin = 28402
+metrics = 28403
+readiness = 28404
+```
+
+```sh
+python -m platformctl workstation /path/to/workstation.toml
+```
+
+The preview prints JSON. Clients would connect to `http://127.0.0.1:28400/warehouse-2/mcp`.
+The gateway would forward requests to `http://127.0.0.1:28401/mcp`. The output also
+lists the administration, metrics and readiness addresses. All addresses use IPv4
+loopback. The command reads only the given profile. It does not open ports, load
+client settings, start Docker or install a gateway.
+
+Supply exactly the six fields above in a UTF-8 TOML file of at most 16 KiB.
+Use a service name of 1 to 32 lowercase ASCII letters, digits or hyphens. Start
+with a letter and end with a letter or digit. Choose five different integer
+ports from 1024 to 65535. Omit credentials and host names.
+
+The preview describes transport only. It does not configure sign-in, authorize
+tools or tell you whether the ports are free on your workstation. The isolated
+check below can exercise this route with a synthetic service.
+
 ## Check a workstation gateway in isolation
 
 Run this check from the checkout root with Python 3.11 or later and a **local** Docker
@@ -815,6 +848,10 @@ docker pull docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab
 python modules/gateway/tests/workstation.py
 ```
 
+To check the profile above, run `python modules/gateway/tests/workstation.py /path/to/workstation.toml`
+instead. This changes only the route name and five ports inside the isolated network.
+The fixture still provides the inventory tool. It never contacts an installed service.
+
 [The runner](tests/workstation.py) uses cached images only. It starts the gateway with
 networking disabled and shares that network namespace with a non-root
 [Python fixture](tests/workstation_probe.py). The two containers use read-only root
@@ -824,8 +861,8 @@ The gateway receives a digest of a random per-run value. The clients receive the
 value through standard input. The fixture checks that the backend receives no
 Authorization header.
 
-Both clients initialize independent Streamable HTTP sessions at `/inventory/mcp`
-before either calls a tool. Each must see the exact read-only `lookup` tool. One
+Both clients initialize independent Streamable HTTP sessions at the selected route
+(`/inventory/mcp` by default) before either calls a tool. Each must see the exact read-only `lookup` tool. One
 asks for blue inventory and the other for green. The single backend must observe
 those two calls in order, and both replies must identify that same backend instance.
 Success prints a summary after cleanup and exits with 0. Missing images, Docker
