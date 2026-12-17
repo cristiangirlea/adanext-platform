@@ -58,6 +58,14 @@ class QuotaStore:
 
     def __call__(self, script, numkeys, key, requests, tokens, cost, seconds):
         payload = reservation(script, numkeys, key, requests, tokens, cost, seconds)
+        return self._exchange(payload, REPLIES)
+
+    def ping(self):
+        """Check store reachability without touching any registration."""
+        self._exchange(b"*1\r\n$4\r\nPING\r\n", {b"+PONG\r\n": None})
+
+    def _exchange(self, payload, replies):
+        limit = max(map(len, replies))
         deadline = time.monotonic() + self.timeout
         with socket.socket(self.family, socket.SOCK_STREAM) as raw:
             raw.settimeout(remaining(deadline))
@@ -67,11 +75,11 @@ class QuotaStore:
                 conn.settimeout(remaining(deadline))
                 conn.sendall(payload)
                 reply = b""
-                while reply not in REPLIES:
+                while reply not in replies:
                     conn.settimeout(remaining(deadline))
-                    part = conn.recv(5 - len(reply))
+                    part = conn.recv(limit - len(reply))
                     reply += part
-                    if not part or not any(value.startswith(reply) for value in REPLIES):
+                    if not part or not any(value.startswith(reply) for value in replies):
                         raise ValueError("invalid quota reply")
                 remaining(deadline)
-                return REPLIES[reply]
+                return replies[reply]

@@ -315,6 +315,72 @@ An unavailable verifier or unconfigured provider returns 503. Provider throttlin
 with `provider_rate_limited`, an invalid provider reply returns 502, and a provider timeout returns
 504. The adapter makes one attempt and keeps credentials and provider diagnostics out of replies.
 
+### Run a local model service
+
+From the checkout, use the isolated Python environment described under
+[workload verification](#verify-model-workload-tokens-from-a-local-signing-key-snapshot).
+Start one process per deployment. Supply a trusted TOML file outside the repository.
+Resolve relative paths from that file's directory. Keep credentials out of the TOML.
+
+```toml
+registry = "registry.toml"
+listen_port = 8081
+provider_port = 8082
+timeout = 30
+output_tokens = 128
+
+[identity]
+issuer = "https://issuer.example.invalid/realms/workloads"
+audience = "model"
+snapshot = "keys.json"
+
+[[binding]]
+subject = "notes-service"
+client = "notes-client"
+company = "acme"
+application = "notes"
+environment = "live"
+
+[store]
+address = "192.0.2.1"
+port = 6379
+server_name = "store.example.invalid"
+ca_file = "ca.crt"
+cert_file = "client.crt"
+key_file = "client.key"
+```
+
+Use the [example registry](../../config/registry.example.toml) to see how this binding
+selects `summary-live`. Replace the placeholders with your own registry, workload identity,
+signing snapshot and dedicated quota store files. Require client certificates at the store
+and allow PING alongside the reservation commands. Start a compatible local provider on
+the configured port with token counting enabled. All aliases reachable through the bindings
+must use one provider and deployment. Leave room for input in every registration's token budget.
+
+```sh
+python -m modules.gateway.admin.model_service service.toml
+```
+
+The service binds only to IPv4 loopback. Use `listen_port = 0` for an assigned port.
+Standard output carries the listening port followed by best-effort JSON chat events.
+Protect these logs as application metadata. Slow readers can lose records when the queue
+of 256 events fills or the process exits. Use the chat request above with a workload bearer
+token. The timeout in seconds applies to client and provider I/O (positive, at most 300).
+The store has its own five-second deadline.
+
+- `GET /livez` returns 200 while serving.
+- `GET /readyz` returns 200 with fresh keys, an open provider TCP port and an authenticated
+  store PONG. Otherwise it returns 503. It never counts tokens, reserves quota or generates
+  text. Verify the provider's model and counting behavior with an authorized request.
+- Key loading starts in the background. Missing or stale signing data keeps the process
+  unready until a successful refresh.
+  Restart for other configuration or certificate changes. Interrupt or send SIGTERM to
+  stop accepting requests and allow up to ten seconds for handlers to finish.
+  The process then waits up to one second each for key refresh and logging to stop.
+  On Windows use Ctrl+C or Ctrl+Break.
+
+This process does not install a cluster route, a key publisher or a store.
+
 ### Bind a workload to an application
 
 Use `WorkloadBindings` as the authentication callback when the local adapter serves
@@ -489,8 +555,8 @@ CA. Restrict store access to the adapters. The client sends no password. Recreat
 addresses or certificates change.
 
 Each reservation uses a fresh connection with a single five-second deadline for connection,
-TLS, write and reply. Set `timeout=` in seconds up to 300. Only the fixed single-key
-reservation is supported. A failed handshake, unavailable store or unexpected result stops
+TLS, write and reply. Set `timeout=` in seconds up to 300. The only supported commands are the fixed
+single-key reservation and a readiness PING. A failed handshake, unavailable store or unexpected result stops
 generation with `quota_unavailable`. There is no redirect, plaintext fallback or retry.
 
 Run `python -m unittest discover -s tests -p model_store_test.py` with OpenSSL and Docker.

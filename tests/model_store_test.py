@@ -144,6 +144,15 @@ class StoreTest(unittest.TestCase):
         self.gateway.quota = quota.ValkeyQuota(store, lambda *args: 8, 12)
         return store
 
+    def test_probe_only_accepts_pong_and_never_reserves(self):
+        store = self.configure()
+        self.peer.reply = b"+PONG\r\n"
+        store.ping()
+        self.peer.reply = b":0\r\n"
+        with self.assertRaises(ValueError):
+            store.ping()
+        self.assertEqual(self.peer.requests, [[b"PING"], [b"PING"]])
+
     def test_one_reservation_and_only_counts_and_registration_digest(self):
         self.assertEqual(self.post()[0], 200)
         request, = self.peer.requests
