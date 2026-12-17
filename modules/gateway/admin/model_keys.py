@@ -76,21 +76,25 @@ class SigningKeys:
         return verify(credential)
 
     @contextmanager
-    def refreshing(self, *, interval=REFRESH_SECONDS):
-        """Load once before yielding and stop the refresh thread on exit."""
+    def refreshing(self, *, interval=REFRESH_SECONDS, background=False):
+        """Load synchronously by default. A standalone process can bound both waits."""
         if type(interval) not in (int, float) or not 0 < interval <= REFRESH_SECONDS:
             raise ValueError("expected a refresh interval in (0, 300] seconds")
         stop = threading.Event()
 
         def run():
+            if background:
+                self.refresh()
             while not stop.wait(interval):
                 self.refresh()
 
-        self.refresh()
-        worker = threading.Thread(target=run, name="workload-keys")
+        if not background:
+            self.refresh()
+        worker = threading.Thread(target=run, name="workload-keys",
+                                  daemon=True if background else None)
         worker.start()
         try:
             yield self
         finally:
             stop.set()
-            worker.join()
+            worker.join(timeout=1 if background else None)

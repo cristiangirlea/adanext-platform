@@ -126,7 +126,9 @@ def completion(obj, deployment, alias):
 class LocalRoute(ThreadingHTTPServer):
     """No default credentials or deployment. Only operator-configured loopback ports."""
 
-    def __init__(self, registry, authenticate, providers, *, timeout=IO_TIMEOUT, quota=None, sink=None):
+    def __init__(self, registry, authenticate, providers, *, timeout=IO_TIMEOUT, quota=None, sink=None, port=0):
+        if type(port) is not int or not 0 <= port <= 65535:
+            raise ValueError("expected a loopback listener port")
         if not callable(authenticate):
             raise ValueError("a verifier is required")
         if not isinstance(providers, Mapping):
@@ -146,7 +148,7 @@ class LocalRoute(ThreadingHTTPServer):
         self.authenticate = authenticate
         self.providers = ports
         self.io_timeout = timeout
-        super().__init__((LOOPBACK, 0), ChatHandler)
+        super().__init__((LOOPBACK, port), ChatHandler)
 
 
 class ChatHandler(BaseHTTPRequestHandler):
