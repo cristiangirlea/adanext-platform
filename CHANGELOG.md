@@ -29,6 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runs two synthetic MCP clients against one read-only inventory server through a loopback
   gateway. It requires Python 3.11 or later, a local Docker engine for Linux amd64 and two
   cached, pinned images. It leaves installed clients unchanged.
+- [Workstation HTTP profiles](modules/gateway/README.md#preview-a-workstation-http-profile)
+  let you preview a shared MCP route with `python -m platformctl workstation FILE`.
+  The command prints loopback addresses from a TOML file without installing a gateway.
+  The isolated gateway check can use the same file with its synthetic inventory server.
 - `python -m platformctl flux` (or `make flux`), which writes the Flux objects that install the
   enabled modules from a pinned tag or commit, each after the modules it needs. The settings gain
   a required `[source]` table with the repository URL and that tag or commit.
