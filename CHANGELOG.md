@@ -205,6 +205,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request model aliases and an operator select routes. The offline command
   `python -m platformctl registry propose` prints a candidate for the operator to review
   without changing the active registry or granting access.
+- [Registry review](docs/registry.md#verify-a-reviewed-addition) checks that a combined registry
+  adds exactly one application registration and preserves existing routes. Operators can use
+  `registry record` and `registry verify` to detect changes to the three reviewed files.
+  The record alone grants no access and does not establish approval.
 - `python -m platformctl catalog` checks the approved [read-only server catalog](docs/catalog.md)
   against the release inventory. Each run writes either gateway route resources or an Ada
   `mcp_servers` settings fragment. The command works offline and leaves deployment to the operator.
