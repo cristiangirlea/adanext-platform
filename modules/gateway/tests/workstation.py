@@ -6,6 +6,13 @@ import re
 import secrets
 import subprocess
 import sys
+from urllib.parse import urlsplit
+
+if __name__ == "__main__" and not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from platformctl import workstation
+from platformctl.common import Invalid
 
 
 GATEWAY = ("cr.agentgateway.dev/agentgateway:v1.8.1@sha256:"
@@ -21,22 +28,29 @@ class Failed(Exception):
     pass
 
 
-def configuration(digest):
+SAMPLE = {"service": "inventory", "gateway": 18080, "backend": 18081,
+          "admin": 15000, "metrics": 15020, "readiness": 15021}
+
+
+def configuration(digest, profile):
+    client = urlsplit(profile["client_url"])
+    listeners = profile["listeners"]
+    name = profile["service"]
     return {
-        "config": {"adminAddr": "127.0.0.1:15000", "statsAddr": "127.0.0.1:15020",
-                   "readinessAddr": "127.0.0.1:15021",
+        "config": {"adminAddr": listeners["admin"], "statsAddr": listeners["metrics"],
+                   "readinessAddr": listeners["readiness"],
                    "enableIpv6": False},
-        "gateways": {"default": {"bindAddress": "127.0.0.1", "port": 18080}},
+        "gateways": {"default": {"bindAddress": client.hostname, "port": client.port}},
         "routes": [{
-            "name": "inventory",
-            "matches": [{"path": {"exact": "/inventory/mcp"}}],
+            "name": name,
+            "matches": [{"path": {"exact": client.path}}],
             "policies": {"apiKey": {
                 "mode": "strict", "keys": [{"keyHash": "sha256:" + digest}],
                 "location": {"header": {"name": "Authorization", "prefix": "Bearer "}},
             }},
             "backends": [{"mcp": {
                 "dnsRebindingProtection": True,
-                "targets": [{"name": "inventory", "mcp": {"host": "http://127.0.0.1:18081/mcp"}}],
+                "targets": [{"name": name, "mcp": {"host": profile["backend_url"]}}],
             }}],
         }],
     }
@@ -75,15 +89,16 @@ def cleanup(label):
         raise Failed("fixture container remains after cleanup")
 
 
-def run():
+def run(profile):
     probe = Path(__file__).with_name("workstation_probe.py").read_text(encoding="utf-8")
     secret = secrets.token_hex(32).encode("ascii")
-    config = configuration(hashlib.sha256(secret).hexdigest())
+    config = configuration(hashlib.sha256(secret).hexdigest(), profile)
     label = "workstation-check=" + secrets.token_hex(16)
     try:
         gateway = create(label + "-gateway", "none", GATEWAY, "-c", json.dumps(config))
         docker("start", gateway)
-        client = create(label + "-probe", "container:" + gateway, "-i", PYTHON, "python", "-IB", "-c", probe)
+        client = create(label + "-probe", "container:" + gateway, "-i", PYTHON,
+                        "python", "-IB", "-c", probe, json.dumps(profile))
         result = docker("start", "-ai", client, data=secret, timeout=45)
         state = docker("inspect", "--format", "{{.State.Status}}:{{.State.ExitCode}}", client)
         if result != b"passed" or state != b"exited:0":
@@ -95,9 +110,15 @@ def run():
             cleanup(label + "-gateway")
 
 
-def main():
+def main(argv=()):
     try:
-        run()
+        if len(argv) > 1 or (argv and argv[0].startswith("-")):
+            raise Failed("supply at most one profile file")
+        profile = workstation.load(argv[0]) if argv else workstation.preview(SAMPLE)
+        run(profile)
+    except Invalid as error:
+        print("workstation:", error, file=sys.stderr)
+        return 1
     except (OSError, ValueError, Failed) as error:
         print("workstation:", str(error) if isinstance(error, Failed) else "check the local fixture", file=sys.stderr)
         return 1
@@ -106,4 +127,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

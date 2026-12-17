@@ -9,6 +9,7 @@ import secrets
 import sys
 import threading
 import time
+from urllib.parse import urlsplit
 
 
 HOST = "127.0.0.1"
@@ -111,7 +112,8 @@ def parse(media, body, request_id):
 
 
 class Client:
-    def __init__(self, secret):
+    def __init__(self, secret, endpoint):
+        self.endpoint = endpoint
         self.secret = secret
         self.session = None
 
@@ -124,8 +126,8 @@ class Client:
         body = {"jsonrpc": "2.0", "method": method, "params": params}
         if number is not None:
             body["id"] = number
-        with closing(HTTPConnection(HOST, 18080, timeout=4)) as connection:
-            connection.request("POST", "/inventory/mcp", json.dumps(body), headers)
+        with closing(HTTPConnection(HOST, self.endpoint.port, timeout=4)) as connection:
+            connection.request("POST", self.endpoint.path, json.dumps(body), headers)
             with connection.getresponse() as reply:
                 require(reply.status == (202 if number is None else 200), method)
                 raw = read_reply(reply)
@@ -170,8 +172,8 @@ def listeners():
     return found
 
 
-def exercise(server, secret):
-    first, second = Client(secret), Client(secret)
+def exercise(server, secret, endpoint):
+    first, second = Client(secret, endpoint), Client(secret, endpoint)
     first.initialize()
     second.initialize()
     require(first.session != second.session, "distinct")
@@ -197,23 +199,27 @@ def inventory(port, handler=Inventory):
     require(not server.forwarded and server.calls == ["blue", "green"], "calls")
 
 
-def run(secret):
+def run(secret, profile):
     require(re.fullmatch(r"[a-f0-9]{64}", secret), "fixture")
     require(set(p.name for p in Path("/sys/class/net").iterdir()) == {"lo"}, "network")
-    with inventory(18081) as server:
+    endpoint = urlsplit(profile["client_url"])
+    backend = urlsplit(profile["backend_url"])
+    expected = {int(address.split(":")[1]) for address in profile["listeners"].values()}
+    expected.update((endpoint.port, backend.port))
+    require(len(expected) == 5, "listeners")
+    with inventory(backend.port) as server:
         end = time.monotonic() + 8
-        expected = {15000, 15020, 15021, 18080, 18081}
         while listeners() != expected:
             require(time.monotonic() < end, "listeners")
             time.sleep(0.05)
-        exercise(server, secret)
+        exercise(server, secret, endpoint)
         require(listeners() == expected, "listeners")
 
 
 if __name__ == "__main__":
     try:
-        require(sys.argv == ["-c"], "fixture")
-        run(sys.stdin.buffer.read(65).decode("ascii"))
+        require(len(sys.argv) == 2 and sys.argv[0] == "-c", "fixture")
+        run(sys.stdin.buffer.read(65).decode("ascii"), json.loads(sys.argv[1]))
     except Exception as error:
         print(str(error) if isinstance(error, Failure) else "fixture")
         sys.exit(1)

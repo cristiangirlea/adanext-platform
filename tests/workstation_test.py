@@ -7,12 +7,17 @@ import io
 import json
 from pathlib import Path
 import subprocess
+import tempfile
 import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+from urllib.parse import urlsplit
 
 from modules.gateway.tests import workstation as runner, workstation_probe as probe
+
+
+ENDPOINT = urlsplit("http://127.0.0.1:18080/inventory/mcp")
 
 
 class FixtureTest(unittest.TestCase):
@@ -56,10 +61,10 @@ class FixtureTest(unittest.TestCase):
             raise subprocess.TimeoutExpired(command, timeout, output=b"private")
         return subprocess.CompletedProcess(command, 0, output, b"")
 
-    def invoke(self, expected):
+    def invoke(self, expected, argv=()):
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
-            self.assertEqual(runner.main(), expected)
+            self.assertEqual(runner.main(argv), expected)
         if expected:
             self.assertEqual(out.getvalue(), "")
             self.assertNotIn("private", err.getvalue())
@@ -69,8 +74,35 @@ class FixtureTest(unittest.TestCase):
             self.assertIn("two sessions", out.getvalue())
             self.assertEqual(err.getvalue(), "")
 
+    def check_route(self, service, gateway_port, backend_port, admin, metrics, readiness):
+        gateway, client = [args for verb, args, _ in self.commands if verb == "create"]
+        listeners = {"admin": f"127.0.0.1:{admin}", "metrics": f"127.0.0.1:{metrics}",
+                     "readiness": f"127.0.0.1:{readiness}"}
+        backend = f"http://127.0.0.1:{backend_port}/mcp"
+        self.assertEqual(json.loads(client[-1]), {
+            "service": service, "transport": "streamable-http", "listeners": listeners,
+            "backend_url": backend, "client_url": f"http://127.0.0.1:{gateway_port}/{service}/mcp",
+        })
+        config = json.loads(gateway[-1])
+        self.assertEqual(config["gateways"]["default"], {"bindAddress": "127.0.0.1", "port": gateway_port})
+        self.assertEqual(config["config"], {"adminAddr": listeners["admin"], "statsAddr": listeners["metrics"],
+                                            "readinessAddr": listeners["readiness"], "enableIpv6": False})
+        route, = config["routes"]
+        self.assertEqual(route["matches"], [{"path": {"exact": f"/{service}/mcp"}}])
+        self.assertEqual(route["backends"][0]["mcp"]["targets"], [{"name": service, "mcp": {"host": backend}}])
+
+    def test_custom_pair_and_cleanup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "profile.toml")
+            path.write_text('service = "warehouse-2"\ngateway = 28400\nbackend = 28401\n'
+                            'admin = 28402\nmetrics = 28403\nreadiness = 28404\n', encoding="utf-8")
+            self.invoke(0, [str(path)])
+        self.assertFalse(self.pending)
+        self.check_route("warehouse-2", 28400, 28401, 28402, 28403, 28404)
+
     def test_isolated_pair_and_cleanup(self):
         self.invoke(0)
+        self.check_route("inventory", 18080, 18081, 15000, 15020, 15021)
         self.assertFalse(self.pending)
         gateway, client = [args for verb, args, _ in self.commands if verb == "create"]
         self.assertEqual(gateway[gateway.index("--network") + 1], "none")
@@ -248,7 +280,7 @@ class ProtocolTest(unittest.TestCase):
                                                                    additionalProperties=0))]},
                        {"tools": [probe.TOOL], "nextCursor": ""},
                        {"tools": [probe.TOOL], "nextCursor": "another"}):
-            client = probe.Client("test")
+            client = probe.Client("test", ENDPOINT)
             with patch.object(client, "post", return_value=result) as post, self.assertRaises(probe.Failure):
                 client.call("blue", "same")
             post.assert_called_once_with("tools/list", {}, 2)
@@ -256,7 +288,7 @@ class ProtocolTest(unittest.TestCase):
     def test_wrong_instance_or_error_result_fails(self):
         for result in ({"content": [{"type": "text", "text": "different:blue"}]},
                        {"content": [{"type": "text", "text": "same:blue"}], "isError": True}):
-            client = probe.Client("test")
+            client = probe.Client("test", ENDPOINT)
             with patch.object(client, "post", side_effect=[{"tools": [probe.TOOL]}, result]):
                 with self.assertRaises(probe.Failure):
                     client.call("blue", "same")
@@ -274,11 +306,16 @@ class ProtocolTest(unittest.TestCase):
             clients = [Mock(session="same"), Mock(session="same")]
             factory.side_effect = clients
             with self.assertRaisesRegex(probe.Failure, "distinct"):
-                probe.exercise(SimpleNamespace(), "test")
+                probe.exercise(SimpleNamespace(), "test", ENDPOINT)
             for client in clients:
                 client.call.assert_not_called()
 
     def test_each_client_sends_its_own_session(self):
+        for endpoint in (ENDPOINT, urlsplit("http://127.0.0.1:28400/warehouse-2/mcp")):
+            with self.subTest(endpoint=endpoint):
+                self.check_sessions(endpoint)
+
+    def check_sessions(self, endpoint):
         def reply(result=None, session=None):
             response = Mock(status=202 if result is None else 200, headers=Message())
             response.headers["Content-Type"] = "application/json"
@@ -299,12 +336,14 @@ class ProtocolTest(unittest.TestCase):
         with patch.object(probe, "HTTPConnection") as factory:
             connection = factory.return_value
             connection.getresponse.side_effect = replies
-            probe.exercise(server, "test")
+            probe.exercise(server, "test", endpoint)
             self.assertEqual(factory.call_count, 8)
+            for request in factory.call_args_list:
+                self.assertEqual(request.args, ("127.0.0.1", endpoint.port))
             observed = []
             for call in connection.request.call_args_list:
                 method, path, body, headers = call.args
-                self.assertEqual((method, path), ("POST", "/inventory/mcp"))
+                self.assertEqual((method, path), ("POST", endpoint.path))
                 self.assertEqual(headers["Authorization"], "Bearer test")
                 rpc = json.loads(body)["method"]
                 if rpc == "initialize":
@@ -325,7 +364,7 @@ class ProtocolTest(unittest.TestCase):
             response = connection.getresponse.return_value.__enter__.return_value
             response.status = 302
             with self.assertRaises(probe.Failure):
-                probe.Client("test").initialize()
+                probe.Client("test", ENDPOINT).initialize()
             factory.assert_called_once_with("127.0.0.1", 18080, timeout=4)
             self.assertEqual(connection.request.call_count, 1)
 
@@ -341,4 +380,4 @@ class ProtocolTest(unittest.TestCase):
                 result = {"protocolVersion": version, "capabilities": {"tools": {}}}
                 response.read.return_value = json.dumps({"jsonrpc": "2.0", "id": 1, "result": result}).encode()
                 with self.assertRaises(probe.Failure):
-                    probe.Client("test").initialize()
+                    probe.Client("test", ENDPOINT).initialize()
