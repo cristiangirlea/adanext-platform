@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   valid token) and `mcp-test` (a test MCP server behind it).
 - The gateway's acceptance check, `modules/gateway/tests/acceptance.py`, which tests a running
   platform from outside: what the gateway must let through and what it must refuse.
+- [Workstation gateway check](modules/gateway/README.md#check-a-workstation-gateway-in-isolation)
+  runs two synthetic MCP clients against one read-only inventory server through a loopback
+  gateway. It requires Python 3.11 or later, a local Docker engine for Linux amd64 and two
+  cached, pinned images. It leaves installed clients unchanged.
 - `python -m platformctl flux` (or `make flux`), which writes the Flux objects that install the
   enabled modules from a pinned tag or commit, each after the modules it needs. The settings gain
   a required `[source]` table with the repository URL and that tag or commit.
