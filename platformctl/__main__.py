@@ -8,6 +8,7 @@
   python -m platformctl catalog FILE --inventory FILE [--settings FILE] [--format routes|ada] [--out FILE]
   python -m platformctl permissions POLICY --directory FILE --company NAME --subject ID --server NAME
                                 (--list | --tool NAME)             # evaluate a proposed group policy
+  python -m platformctl registry propose REQUEST --routes FILE      # print a candidate for review
   python -m platformctl registry list FILE                           # show registered applications
   python -m platformctl registry resolve FILE --company NAME --application NAME --environment NAME --alias NAME
   python -m platformctl lint [--modules DIR]                       # check every module
@@ -23,7 +24,7 @@ import os
 import sys
 import tempfile
 
-from . import catalog, contract, install, permissions, registry, settings, values
+from . import catalog, contract, install, permissions, proposal, registry, settings, values
 from .common import DEFAULT_MODULES, DEFAULT_SETTINGS, Invalid, load_toml
 
 
@@ -82,9 +83,17 @@ def check_rendered(module_dir, text):
     return 1 if problems else 0
 
 
+class ProposalParser(argparse.ArgumentParser):
+    """Keep supplied values out of proposal syntax diagnostics, including subparser errors."""
+
+    def error(self, message):
+        super().error("registry propose: unexpected or missing arguments, REQUEST --routes FILE required")
+
+
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="platformctl", description="Validate settings and modules.",
-                                 allow_abbrev=False)
+    arguments = sys.argv[1:] if argv is None else list(argv)
+    parser = ProposalParser if arguments[:2] == ["registry", "propose"] else argparse.ArgumentParser
+    ap = parser(prog="platformctl", description="Validate settings and modules.", allow_abbrev=False)
     sub = ap.add_subparsers(dest="cmd", required=True)
     v = sub.add_parser("values", help="validate the settings and print the ConfigMap", allow_abbrev=False)
     v.add_argument("--settings", default=DEFAULT_SETTINGS)
@@ -120,18 +129,26 @@ def main(argv=None):
     mode = p.add_mutually_exclusive_group(required=True)
     mode.add_argument("--list", action="store_true", help="list permitted names for this server")
     mode.add_argument("--tool", help="evaluate one tool (exit 3 if denied)")
-    reg = sub.add_parser("registry", help="inspect offline model registrations", allow_abbrev=False)
+    reg = sub.add_parser("registry", help="prepare or inspect offline model registrations", allow_abbrev=False)
     operations = reg.add_subparsers(dest="operation", required=True)
+    candidate = operations.add_parser("propose", help="print a registration for review", allow_abbrev=False)
+    candidate.add_argument("request", help="team request in TOML")
+    candidate.add_argument("--routes", action="append", required=True, metavar="FILE",
+                           help="operator route selection in TOML")
     for operation in ("list", "resolve"):
         query = operations.add_parser(operation, allow_abbrev=False)
         query.add_argument("file", help="TOML application registry")
         if operation == "resolve":
             for field in (*registry.SCOPE, "alias"):
                 query.add_argument(f"--{field}", required=True, action="append", metavar=field.upper())
-    args = ap.parse_args(argv)
+    args = ap.parse_args(arguments)
     if args.cmd in ("permissions", "registry"):
         try:
-            return registry.command(args) if args.cmd == "registry" else permissions.command(args)
+            if args.cmd == "permissions":
+                return permissions.command(args)
+            if args.operation == "propose":
+                return proposal.command(args)
+            return registry.command(args)
         except Invalid as e:
             print(f"error: {e}", file=sys.stderr)
             return 1

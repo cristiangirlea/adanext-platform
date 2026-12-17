@@ -1,0 +1,12 @@
+# Operator selection for the matching request. Use identifiers only.
+company = "acme"
+application = "guide"
+environment = "test"
+
+[routes.summary]
+provider = "fixture"
+deployment = "summary-test"
+
+[routes."summary.v2"]
+provider = "fixture"
+deployment = "summary-v2-test"

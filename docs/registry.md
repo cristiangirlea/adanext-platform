@@ -35,9 +35,60 @@ Each `[[application]]` table registers one unique combination of `company`, `app
 Identifiers are case-sensitive. Start with an ASCII letter or digit and use only ASCII letters,
 digits, dots, underscores or hyphens. The stricter company rules above apply to company names.
 
+## Propose a registration for review
+
+Use `registry propose` when an application team requests model access and an operator
+selects the destinations. It prints one complete TOML registration to standard output.
+The command reads two files and makes no registry changes, provider calls or access grants.
+
+1. The team copies the [request template](../config/request.example.toml) to
+   `config/request.local.toml`. Fill in the company, application, environment, team,
+   technical owner, classification and budgets. List each desired alias once under
+   `requested_aliases`. Leave provider and deployment details to the operator.
+2. The operator checks the request and prepares `config/routes.local.toml` from the
+   [route template](../config/routes.example.toml). Repeat the exact company,
+   application and environment. Supply a provider and deployment for every requested
+   alias and no others. Quote dotted keys as in `[routes."summary.v2"]`.
+3. Generate a candidate in a **new scratch file**. The example below uses only the
+   synthetic templates. Run from the checkout root in a shell with UTF-8 output.
+   Shell redirection can truncate an existing file even when the command fails.
+   Never redirect to an input or active registry. Check the exit status before use.
+
+```sh
+python -m platformctl registry propose config/request.example.toml --routes config/routes.example.toml > config/candidate.local.toml
+python -m platformctl registry list config/candidate.local.toml
+python -m platformctl registry resolve config/candidate.local.toml --company acme --application guide --environment test --alias summary.v2
+```
+
+The example resolves to provider `fixture` and deployment `summary-v2-test`. The output
+uses the registry's `allowed_aliases` field, sorted by identifier. The command validates
+the assembled row and parses the generated TOML again before printing. For compatibility
+with the local model quota counter, proposal budgets must be integers from 1 through
+2^53 − 1. Check that the token budget leaves room for both input and the service's
+output allowance.
+
+The example demonstrates two distinct destinations for offline inspection. The
+[local model service](../modules/gateway/README.md#run-a-local-model-service) currently
+requires all bound aliases to share one provider and deployment. Use a single destination
+if you intend to run the candidate on that service.
+
+Treat the complete candidate as private operator material. Keep real inputs and
+outputs in protected files. Git ignores `config/*.local.toml`. The files must contain
+identifiers only where specified. Never put credentials or endpoints in them.
+
+Review the exact candidate, including ownership, budget, classification, destinations
+and environment. The command cannot authenticate who prepared either file, attest to
+approval or check whether a deployment exists. Regenerating the candidate requires
+another review. Append the reviewed block to a **copy** of the latest registry and
+run `registry list` on that whole copy to catch duplicate scopes. Resolve each proposed
+alias against the combined copy before accepting it through the operator's normal process.
+
+A file or validation error exits with 1 and leaves standard output empty. Missing
+required arguments or invalid command syntax exit with 2. Supply `--routes` exactly once.
+
 ## Read the result
 
-Both commands validate the **entire file** before printing JSON. Unknown fields, duplicate
+The `list` and `resolve` commands validate the **entire file** before printing JSON. Unknown fields, duplicate
 registrations, missing routes and routes for unapproved aliases invalidate the file.
 
 - `list` prints a JSON array ordered by company, application and environment. Each entry includes
