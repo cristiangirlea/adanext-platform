@@ -1,0 +1,10 @@
+# Team request for review. Use stable identifiers and omit credentials.
+company = "acme"
+application = "guide"
+environment = "test"
+team = "documents"
+technical_owner = "guide-maintainer"
+data_classification = "public"
+requests_per_minute = 30
+tokens_per_minute = 12000
+requested_aliases = ["summary.v2", "summary"]
