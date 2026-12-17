@@ -86,6 +86,54 @@ alias against the combined copy before accepting it through the operator's norma
 A file or validation error exits with 1 and leaves standard output empty. Missing
 required arguments or invalid command syntax exit with 2. Supply `--routes` exactly once.
 
+## Verify a reviewed addition
+
+Use these commands when adding **one** application to a nonempty registry. They check
+the proposed change and let an operator confirm later that all three files still match
+a protected review record. They do not authenticate the reviewer, grant access, check
+service readiness or modify the registry.
+
+1. Obtain a trusted snapshot of the latest registry. Prepare the candidate as above.
+   Append it to a new copy of that snapshot with a separating newline. Keep these
+   three files stable throughout review. Inspect the complete files, including all
+   routes, owner identifiers, budgets, environment and classification.
+2. Run `record` on those files. In this example the latest file is the synthetic
+   registry and the other two are scratch files you prepared. The command checks
+   that the candidate adds a new scope, fits the proposal budget bounds and leaves
+   every existing registration unchanged. It compares all fields, including
+   deployments, regardless of registration, alias or table key order.
+
+```sh
+python -m platformctl registry record --latest config/registry.example.toml --candidate config/candidate.local.toml --combined config/combined.local.toml
+```
+
+3. If the operator approves, store the exact JSON line **with that decision** in a
+   separate protected location outside the checkout. The record contains a format
+   version and SHA-256 digests of the three files. Keep it private. Anyone able to
+   replace it could generate another record. A matching digest alone proves no
+   approval. Keep the approved inputs immutable or independently verify that their
+   digests match what the operator inspected.
+4. Before activation, retrieve the record from that trusted source. Use the actual
+   latest registry for `--latest`. The command cannot determine freshness on its own.
+   Replace the example paths below with the files under review.
+
+```sh
+python -m platformctl registry verify --latest config/registry.example.toml --candidate config/candidate.local.toml --combined config/combined.local.toml --record ../approved-record.json
+```
+
+`verify` repeats the addition check and compares the record against the exact bytes
+of each input. A change to comments, formatting or line endings also needs a fresh
+review. Save the original JSON without reformatting, in UTF-8 without a byte order
+mark. One trailing LF or CRLF is optional. Success prints a confirmation and exits
+with 0. Read, validation or comparison errors exit with 1 and leave stdout empty.
+Supply each option once and spell it in full. Missing arguments or syntax errors
+exit with 2.
+
+Stop if the checks fail or the registry changes. Only activate the verified combined
+snapshot through the operator's normal process while the current registry still
+matches the verified base. Neither command locks files or controls what happens
+after the check.
+
 ## Read the result
 
 The `list` and `resolve` commands validate the **entire file** before printing JSON. Unknown fields, duplicate
