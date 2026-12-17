@@ -1,6 +1,6 @@
 """Two loopback chat adapters sharing a disposable, network-isolated Valkey instance."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import ExitStack, closing
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 import json
@@ -113,11 +113,13 @@ class SharedQuotaTest(unittest.TestCase):
         provider.delay = False
         self.provider = self.enterContext(serving(provider))
         self.ports = {"fixture": provider.server_port}
+        self.gateway_stack = self.enterContext(ExitStack())
         self.gateways = [self.replica(), self.replica()]
 
     def replica(self, counter=synthetic_count, evaluate=None):
         adapter = quota.ValkeyQuota(evaluate or self.evaluate, counter, 7)
-        return self.enterContext(serving(route.LocalRoute(self.book, SCOPES.get, self.ports, quota=adapter)))
+        gateway = route.LocalRoute(self.book, SCOPES.get, self.ports, quota=adapter)
+        return self.gateway_stack.enter_context(serving(gateway))
 
     def post(self, gateway, caller="demo-test", **changes):
         with closing(HTTPConnection(route.LOOPBACK, gateway.server_port, timeout=15)) as client:
@@ -148,6 +150,107 @@ class SharedQuotaTest(unittest.TestCase):
         self.assertEqual(self.post(self.gateways[1], caller="demo-live"), (200, None))
         self.assertEqual(self.command("GET", self.live), "1:10")
         self.assertTrue(all(call[2]["max_tokens"] == 7 for call in self.provider.calls))
+
+    def test_concurrent_applications_ordinary_then_streamed(self):
+        self.check_concurrent_applications(first_stream=False)
+
+    def test_concurrent_applications_streamed_then_ordinary(self):
+        self.check_concurrent_applications(first_stream=True)
+
+    def check_concurrent_applications(self, first_stream):
+        # Same company, environment, alias and deployment. Only the application differs.
+        notes = next(row for row in load_toml(REGISTRY)["application"] if row["environment"] == "test")
+        notes.update(requests_per_minute=3, tokens_per_minute=120)
+        other = dict(notes, application="other", requests_per_minute=10, tokens_per_minute=36)
+        data = {"application": [notes, other]}
+        book = Registry(data)
+        other_key = quota.registration_key(book.resolve("acme", "other", "test", "summary"))
+        self.command("DEL", other_key)
+        self.addCleanup(self.command, "DEL", self.key, other_key)
+        # Cleanups run in reverse order. Join late handlers before deleting their counters,
+        # even when a client fails before the explicit close below.
+        self.addCleanup(self.gateway_stack.close)
+        callers = ("demo-test", "demo-other")
+        jobs = [(caller, index) for caller in callers for index in range(2)]
+        barrier = threading.Barrier(len(jobs), timeout=10)
+
+        def evaluate(*args):
+            # Neither replica can spend the budget before all four requests reach the store.
+            barrier.wait()
+            return self.evaluate(*args)
+
+        def count(provider, deployment, messages):
+            return 5 if messages[0]["content"].startswith("other ") else 3
+
+        events = [[], []]
+        for index, gateway in enumerate(self.gateways):
+            gateway.registry = Registry(data)
+            gateway.quota = quota.ValkeyQuota(evaluate, count, 7)
+            gateway.sink = events[index].append
+            # Closing the replicas must join the handlers, including their final trace writes.
+            gateway.daemon_threads = False
+
+        def send(caller, index, stream):
+            app = SCOPES[caller].application
+            message = {"role": "user", "content": f"{app} {index}"}
+            body = json.dumps(dict(CHAT, messages=[message], stream=stream))
+            port = self.gateways[index].server_port
+            with closing(HTTPConnection(route.LOOPBACK, port, timeout=20)) as client:
+                client.request("POST", route.CHAT, body, {"Authorization": "Bearer " + caller,
+                                                          "Content-Type": "application/json"})
+                with client.getresponse() as reply:
+                    tid = reply.getheader("X-Trace-Id")
+                    payload = reply.read()
+                    if reply.status == 200:
+                        if stream:
+                            self.assertTrue(payload.endswith(DONE))
+                            self.assertIn(b"Hello ", payload)
+                        else:
+                            self.assertEqual(json.loads(payload)["choices"][0]["message"]["content"], "Answered λ")
+                        outcome = "completed"
+                    else:
+                        self.assertEqual(reply.status, 429)
+                        outcome = json.loads(payload)["error"]["code"]
+                    return index, app, tid, reply.status, outcome
+
+        expected_events = [[], []]
+        expected_calls = []
+        ids = set()
+        with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+            for wave, stream in enumerate((first_stream, not first_stream)):
+                self.provider.media = "text/event-stream" if stream else "application/json"
+                self.provider.body = FIRST + LAST + DONE if stream else None
+                pending = [pool.submit(send, caller, index, stream) for caller, index in jobs]
+                results = [future.result() for future in pending]
+                for app, refusal in (("notes", "request_limit"), ("other", "token_limit")):
+                    actual = [(status, code) for _, name, _, status, code in results if name == app]
+                    last = (429, refusal) if wave else (200, "completed")
+                    self.assertCountEqual(actual, [(200, "completed"), last])
+                for index, app, tid, status, outcome in results:
+                    self.assertRegex(tid, r"^[0-9a-f]{32}$")
+                    self.assertNotIn(tid, ids)
+                    ids.add(tid)
+                    expected_events[index].append(dict(trace_id=tid, status=status, outcome=outcome,
+                                                       company="acme", application=app, environment="test"))
+                    if status == 200:
+                        expected_calls.append((tid, f"{app} {index}", stream))
+
+        self.gateway_stack.close()
+        for index, records in enumerate(events):
+            for event in records:
+                elapsed = event.pop("elapsed_ms")
+                self.assertIs(type(elapsed), int)
+                self.assertGreaterEqual(elapsed, 0)
+            self.assertCountEqual(records, expected_events[index])
+        calls = []
+        for _, headers, request in self.provider.calls:
+            self.assertEqual(request["model"], "summary-test")
+            self.assertEqual(request["max_tokens"], 7)
+            parent = headers["traceparent"].split("-")[1]
+            calls.append((parent, request["messages"][0]["content"], request["stream"]))
+        self.assertCountEqual(calls, expected_calls)
+        self.assertEqual(self.command("GET", self.key), "3:30")
+        self.assertEqual(self.command("GET", other_key), "3:36")
 
     def test_token_refusal_never_spends_a_request_or_extends_the_window(self):
         gateway = self.replica(counter=lambda *_: 12)
