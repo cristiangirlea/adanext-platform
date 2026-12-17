@@ -220,6 +220,49 @@ class StoreTest(unittest.TestCase):
             self.configure(port=unused.getsockname()[1])
             self.unavailable()
 
+    def test_failed_ticket_cleanup_preserves_cancellation_or_deadline(self):
+        from modules.gateway.admin import model_admission as admission
+
+        client = admission.Admission(admission.AdmissionStore(**self.options), 1000)
+        row = dict(company="acme", application="notes", environment="test",
+                   provider="fixture", deployment="summary")
+        for reason in (admission.Cancelled, admission.WaitExpired):
+            self.peer.reply = b":0\r\n"
+            self.peer.requests.clear()
+
+            def interrupted():
+                if not self.peer.requests:
+                    return False
+                self.peer.reply = b""
+                if reason is admission.Cancelled:
+                    return True
+                time.sleep(1.05)
+                return False
+
+            with self.assertRaises(reason) as raised:
+                client.acquire(row, interrupted)
+            self.assertIn("cleanup was not confirmed", raised.exception.__notes__[0])
+            self.assertEqual([request[4] for request in self.peer.requests], [b"join", b"leave"])
+
+    def test_admission_lost_reply_is_not_replayed_or_sent_as_a_reservation(self):
+        from modules.gateway.admin import model_admission as admission
+
+        self.peer.reply = b""
+        client = admission.Admission(admission.AdmissionStore(**self.options), 5000)
+        row = dict(company="acme", application="notes", environment="test",
+                   provider="fixture-provider", deployment="fixture-deployment")
+        with self.assertRaises(admission.AdmissionError):
+            client.acquire(row, lambda: False)
+        initial, cleanup = self.peer.requests
+        self.assertEqual(initial[:3], [b"EVAL", admission.ADMIT.encode(), b"1"])
+        self.assertRegex(initial[3], rb"^model-admission:v1:[0-9a-f]{64}$")
+        self.assertEqual((initial[4], cleanup[4]), (b"join", b"leave"))
+        self.assertRegex(initial[5], rb"^[0-9a-f]{64}$")
+        self.assertRegex(initial[6], rb"^[0-9a-f]{32}$")
+        self.assertEqual(initial[5:], cleanup[5:])
+        for value in row.values():
+            self.assertNotIn(value.encode(), b"".join(initial[3:]))
+
     def test_only_the_fixed_reservation_is_accepted(self):
         store = self.configure()
         args = [quota.RESERVE, 1, "model-quota:v1:" + "a" * 64, 30, 12000, 20, 60]
@@ -229,12 +272,10 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(self.peer.connections, 0)
 
 
-class SharedStoreTest(unittest.TestCase):
-    local_provider = chat.ModelRouteTest.local_provider
-    post = model_quota_test.SharedQuotaTest.post
-
-    def test_two_gateways_share_one_mutually_authenticated_window(self):
-        files = certificates(self.enterContext(tempfile.TemporaryDirectory()))
+class StoreFixture(unittest.TestCase):
+    @classmethod
+    def start_store(cls):
+        files = certificates(cls.enterClassContext(tempfile.TemporaryDirectory()))
         # Only the test server's own files are mounted. Run with their owner's UID.
         folder = Path(files.dir, "server")
         folder.mkdir()
@@ -250,16 +291,27 @@ class SharedStoreTest(unittest.TestCase):
                            "--tls-auth-clients", "yes", "--tls-ca-cert-file", "/tls/ca.crt",
                            "--tls-cert-file", "/tls/store.crt", "--tls-key-file", "/tls/store.key",
                            "--save", "", "--appendonly", "no", "--maxmemory-policy", "noeviction", timeout=120)
-        self.addCleanup(docker, "rm", "-f", container)
+        cls.addClassCleanup(docker, "rm", "-f", container)
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             if "Ready to accept connections" in docker("logs", container):
                 break
             time.sleep(0.5)
         else:
-            self.fail("TLS store did not start")
+            raise AssertionError("TLS store did not start")
         address, port = docker("port", container, "6379/tcp").rsplit(":", 1)
-        self.assertEqual(address, chat.route.LOOPBACK)
+        if address != chat.route.LOOPBACK:
+            raise AssertionError("expected a loopback store")
+        return dict(address=address, port=int(port), server_name=NAME, ca_file=files.path("ca.crt"),
+                    cert_file=files.path("client.crt"), key_file=files.path("client.key"))
+
+
+class SharedStoreTest(StoreFixture):
+    local_provider = chat.ModelRouteTest.local_provider
+    post = model_quota_test.SharedQuotaTest.post
+
+    def test_two_gateways_share_one_mutually_authenticated_window(self):
+        options = self.start_store()
         data = chat.load_toml(model_quota_test.REGISTRY)
         for row in data["application"]:
             row.update(requests_per_minute=3, tokens_per_minute=300)
@@ -267,8 +319,7 @@ class SharedStoreTest(unittest.TestCase):
         provider = self.local_provider()
         gateways = []
         for _ in range(2):
-            store = QuotaStore(address=address, port=int(port), server_name=NAME, ca_file=files.path("ca.crt"),
-                               cert_file=files.path("client.crt"), key_file=files.path("client.key"))
+            store = QuotaStore(**options)
             adapter = quota.ValkeyQuota(store, model_quota_test.synthetic_count, 7)
             server = chat.route.LocalRoute(book, chat.SCOPES.get, {"fixture": provider.server_port}, quota=adapter)
             gateways.append(self.enterContext(chat.serving(server)))

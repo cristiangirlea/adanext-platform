@@ -650,6 +650,38 @@ Run `python -m unittest discover -s tests -p model_store_test.py` with OpenSSL a
 The test generates temporary certificates, exposes a disposable store on an ephemeral
 loopback port, and checks two adapters against the same window. No store is installed.
 
+### Test shared admission for one provider slot
+
+The optional [admission helper](admin/model_admission.py) coordinates clients using the
+same dedicated, non-evicting mutual TLS Valkey store. It is a library primitive. The
+local service and its image still dispatch immediately after quota approval.
+
+Construct an `AdmissionStore` using the quota client's connection settings with a timeout
+of at most five seconds. Pass it to `Admission(store, wait_ms=...)` with a wait from
+1 through 10000 milliseconds. Supply a resolved registry route and a cancellation
+callback to `acquire(route, cancelled)`. Release the returned ticket in a `finally` block.
+
+- One provider and deployment pair shares one slot across cooperating clients. Only
+  opaque digests of the deployment and registration, random ticket IDs and deadlines
+  enter the coordination key. Admission uses a separate fixed EVAL operation with TIME,
+  GET, PTTL and SET. It does not consume quota.
+- At most 32 tickets may wait per deployment and four per registration. Each registration
+  keeps arrival order. After a turn its remaining tickets move behind other waiting
+  registrations. Only the head can claim a free slot, so a stopped waiter can delay
+  others until its deadline.
+- The client polls every 100 milliseconds between operations. Cancellation is checked
+  before polling and after a grant. Handle `QueueFull`, `WaitExpired`, `Cancelled` and
+  then `AdmissionError`. A failed store exchange stops the attempt. Cleanup can take
+  up to another 250 milliseconds and a failed cleanup leaves expiry to the store.
+- A grant expires after 15 seconds on the store clock. For longer calls renew well
+  before expiry with `renew(ticket)`. A stale release cannot clear a successor's grant.
+  If ownership becomes uncertain, stop new dispatch and never replay a request.
+  Lease expiry cannot stop generation already running on a provider. External callers,
+  store state loss and clock jumps can also affect actual capacity.
+
+Run `python -m unittest discover -s tests -p model_admission_test.py` with Docker
+and OpenSSL. The test uses two independent clients and a temporary store.
+
 ### Compare a local model's input estimate with its usage report
 
 For a single trusted llama.cpp deployment, pass
