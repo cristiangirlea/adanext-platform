@@ -19,6 +19,12 @@ def read(path, role, fields):
     return data
 
 
+def check_budgets(row):
+    # The local service's quota counter requires exact integer arithmetic.
+    if any(row[field] > (1 << 53) - 1 for field in BUDGETS):
+        raise Invalid("proposal: budgets must not exceed 2^53 - 1")
+
+
 def propose(request_file, route_file):
     request = read(request_file, "request", (*METADATA, "requested_aliases"))
     selection = read(route_file, "routes", (*SCOPE, "routes"))
@@ -36,9 +42,7 @@ def propose(request_file, route_file):
         # Registry diagnostics can include untrusted keys from either input.
         raise Invalid("proposal: check ownership, scope, classification, budgets and exact alias routes") from None
 
-    # The local service's quota counter requires exact integer arithmetic.
-    if any(row[field] > (1 << 53) - 1 for field in BUDGETS):
-        raise Invalid("proposal: budgets must not exceed 2^53 - 1")
+    check_budgets(row)
 
     # Validated identifiers are ASCII. Quote every alias so a dot stays part of the key.
     aliases = sorted(row["allowed_aliases"])

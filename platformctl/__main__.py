@@ -9,6 +9,8 @@
   python -m platformctl permissions POLICY --directory FILE --company NAME --subject ID --server NAME
                                 (--list | --tool NAME)             # evaluate a proposed group policy
   python -m platformctl registry propose REQUEST --routes FILE      # print a candidate for review
+  python -m platformctl registry record --latest FILE --candidate FILE --combined FILE
+  python -m platformctl registry verify --latest FILE --candidate FILE --combined FILE --record FILE
   python -m platformctl registry list FILE                           # show registered applications
   python -m platformctl registry resolve FILE --company NAME --application NAME --environment NAME --alias NAME
   python -m platformctl lint [--modules DIR]                       # check every module
@@ -24,7 +26,7 @@ import os
 import sys
 import tempfile
 
-from . import catalog, contract, install, permissions, proposal, registry, settings, values
+from . import catalog, contract, install, permissions, proposal, registry, review, settings, values
 from .common import DEFAULT_MODULES, DEFAULT_SETTINGS, Invalid, load_toml
 
 
@@ -83,6 +85,13 @@ def check_rendered(module_dir, text):
     return 1 if problems else 0
 
 
+class ReviewParser(argparse.ArgumentParser):
+    """Do not repeat private arguments in diagnostics for either review operation."""
+
+    def error(self, message):
+        super().error("registry review: check --latest, --candidate, --combined and --record for verify")
+
+
 class ProposalParser(argparse.ArgumentParser):
     """Keep supplied values out of proposal syntax diagnostics, including subparser errors."""
 
@@ -92,7 +101,11 @@ class ProposalParser(argparse.ArgumentParser):
 
 def main(argv=None):
     arguments = sys.argv[1:] if argv is None else list(argv)
-    parser = ProposalParser if arguments[:2] == ["registry", "propose"] else argparse.ArgumentParser
+    parser = argparse.ArgumentParser
+    if arguments[:2] == ["registry", "propose"]:
+        parser = ProposalParser
+    elif arguments[:2] in (["registry", "record"], ["registry", "verify"]):
+        parser = ReviewParser
     ap = parser(prog="platformctl", description="Validate settings and modules.", allow_abbrev=False)
     sub = ap.add_subparsers(dest="cmd", required=True)
     v = sub.add_parser("values", help="validate the settings and print the ConfigMap", allow_abbrev=False)
@@ -135,6 +148,13 @@ def main(argv=None):
     candidate.add_argument("request", help="team request in TOML")
     candidate.add_argument("--routes", action="append", required=True, metavar="FILE",
                            help="operator route selection in TOML")
+    for operation, description in (("record", "check an addition and print its file digests"),
+                                   ("verify", "check an addition against a saved review record")):
+        check = operations.add_parser(operation, help=description, allow_abbrev=False)
+        for role in review.SNAPSHOTS:
+            check.add_argument(f"--{role}", required=True, action="append", metavar="FILE")
+        if operation == "verify":
+            check.add_argument("--record", required=True, action="append", metavar="FILE")
     for operation in ("list", "resolve"):
         query = operations.add_parser(operation, allow_abbrev=False)
         query.add_argument("file", help="TOML application registry")
@@ -148,6 +168,8 @@ def main(argv=None):
                 return permissions.command(args)
             if args.operation == "propose":
                 return proposal.command(args)
+            if args.operation in ("record", "verify"):
+                return review.command(args)
             return registry.command(args)
         except Invalid as e:
             print(f"error: {e}", file=sys.stderr)
