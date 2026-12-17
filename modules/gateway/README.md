@@ -410,6 +410,37 @@ a non-evicting store for this check. All replicas must use the same registry and
 Without the adapter the local example only checks routing.
 The installed gateway's user and company limits are unchanged.
 
+### Connect the model budget to Valkey over mutual TLS
+
+For a dedicated store, supply `QuotaStore` as the evaluator. Use the same non-evicting
+store and quota rules for every replica. Keep the existing user and company limiter separate.
+
+```python
+from modules.gateway.admin.model_quota import ValkeyQuota
+from modules.gateway.admin.model_store import QuotaStore
+
+def model_budget(address, port, server_name, ca_file, cert_file, key_file, count_input, output_tokens):
+    evaluate = QuotaStore(address=address, port=port, server_name=server_name,
+                          ca_file=ca_file, cert_file=cert_file, key_file=key_file)
+    return ValkeyQuota(evaluate, count_input, output_tokens)
+```
+
+Set the operator-controlled address to a numeric IP and the port to the store's TLS port.
+Use the server name from the certificate's subject alternative names. Mount the CA bundle,
+client certificate chain and matching unencrypted private key as read-only files accessible
+only to the service. Require client certificates at Valkey and trust only the dedicated client
+CA. Restrict store access to the adapters. The client sends no password. Recreate it when
+addresses or certificates change.
+
+Each reservation uses a fresh connection with a single five-second deadline for connection,
+TLS, write and reply. Set `timeout=` in seconds up to 300. Only the fixed single-key
+reservation is supported. A failed handshake, unavailable store or unexpected result stops
+generation with `quota_unavailable`. There is no redirect, plaintext fallback or retry.
+
+Run `python -m unittest discover -s tests -p model_store_test.py` with OpenSSL and Docker.
+The test generates temporary certificates, exposes a disposable store on an ephemeral
+loopback port, and checks two adapters against the same window. No store is installed.
+
 ### Compare a local model's input estimate with its usage report
 
 For a single trusted llama.cpp deployment, pass
