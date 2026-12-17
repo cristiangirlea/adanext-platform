@@ -179,6 +179,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The [local model adapter](modules/gateway/README.md#bind-a-workload-to-an-application)
   can bind a verified workload to one registered application and environment. The operator
   supplies the token verifier and configures the issuer, audience, subject, client and company.
+- The [workload verifier](modules/gateway/README.md#verify-model-workload-tokens-from-a-local-signing-key-snapshot)
+  checks signed model access tokens against a local JSON snapshot of public keys supplied
+  by the operator. The service reloads keys in the background. When the snapshot expires,
+  workload authentication and readiness checks return HTTP 503.
+- The [local model service](modules/gateway/README.md#run-a-local-model-service) serves one
+  configured deployment on loopback from a TOML file. It connects workload bindings,
+  token counting and shared quotas, with liveness and readiness checks and bounded shutdown.
 - `python -m platformctl catalog` checks the approved [read-only server catalog](docs/catalog.md)
   against the release inventory. Each run writes either gateway route resources or an Ada
   `mcp_servers` settings fragment. The command works offline and leaves deployment to the operator.
