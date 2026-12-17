@@ -192,6 +192,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Operators run the [signing-key publisher](modules/gateway/README.md#publish-model-signing-keys-from-a-realm)
   to fetch public keys over HTTPS from a configured Keycloak realm, once or on a timer.
   Failed updates preserve the previous model service snapshot and its original timestamp.
+- The [shared admission helper](modules/gateway/README.md#test-shared-admission-for-one-provider-slot)
+  lets cooperating clients take turns using one provider slot through a dedicated Valkey
+  store. The helper is an optional Python library. The local model service still
+  dispatches immediately after quota approval.
+- The [guide example](examples/README.md#ask-a-question-about-the-local-model-service)
+  uses a Python client to ask the local model service to select a reviewed passage.
+  The example returns the passage and its source or abstains.
+- [Guide evaluation](examples/README.md#compare-model-changes) compares selections and
+  abstentions across 16 fixed questions and reports incomplete runs separately.
 - `python -m platformctl catalog` checks the approved [read-only server catalog](docs/catalog.md)
   against the release inventory. Each run writes either gateway route resources or an Ada
   `mcp_servers` settings fragment. The command works offline and leaves deployment to the operator.
