@@ -39,6 +39,10 @@ def load(path):
             data = source.read(MAX_BYTES + 1)
     except (OSError, ValueError):
         raise Invalid("check the workstation profile path and read permissions") from None
+    return parse(data)
+
+
+def parse(data):
     if len(data) > MAX_BYTES:
         raise Invalid("keep the workstation profile within 16 KiB")
     try:
