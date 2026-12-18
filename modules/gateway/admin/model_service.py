@@ -11,6 +11,7 @@ import threading
 
 from platformctl.common import load_toml
 from platformctl.registry import SCOPE, check_table, load
+from .model_admission import Admission, AdmissionStore
 from .model_identity import Binding, WorkloadBindings
 from .model_quota import ValkeyQuota, count
 from .model_route import ChatHandler, LOOPBACK, LlamaCppCounter, LocalRoute, Scope
@@ -73,13 +74,13 @@ class Handler(ChatHandler):
 class Service(LocalRoute):
     allow_reuse_address = sys.platform != "win32"
 
-    def __init__(self, registry, auth, counter, keys, quota, port):
+    def __init__(self, registry, auth, counter, keys, quota, port, admission=None):
         self.keys = keys
         self.counter = counter
         self.pending = set()
         self.condition = threading.Condition()
         super().__init__(registry, auth, {counter.provider: counter.port}, timeout=counter.timeout,
-                         quota=quota, port=port)
+                         quota=quota, port=port, admission=admission)
         self.RequestHandlerClass = Handler
 
     def server_bind(self):
@@ -150,6 +151,7 @@ def deployment(registry, bindings, output):
 
 def configure(path, verifier):
     config = load_toml(path)
+    wait = config.pop("admission_wait_ms", None)
     check_table(config, ("registry", "listen_port", "provider_port", "timeout", "output_tokens",
                          "identity", "binding", "store"), "service")
 
@@ -177,8 +179,10 @@ def configure(path, verifier):
     check_table(store, ("address", "port", "server_name", *STORE_FILES), "store")
     for field in STORE_FILES:
         store[field] = local(store[field])
-    quota = ValkeyQuota(QuotaStore(**store), counter, output)
-    return Service(registry, auth, counter, keys, quota, config["listen_port"])
+    client = QuotaStore(**store) if wait is None else AdmissionStore(**store)
+    admission = None if wait is None else Admission(client, wait)
+    quota = ValkeyQuota(client, counter, output)
+    return Service(registry, auth, counter, keys, quota, config["listen_port"], admission)
 
 
 def main():

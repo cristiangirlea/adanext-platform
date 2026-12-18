@@ -70,6 +70,16 @@ key_file = "client.key"
         self.path.write_text(text, encoding="utf-8")
         return service.configure(self.path, self.factory)
 
+    def test_optional_shared_wait_uses_the_dedicated_store(self):
+        with self.build(self.config) as service:
+            self.assertIsNone(service.admission)
+        with self.build("admission_wait_ms = 2500\n" + self.config) as service:
+            self.assertEqual(service.admission.wait_ms, 2500)
+            self.assertIs(service.admission.store, service.quota.evaluate)
+        for setting in ("0", "10001", "true", "3.5"):
+            with self.assertRaises(ValueError):
+                self.build(f"admission_wait_ms = {setting}\n" + self.config).server_close()
+
     def test_one_bound_deployment_and_relative_files(self):
         with self.build(self.config) as server:
             self.factory.assert_called_once_with(self.folder / "keys.json",

@@ -1,16 +1,19 @@
 """Exercise an authenticated model route on loopback with an operator-supplied verifier."""
 from collections.abc import Mapping
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import partial
 from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import re
+import select
 import socket
 import time
 
 from platformctl.common import Invalid
 from platformctl.registry import identifier
+from .model_admission import Admission, AdmissionError, Cancelled, QueueFull, WaitExpired
 from .model_quota import ValkeyQuota
 from .model_trace import Trace
 
@@ -89,11 +92,14 @@ class LlamaCppCounter:
         if type(self.timeout) not in (int, float) or not 0 < self.timeout <= 300:
             raise ValueError("expected an I/O timeout in (0, 300] seconds")
 
-    def __call__(self, provider, deployment, messages):
+    def __call__(self, provider, deployment, messages, *, before_send=None):
         if (provider, deployment) != (self.provider, self.deployment):
             raise ValueError("unconfigured token counter")
         body = encode({"model": deployment, "messages": messages})
         with closing(HTTPConnection(LOOPBACK, self.port, timeout=self.timeout)) as upstream:
+            if before_send is not None:
+                upstream.connect()
+                before_send()
             upstream.request("POST", "/v1/messages/count_tokens", body, {"Content-Type": "application/json"})
             with upstream.getresponse() as response:
                 if response.status != 200 or response.headers.get_content_type() != "application/json":
@@ -126,7 +132,11 @@ def completion(obj, deployment, alias):
 class LocalRoute(ThreadingHTTPServer):
     """No default credentials or deployment. Only operator-configured loopback ports."""
 
-    def __init__(self, registry, authenticate, providers, *, timeout=IO_TIMEOUT, quota=None, sink=None, port=0):
+    def __init__(self, registry, authenticate, providers, *, timeout=IO_TIMEOUT, quota=None, sink=None, port=0,
+                 admission=None):
+        if admission is not None and not isinstance(admission, Admission):
+            raise ValueError("expected shared provider admission")
+        self.admission = admission
         if type(port) is not int or not 0 <= port <= 65535:
             raise ValueError("expected a loopback listener port")
         if not callable(authenticate):
@@ -287,32 +297,103 @@ class ChatHandler(BaseHTTPRequestHandler):
             return self.fail(503, "provider_unavailable")
         if len(request) > MAX_BODY:
             return self.fail(413, "request_too_large")
-        if quota is not None:
-            if measured and quota.count_input.port != port:
-                return self.fail(503, "quota_unavailable")
+        if measured and quota.count_input.port != port:
+            return self.fail(503, "quota_unavailable")
+        admission = self.server.admission
+        if admission is None:
+            return self.dispatch(route, messages, streaming, request, port, measured)
+        start = time.monotonic()
+        try:
             try:
-                if measured:
+                grant = admission.grant(route, self.disconnected)
+            except AdmissionError as error:
+                self.trace.admission_lost = error.cleanup_uncertain
+                raise
+            finally:
+                self.trace.admission_wait_ms = int((time.monotonic() - start) * 1000)
+            try:
+                with grant:
+                    # The token or the signing snapshot may have expired while waiting.
+                    try:
+                        current = self.server.authenticate(credentials[0].split(" ", 1)[1])
+                    except ScopeDenied:
+                        return self.fail(403, "route_denied")
+                    except Exception:
+                        return self.fail(503, "identity_unavailable")
+                    if not isinstance(current, Scope):
+                        return self.fail(401, "unauthenticated")
+                    if current != scope:
+                        return self.fail(403, "route_denied")
+                    return self.dispatch(route, messages, streaming, request, port, measured, grant)
+            finally:
+                self.trace.admission_lost = grant.lost.is_set()
+        except Cancelled:
+            self.close_connection = True
+            self.trace.outcome = "client_disconnected"
+        except QueueFull:
+            self.fail(429, "admission_full")
+        except WaitExpired:
+            self.fail(503, "admission_timeout")
+        except AdmissionError:
+            self.fail(503, "admission_unavailable")
+
+    def disconnected(self):
+        # This connection accepts a single request. EOF or further input ends the wait.
+        try:
+            return bool(select.select([self.connection], [], [], 0)[0])
+        except (OSError, ValueError):
+            return True
+
+    def dispatch(self, route, messages, streaming, request, port, measured, grant=None):
+        def check():
+            if self.disconnected():
+                raise Cancelled
+            grant.check()
+
+        quota = self.server.quota
+        alias = route["alias"]
+        if grant is not None:
+            check()
+        if quota is not None:
+            try:
+                if grant is not None:
+                    if measured:
+                        # Bind the guard to this request only. Other handlers share the adapter.
+                        quota = replace(quota, count_input=partial(quota.count_input, before_send=check))
+                    refusal, inputs = quota.reserve(route, messages, before_reserve=check)
+                elif measured:
                     refusal, inputs = quota.reserve(route, messages)
                 else:
                     refusal = quota.admit(route, messages)
+            except AdmissionError:
+                if grant is not None:
+                    raise
+                return self.fail(503, "quota_unavailable")
             except Exception:
                 return self.fail(503, "quota_unavailable")
             if refusal is not None:
                 return self.fail(429, refusal)
             if measured:
                 self.trace.reserved = {"input_tokens": inputs, "output_tokens": quota.output_tokens}
+        if grant is not None:
+            check()
+        before_send = check if grant is not None else None
         if streaming:
             from .model_stream import serve_stream
-            return serve_stream(self, port, request, route["deployment"], alias)
-        status, result = self.forward(port, request, route["deployment"], alias)
+            return serve_stream(self, port, request, route["deployment"], alias, before_send)
+        status, result = self.forward(port, request, route["deployment"], alias, before_send)
         if status != 200:
             return self.fail(status, result)
         self.reply(200, result, "completed")
 
-    def forward(self, port, request, deployment, alias):
+    def forward(self, port, request, deployment, alias, before_send=None):
         try:
             with closing(HTTPConnection(LOOPBACK, port, timeout=self.server.io_timeout)) as upstream:
-                upstream.request("POST", CHAT, request, self.trace.provider_headers())
+                headers = self.trace.provider_headers()
+                if before_send is not None:
+                    upstream.connect()
+                    before_send()
+                upstream.request("POST", CHAT, request, headers)
                 with upstream.getresponse() as response:
                     if response.status == 429:
                         return 429, "provider_rate_limited"

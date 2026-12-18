@@ -129,7 +129,7 @@ def frames(response, deployment, alias, trace=None):
             final = frame
 
 
-def serve_stream(handler, port, payload, deployment, alias):
+def serve_stream(handler, port, payload, deployment, alias, before_send=None):
     started = False
     expired = cancelled = None
     try:
@@ -138,6 +138,8 @@ def serve_stream(handler, port, payload, deployment, alias):
             with observe(handler.connection, upstream.sock) as (expired, cancelled):
                 headers = handler.trace.provider_headers()
                 headers["Accept"] = "text/event-stream"
+                if before_send is not None:
+                    before_send()
                 upstream.request("POST", CHAT, payload, headers)
                 with upstream.getresponse() as response:
                     if response.status == 429:

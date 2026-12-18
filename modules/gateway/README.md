@@ -650,11 +650,30 @@ Run `python -m unittest discover -s tests -p model_store_test.py` with OpenSSL a
 The test generates temporary certificates, exposes a disposable store on an ephemeral
 loopback port, and checks two adapters against the same window. No store is installed.
 
-### Test shared admission for one provider slot
+### Share one provider slot across local replicas
 
 The optional [admission helper](admin/model_admission.py) coordinates clients using the
-same dedicated, non-evicting mutual TLS Valkey store. It is a library primitive. The
-local service and its image still dispatch immediately after quota approval.
+same dedicated, non-evicting mutual TLS Valkey store. To enable it in the local service
+or its image, set `admission_wait_ms = 3000` at the top of each service configuration,
+before any TOML tables. Use an integer from 1 through 10000. Omitting the setting
+keeps immediate dispatch and the original event format. All replicas must opt in and
+agree on the provider and deployment names to coordinate.
+
+Both ordinary and streaming requests wait after authentication and route validation.
+The gateway verifies the binding again on grant, then counts input and reserves quota.
+It holds the slot through the response, attempts renewal every three seconds, and
+releases on exit. A disconnected waiter, full queue (429 `admission_full`), expired
+wait (503 `admission_timeout`) or failed admission exchange (503 `admission_unavailable`)
+stops before counting or reserving. The wait limit covers acquisition only. Budget
+refusals and upstream `provider_rate_limited` remain distinct. A known grant loss
+blocks the next reservation or generation. Work already sent can finish and existing
+reservations remain charged. No operation is retried.
+
+Events for attempts that reach admission include integer `admission_wait_ms` and
+`admission_lost`. The latter flags uncertain renewal or release, even if the response
+already completed. Neither field includes a ticket or prompt. Run
+`python -m unittest discover -s tests -p model_dispatch_test.py` with Docker and
+OpenSSL to exercise both request modes with a temporary store.
 
 Construct an `AdmissionStore` using the quota client's connection settings with a timeout
 of at most five seconds. Pass it to `Admission(store, wait_ms=...)` with a wait from
