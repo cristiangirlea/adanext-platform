@@ -25,6 +25,12 @@ class Failure(Exception):
     pass
 
 
+class ProtocolError(Failure):
+    def __init__(self, code):
+        super().__init__("reply")
+        self.code = code
+
+
 def require(condition, stage):
     if not condition:
         raise Failure(stage)
@@ -107,7 +113,13 @@ def parse(media, body, request_id):
         require(media == "application/json", "media")
     obj = json.loads(text)
     require(isinstance(obj, dict) and obj.get("jsonrpc") == "2.0" and type(obj.get("id")) is int
-            and obj["id"] == request_id and "error" not in obj and isinstance(obj.get("result"), dict), "reply")
+            and obj["id"] == request_id, "reply")
+    if "error" in obj:
+        error = obj["error"]
+        require("result" not in obj and isinstance(error, dict) and type(error.get("code")) is int
+                and isinstance(error.get("message"), str), "reply")
+        raise ProtocolError(error["code"])
+    require(isinstance(obj.get("result"), dict), "reply")
     return obj["result"]
 
 

@@ -20,8 +20,7 @@ GATEWAY = ("cr.agentgateway.dev/agentgateway:v1.8.1@sha256:"
 PYTHON = ("docker.io/library/python:3.12-slim@sha256:"
           "5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016")
 ISOLATION = ("--pull", "never", "--platform", "linux/amd64", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-             "--user", "65532:65532", "--memory", "256m", "--pids-limit", "128", "--cpus", "1",
-             "--log-driver", "none")
+             "--user", "65532:65532", "--memory", "256m", "--pids-limit", "128", "--cpus", "1")
 
 
 class Failed(Exception):
@@ -70,8 +69,9 @@ def docker(*args, data=b"", timeout=20):
     return result.stdout.strip()
 
 
-def create(label, network, *args):
-    value = docker("create", "--label", label, "--network", network, *ISOLATION, *args)
+def create(label, network, *args, capture_console=False):
+    driver = "local" if capture_console else "none"
+    value = docker("create", "--label", label, "--network", network, *ISOLATION, "--log-driver", driver, *args)
     if not re.fullmatch(b"[a-f0-9]{64}", value):
         raise Failed("expected one container ID")
     return value.decode("ascii")
