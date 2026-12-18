@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Prepare [per-company MCP audit batches](modules/telemetry/README.md#check-isolated-mcp-audit-batches)
+  from a trusted OTLP export. Run `python -m modules.telemetry.tests.audit` to check the
+  gateway, collector, redaction and receipts in isolation. Receipts cover the calls received
+  and cannot establish whether any calls were lost.
+- Run `python -m modules.identity.tests.restore` for an
+  [isolated identity restore drill](modules/identity/README.md#check-a-restore-in-isolation).
+  The check restores a PostgreSQL dump of a synthetic realm and verifies its discovery
+  issuer and public RSA signing keys.
 - Local settings in `config/platform.local.toml`, which git ignores. `python -m platformctl values`
   (or `make values`) validates them against the modules present and renders the `platform-values`
   ConfigMap that Flux substitutes into the manifests.
