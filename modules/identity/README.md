@@ -308,6 +308,39 @@ The dump is readable only by you and replaces `keycloak.dump` only when `pg_dump
 failed run says so, leaves no partial file behind and ends with a failure status. Keep it as you keep any secret: it holds every
 user and client secret.
 
+#### Check a restore in isolation
+
+From the repository root, run the following check with Python 3.11 or newer and a local
+Docker engine for Linux amd64. Cache the three images once. The drill runs offline and
+never pulls an image. It resolves the active Docker context once and uses the same local
+Unix socket or Windows named pipe through cleanup. Remote endpoints are unsupported.
+
+```sh
+docker pull --platform linux/amd64 ghcr.io/cloudnative-pg/postgresql:18.7-minimal-trixie@sha256:549fb90bb0f5ec531b2e26fb3181f94f616e57d3e9661437522f0532860672c9
+docker pull --platform linux/amd64 quay.io/keycloak/keycloak:26.8.2@sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43
+docker pull --platform linux/amd64 docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+python -m modules.identity.tests.restore
+```
+
+The check takes no arguments. It creates a random synthetic realm and records a digest
+of its discovery issuer and public RSA signing keys. It stops the identity server, takes
+a custom-format dump and removes the source containers. A fresh installation must serve
+its master realm and return HTTP 404 for the synthetic realm. The check then creates a
+third empty database and a new application role, restores with `pg_restore` in one
+transaction and verifies table ownership. Keycloak starts without an import and must
+return the original issuer and public signing keys.
+
+Each installation shares a private loopback network between its three unprivileged
+containers. There are no published ports or host mounts. The dump stays in process
+memory, PostgreSQL data stays on temporary memory-backed storage and the disposable
+Keycloak container builds its local distribution on startup. The check removes its
+containers on exit and fails if it cannot confirm removal. If interrupted, inspect
+`docker ps -a --filter label=identity-restore` before removing any leftovers.
+
+A pass verifies this dump format and the synthetic realm with these image versions.
+It leaves real backups, logins, sessions, the operator, scheduled recovery and
+cluster failover untested. Never supply an existing database or dump to this check.
+
 ### A replica that fell too far behind
 
 A database replica that is stopped, or cannot keep up, while the primary writes more than 256 MB
