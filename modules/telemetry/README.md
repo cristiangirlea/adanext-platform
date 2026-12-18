@@ -263,6 +263,68 @@ None.
   sampled, so one test call shows up in the store.
 - `cloud`: not yet; it comes with the cloud layer.
 
+## Check isolated MCP audit batches
+
+Use `modules.telemetry.admin.mcp_audit` for a dedicated export of MCP tool calls from
+a trusted standalone gateway. Verify the caller's JWT at the gateway and protect the path
+to the collector. Only accept company and subject claims assigned by the trusted issuer.
+The decoder checks the expected issuer and company list. It cannot authenticate log input.
+Never use a client-supplied export to authorize access.
+
+```python
+from modules.telemetry.admin import mcp_audit
+
+issuer = "https://identity.example.invalid/realms/test"
+batches = mcp_audit.prepare(export_bytes, issuer=issuer, companies={"north", "south"})
+```
+
+Supply one uncompressed OTLP/HTTP JSON logs request as UTF-8 bytes, at most 4 MiB and
+2,048 calls. The standalone `access_log(port)` policy sends only tool calls to a loopback
+OTLP/gRPC collector. It sends the verified actor to this separate destination and omits the
+actor from console requests. Configure the collector to export JSON as in
+[the isolated check](tests/audit.py). Use a dedicated pipeline with restricted access.
+The ordinary cluster logging policies and storage are unchanged.
+
+Attribution stops at the company and subject. Group membership alone cannot establish
+the department or team the caller acted for. The decoder checks attribute values on
+resources, instrumentation scopes and records, including fields omitted from the output.
+Use finite numbers, decimal strings for integers and at most 16 nested collections.
+
+Each company present gets a batch with the issuer and its calls in input order. Company
+and target names are lowercase DNS labels, the subject is a lowercase UUID and tool names
+use up to 128 ASCII letters, digits, underscores, dots or hyphens. The batch keeps the event
+time in Unix nanoseconds, subject, target, tool, HTTP status and outcome. HTTP 4xx and 5xx
+take precedence as `gateway_error`, then an MCP error code gives `protocol_error`.
+A result can report `success` or `tool_error` on 2xx. Without a result the gateway reports
+`unknown`. Missing required evidence, dropped attributes, duplicate keys, an unexpected
+company or a malformed call raise `mcp_audit.Invalid` for the whole export. Set it aside
+privately. Keep payloads, session identifiers and error text out of audit storage.
+
+Store `batch.data` under that company's access controls and retain `batch.receipt`
+independently. To check a retrieved batch against the original receipt use
+`mcp_audit.verify(data, company=company, issuer=issuer, receipt=receipt)`. The SHA-256
+digest covers the exact bytes, company and issuer. Anyone who can replace both data and
+receipt can recompute it. It provides no signature, stream completeness, independent
+storage or retention enforcement. Logging happens after dispatch. Calls requiring a
+durable audit record before dispatch still need admission controls.
+
+For a local check, use a disposable Python environment with the optional gateway verification
+packages and pre-cache these Linux amd64 images in Docker.
+
+```sh
+python -m pip install 'PyJWT[crypto]==2.15.1' 'cryptography==51.0.1'
+docker pull --platform linux/amd64 cr.agentgateway.dev/agentgateway:v1.8.1@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695
+docker pull --platform linux/amd64 otel/opentelemetry-collector-k8s:0.166.0@sha256:63bcccd12e33bc33eccd8b2d207463c983fd1b452c7c6f02d6cb9758c5d553b7
+docker pull --platform linux/amd64 docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+python -m modules.telemetry.tests.audit
+```
+
+The check generates two synthetic identities, shares one isolated network namespace between
+the gateway, collector and probe, and mounts the workstation probe source read-only. It
+publishes no ports. It checks console redaction, export fields, a successful lookup, a tool
+error, a protocol error and receipts. Only the disposable gateway uses local Docker logs.
+The check removes its containers on exit. It makes no cluster changes.
+
 ## Tests
 
 `tests/telemetry_test.py` checks the following:
