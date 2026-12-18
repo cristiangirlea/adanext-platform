@@ -145,9 +145,13 @@ class Admission:
                 or type(self.wait_ms) is not int or not 1 <= self.wait_ms <= MAX_WAIT_MS):
             raise ValueError("expected an admission store and a bounded wait")
 
-    def _change(self, action, ticket, seconds):
+    def _change(self, action, ticket, seconds, *, deadline=None):
         try:
             return self.store.change(action, ticket, self.wait_ms, min(seconds, self.store.timeout))
+        except TimeoutError:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise WaitExpired from None
+            raise AdmissionError("admission store unavailable") from None
         except (OSError, ValueError):
             raise AdmissionError("admission store unavailable") from None
 
@@ -174,7 +178,7 @@ class Admission:
                 if left <= 0:
                     raise WaitExpired
                 pending = True
-                result = self._change(action, ticket, left)
+                result = self._change(action, ticket, left, deadline=deadline)
                 if result == FULL and action == "join":
                     pending = False
                     raise QueueFull
