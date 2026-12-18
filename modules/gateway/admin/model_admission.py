@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 import re
 import secrets
+import threading
 import time
 
 from platformctl.registry import SCOPE, identifier, scope
@@ -13,6 +14,7 @@ from .model_store import QuotaStore, _command
 
 MAX_WAIT_MS = 10000
 POLL_SECONDS = 0.1
+RENEW_SECONDS = 3
 CLEANUP_SECONDS = 0.25
 LEASE_MS = 15000
 MAX_WAITERS = 32
@@ -91,6 +93,7 @@ return result
 
 class AdmissionError(Exception):
     """Coordination failed or the lease is no longer confirmed."""
+    cleanup_uncertain = False
 
 
 class QueueFull(AdmissionError):
@@ -166,6 +169,13 @@ class Admission:
             raise AdmissionError("grant not confirmed")
 
     def acquire(self, route, cancelled):
+        return self._acquire(route, cancelled)[0]
+
+    def grant(self, route, cancelled):
+        ticket, started = self._acquire(route, cancelled)
+        return Grant(self, ticket, started)
+
+    def _acquire(self, route, cancelled):
         ticket = Ticket.create(route)
         deadline = time.monotonic() + self.wait_ms / 1000
         action = "join"
@@ -174,7 +184,8 @@ class Admission:
             while True:
                 if cancelled():
                     raise Cancelled
-                left = deadline - time.monotonic()
+                started = time.monotonic()
+                left = deadline - started
                 if left <= 0:
                     raise WaitExpired
                 pending = True
@@ -191,7 +202,7 @@ class Admission:
                     if time.monotonic() >= deadline:
                         raise WaitExpired
                     pending = False
-                    return ticket
+                    return ticket, started
                 if result != QUEUED:
                     raise AdmissionError("unexpected admission reply")
                 action = "poll"
@@ -203,5 +214,56 @@ class Admission:
                 try:
                     self.release(ticket)
                 except AdmissionError:
+                    if isinstance(error, AdmissionError):
+                        error.cleanup_uncertain = True
                     error.add_note("Ticket cleanup was not confirmed. Store expiry still applies.")
             raise
+
+
+class Grant:
+    """Maintain one ticket while a handler owns the provider slot."""
+
+    def __init__(self, admission, ticket, started):
+        self.admission = admission
+        self.ticket = ticket
+        self.stop = threading.Event()
+        self.lost = threading.Event()
+        self.until = started + LEASE_MS / 1000
+        self.worker = threading.Thread(target=self._refresh, name="model-grant", daemon=True)
+
+    def check(self):
+        if self.lost.is_set() or time.monotonic() >= self.until:
+            self.lost.set()
+            raise AdmissionError("provider grant lost")
+
+    def _refresh(self):
+        try:
+            while not self.stop.wait(RENEW_SECONDS):
+                self.check()
+                started = time.monotonic()
+                self.admission.renew(self.ticket)
+                self.check()
+                self.until = started + LEASE_MS / 1000
+        except Exception:
+            self.lost.set()
+
+    def __enter__(self):
+        try:
+            self.worker.start()
+        except RuntimeError:
+            self.close()
+            raise AdmissionError("renewal unavailable") from None
+        return self
+
+    def close(self):
+        self.stop.set()
+        if self.worker.ident is not None:
+            self.worker.join()
+        try:
+            if not self.admission.release(self.ticket):
+                self.lost.set()
+        except AdmissionError:
+            self.lost.set()
+
+    def __exit__(self, *exc):
+        self.close()

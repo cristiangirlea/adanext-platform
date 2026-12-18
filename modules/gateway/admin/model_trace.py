@@ -23,6 +23,8 @@ class Trace:
     scope: dict = field(default_factory=dict)
     reserved: dict | None = None
     reported: dict | None = None
+    admission_wait_ms: int | None = None
+    admission_lost: bool = False
 
     def usage(self, report):
         if self.reserved is None or not isinstance(report, dict):
@@ -49,6 +51,9 @@ class Trace:
         elapsed = int((time.monotonic() - self.started) * 1000)
         event = {**self.scope, "trace_id": self.trace_id, "status": self.status,
                  "outcome": self.outcome or "internal_error", "elapsed_ms": elapsed}
+        if self.admission_wait_ms is not None:
+            event["admission_wait_ms"] = self.admission_wait_ms
+            event["admission_lost"] = self.admission_lost
         if self.reserved is not None:
             event["reserved"] = self.reserved
         if self.outcome == "completed" and self.reported is not None:

@@ -23,7 +23,7 @@ RUNTIME = {
     "platformctl/" + name + ".py" for name in ("__init__", "common", "permissions", "registry")
 } | {
     "modules/gateway/admin/model_" + name + ".py"
-    for name in ("identity", "keys", "quota", "route", "service", "store", "stream", "trace", "verifier")
+    for name in ("admission", "identity", "keys", "quota", "route", "service", "store", "stream", "trace", "verifier")
 }
 
 

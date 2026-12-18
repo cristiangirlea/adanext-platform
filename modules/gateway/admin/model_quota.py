@@ -63,7 +63,7 @@ class ValkeyQuota:
         refusal, _ = self.reserve(route, messages)
         return refusal
 
-    def reserve(self, route, messages):
+    def reserve(self, route, messages, *, before_reserve=None):
         """Return the decision and the input count used for that single attempt."""
         requests = count(route["requests_per_minute"])
         tokens = count(route["tokens_per_minute"])
@@ -71,6 +71,8 @@ class ValkeyQuota:
         cost = inputs + self.output_tokens
         if cost > tokens:
             return "token_limit", inputs
+        if before_reserve is not None:
+            before_reserve()
         result = self.evaluate(RESERVE, 1, registration_key(route), requests, tokens, cost, WINDOW_SECONDS)
         if type(result) is not int or result not in (0, 1, 2):
             raise ValueError("invalid quota response")

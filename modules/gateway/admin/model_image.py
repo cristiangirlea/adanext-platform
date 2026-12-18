@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parents[3]
 ADMIN = Path("modules/gateway/admin")
 RECIPE = ADMIN / "model-image"
-MODULES = ("identity", "keys", "quota", "route", "service", "store", "stream", "trace", "verifier")
+MODULES = ("admission", "identity", "keys", "quota", "route", "service", "store", "stream", "trace", "verifier")
 HELPERS = ("__init__", "common", "permissions", "registry")
 PACKAGES = {"cffi", "cryptography", "pycparser", "pyjwt"}
 PIN = re.compile(r"([a-z]+)==([0-9]+(?:\.[0-9]+)+) --hash=sha256:([a-f0-9]{64})")
