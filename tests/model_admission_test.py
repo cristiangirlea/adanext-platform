@@ -3,6 +3,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import threading
 import time
+import unittest
+from unittest.mock import Mock, patch
 
 import model_store_test as stores
 from modules.gateway.admin import model_admission as admission
@@ -16,6 +18,86 @@ def route(app, deployment):
 
 def connected():
     return False
+
+
+class DeadlineTest(unittest.TestCase):
+    def attempt(self, *, action, failure, finish, expected, cleanup_failure=False):
+        store = Mock(spec=admission.AdmissionStore, timeout=5)
+        gate = admission.Admission(store, 700)
+        now = 0.0
+        calls = []
+
+        def advance(seconds):
+            nonlocal now
+            now += seconds
+
+        def exchange(operation, ticket, wait_ms, timeout):
+            nonlocal now
+            calls.append((operation, ticket, timeout))
+            self.assertEqual(wait_ms, 700)
+            if operation == "leave":
+                if cleanup_failure:
+                    raise TimeoutError
+                return admission.REMOVED
+            if operation == "join" and action == "poll":
+                return admission.QUEUED
+            self.assertEqual(operation, action)
+            self.assertAlmostEqual(timeout, 0.7 - now)
+            now = finish
+            raise failure
+
+        store.change.side_effect = exchange
+        with patch.object(admission, "time") as clock:
+            clock.monotonic.side_effect = lambda: now
+            clock.sleep.side_effect = advance
+            with self.assertRaises(expected) as caught:
+                gate.acquire(route("notes", "deadline"), connected)
+        self.assertIs(type(caught.exception), expected)
+        self.assertEqual([op for op, _, _ in calls],
+                         ["join", "poll", "leave"] if action == "poll" else ["join", "leave"])
+        self.assertTrue(all(ticket == calls[0][1] for _, ticket, _ in calls))
+        self.assertEqual(calls[-1][2], admission.CLEANUP_SECONDS)
+        return caught.exception
+
+    def test_expiry_during_store_io_cleans_up_without_retry(self):
+        for action in ("join", "poll"):
+            for finish in (0.7, 0.75):
+                with self.subTest(action=action, finish=finish):
+                    self.attempt(action=action, failure=TimeoutError, finish=finish,
+                                 expected=admission.WaitExpired)
+
+    def test_store_failure_stays_distinct_from_wait_expiry(self):
+        for failure, finish in ((TimeoutError, 0.69), (ConnectionError, 0.71), (ValueError, 0.71)):
+            with self.subTest(failure=failure):
+                self.attempt(action="poll", failure=failure, finish=finish, expected=admission.AdmissionError)
+
+    def test_shorter_store_timeout_caps_the_poll(self):
+        store = Mock(spec=admission.AdmissionStore, timeout=0.2)
+        gate = admission.Admission(store, 700)
+        with patch.object(admission, "time") as clock:
+            clock.monotonic.return_value = 0.0
+
+            def exchange(operation, ticket, wait_ms, timeout):
+                if operation == "join":
+                    return admission.QUEUED
+                if operation == "poll":
+                    clock.monotonic.return_value = 0.3
+                    raise TimeoutError
+                return admission.REMOVED
+
+            store.change.side_effect = exchange
+            with self.assertRaises(admission.AdmissionError) as caught:
+                gate.acquire(route("notes", "short-store-timeout"), connected)
+        self.assertIs(type(caught.exception), admission.AdmissionError)
+        ticket = store.change.call_args_list[0].args[1]
+        self.assertEqual([call.args for call in store.change.call_args_list], [
+            ("join", ticket, 700, 0.2), ("poll", ticket, 700, 0.2), ("leave", ticket, 700, 0.2),
+        ])
+
+    def test_cleanup_timeout_preserves_wait_expiry(self):
+        error = self.attempt(action="poll", failure=TimeoutError, finish=0.71,
+                             expected=admission.WaitExpired, cleanup_failure=True)
+        self.assertTrue(any("cleanup" in note for note in error.__notes__))
 
 
 class AdmissionTest(stores.StoreFixture):
