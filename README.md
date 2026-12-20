@@ -1,5 +1,11 @@
 # adanext-platform
 
+**Problem.** Teams connecting agents to tools need a consistent way to decide who gets access and see what ran.
+
+**Who it’s for.** Platform teams operating shared developer tools and agent gateways.
+
+**When to use it.** Put identity, tool access, and telemetry at the platform boundary so those controls do not have to live in every agent client.
+
 A configurable platform for MCP and agent traffic on Kubernetes: one gateway in front of every
 server, sign-in through an identity provider, permissions per group and tool, and observability
 across all of it. Every part is a module with a **local** profile (k3d on one machine, free) and, once
