@@ -404,19 +404,78 @@ class TrailTest(unittest.TestCase):
         t = self.open()
         t.write(**CALL)
         path = trail.files(self.folder)[0]
-        lookup, read = path.read_bytes(), Path.read_bytes
+        lookup = path.read_bytes()
         replaced = lookup.replace(b'"lookup"', b'"remove"')
-        states = [lookup, replaced, replaced]
-
-        def changing(p):
-            return states.pop(0) if p == path and states else read(p)
-
         path.write_bytes(replaced)
-        with unittest.mock.patch.object(Path, "read_bytes", changing), \
-                unittest.mock.patch.object(trail.time, "sleep"), redirect_stdout(io.StringIO()) as out:
-            _, digest = trail.export(self.folder, "north")
-        self.assertEqual(json.loads(out.getvalue())["tool"], "remove")
-        self.assertEqual(digest, hashlib.sha256(replaced).hexdigest())
+        # Each try reads the end twice.
+        for states, tool in (([lookup, replaced, replaced, replaced], "remove"), ([lookup, replaced] * 3, None)):
+            with self.subTest(tool=tool), unittest.mock.patch.object(trail.Newest, "end", side_effect=states), \
+                    unittest.mock.patch.object(trail.time, "sleep"), redirect_stdout(io.StringIO()) as out:
+                if tool:
+                    self.assertEqual(trail.export(self.folder, "north")[1], hashlib.sha256(replaced).hexdigest())
+                    self.assertEqual(json.loads(out.getvalue())["tool"], tool)
+                else:
+                    with self.assertRaises(trail.Damaged):
+                        trail.export(self.folder, "north")
+                    self.assertEqual(out.getvalue(), "")
+
+    def test_a_long_day_is_read_with_little_memory(self):
+        t = self.open()
+        for n in range(30):
+            t.write(**CALL | {"subject": f"u{n}"})
+        path, = trail.files(self.folder)
+        with unittest.mock.patch.object(trail, "TAIL", 1000), redirect_stdout(io.StringIO()) as out:
+            with open(path, "rb") as f:
+                self.assertLessEqual(len(trail.Newest(path, f).tail.getvalue()), 1000)
+            self.assertEqual(trail.export(self.folder, "north"), (30, t.hash))
+        self.assertEqual([json.loads(line)["subject"] for line in out.getvalue().splitlines()],
+                         [f"u{n}" for n in range(30)])
+
+    def test_a_day_that_ended_never_changes_though_the_next_did_not_start(self):
+        t = self.open()
+        t.write(**CALL)
+        ended = trail.files(self.folder)[0]
+        kept = ended.read_bytes()
+        self.at += timedelta(days=1)
+        with unittest.mock.patch.object(trail, "sync_folder", side_effect=OSError(5, "io")):
+            with self.assertRaises(trail.Unwritten):
+                t.write(**CALL)
+        self.at -= timedelta(days=1)
+        t.write(**CALL)
+        self.assertEqual(ended.read_bytes(), kept)
+        self.assertEqual(trail.export(self.folder), (2, t.hash))
+
+    def test_a_beginning_that_leaves_out_records_is_damage(self):
+        t = self.open()
+        for _ in range(3):
+            t.write(**CALL)
+            self.at += timedelta(days=1)
+        t.close()
+        days = {p: p.read_bytes() for p in trail.files(self.folder)}
+        (self.folder / "2026-02-02.jsonl").write_bytes(b"")
+        # Record 3 is the last one that is left out.
+        for number, digest in ((1, "a" * 64), (3, "a" * 64), (2, t.hash)):
+            with self.subTest(number=number):
+                (self.folder / trail.BEGINNING).write_text(
+                    json.dumps({"day": "2026-02-02", "number": number, "hash": digest}), encoding="utf-8")
+                with self.assertRaises(trail.Damaged):
+                    self.open()
+                with self.assertRaises(trail.Damaged):
+                    trail.export(self.folder)
+                self.assertEqual({p: p.read_bytes() for p in days}, days)
+
+    def test_a_day_that_grows_fast_is_not_damage(self):
+        t = self.open()
+        t.write(**CALL)
+        path, = trail.files(self.folder)
+        first = path.read_bytes()
+        for _ in range(20):
+            t.write(**CALL)
+        whole = path.read_bytes()
+        path.write_bytes(first[:-9])
+        with unittest.mock.patch.object(trail, "TAIL", 700), \
+                unittest.mock.patch.object(trail.time, "sleep", lambda seconds: path.write_bytes(whole)):
+            self.assertEqual(trail.export(self.folder), (21, t.hash))
 
     def test_a_beginning_later_than_every_record_is_damage(self):
         t = self.open()
@@ -504,10 +563,13 @@ class TrailTest(unittest.TestCase):
             t.write(**CALL)
         t.close()
         file = trail.files(self.folder)[0]
-        file.write_bytes(file.read_bytes()[:-3] + b"0}\n")
-        with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()):
-            self.assertEqual(trail.main([str(self.folder), "export", "--company", "north"]), 1)
-        self.assertEqual(out.getvalue(), "")
+        whole = file.read_bytes()
+        lines = whole.splitlines(keepends=True)
+        for damaged in (whole[:-3] + b"0}\n", b"".join([lines[0], lines[1].replace(b'"u1"', b'"u2"'), lines[2]])):
+            file.write_bytes(damaged)
+            with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()):
+                self.assertEqual(trail.main([str(self.folder), "export", "--company", "north"]), 1)
+            self.assertEqual(out.getvalue(), "")
 
     def test_changed_removed_and_moved_records_show(self):
         t = self.open()

@@ -27,6 +27,8 @@ BEGINNING = "beginning.json"
 FIELDS = {"number", "time", "company", "subject", "server", "tool", "decision", "previous"}
 # More waiting records than this means the disk cannot keep up; the calls are refused.
 MAX_WAITING = 2000
+# More bytes than one batch of records, the only part of a file that may still be replaced.
+TAIL = 16 * 1024 * 1024
 # Seconds between looks at a failed disk while no call arrives.
 RETRY = 5
 
@@ -91,6 +93,18 @@ def since(paths, day_one):
     return kept
 
 
+def check_expired(f, name, number, digest):
+    """A day before the beginning ends with the record it names or an earlier one, or it is wrong."""
+    f.seek(max(0, f.seek(0, os.SEEK_END) - 65536))
+    lines = f.read().splitlines(keepends=True)
+    try:
+        last = json.loads(lines[-1])["number"] if lines else 0
+        if last > number or lines and last == number and hashlib.sha256(lines[-1]).hexdigest() != digest:
+            raise Damaged(f"{BEGINNING}: does not follow {name}")
+    except (ValueError, KeyError, TypeError):
+        raise Damaged(f"{name}: the last line is not a record") from None
+
+
 def new_file(path):
     # Never through a link or into a file that is already there.
     path.unlink(missing_ok=True)
@@ -138,7 +152,12 @@ class Trail:
     def recover(self):
         """Continue after the last complete record. An incomplete last line was never confirmed."""
         day_one, self.number, self.hash = beginning(self.folder)
-        found = since(files(self.folder), day_one)
+        paths = files(self.folder)
+        found = since(paths, day_one)
+        for path in paths:
+            if path not in found:
+                with open(path, "rb") as f:
+                    check_expired(f, path.name, self.number, self.hash)
         if not found:
             return
         last = found[-1]
@@ -278,10 +297,11 @@ class Trail:
             with open(self.folder / name, "ab") as f:
                 if f.tell():
                     raise Damaged(f"{name}: has records already")
-            sync_folder(self.folder)
             if self.name:
                 self.say(event="audit", state="day closed", number=self.number, hash=self.hash)
+            # From here on the day before never changes again, even when the next line fails.
             self.name, self.size = name, 0
+        sync_folder(self.folder)
         self.file = open(self.folder / self.name, "rb+", buffering=0)
         self.file.truncate(self.size)
 
@@ -332,21 +352,50 @@ def chain(found, start):
     day_one, number, previous = start
     kept = since([path for path, _ in found], day_one)
     for path, f in found:
-        if path in kept:
+        if path not in kept:
+            check_expired(f, path.name, number, previous)
+        else:
             for record, digest in records(f, path.name, number, previous):
                 number, previous = record["number"], digest
                 yield path, record, digest
 
 
-def newest(path):
-    """The file that may be written to now, as it stood at one moment: read again until nothing but
-    new records was added since, and the last line is complete."""
-    for _ in range(3):
-        first = path.read_bytes()
-        if path.read_bytes().startswith(first) and (not first or first.endswith(b"\n")):
-            break
-        time.sleep(1)
-    return io.BytesIO(first)
+class Newest:
+    """The file that may be written to now, as it stood at one moment. Its end is kept in memory, read
+    again until nothing but new records was added since and the last line is complete."""
+
+    def __init__(self, path, f):
+        self.file = f
+        for _ in range(3):
+            self.cut = max(0, path.stat().st_size - TAIL)
+            first = self.end(path)
+            if self.end(path).startswith(first) and (not first or first.endswith(b"\n")):
+                break
+            time.sleep(1)
+        else:
+            raise Damaged(f"{path.name}: the last line is incomplete or still changing")
+        if self.cut:
+            # Both parts hold whole lines.
+            part = first.find(b"\n") + 1
+            self.cut, first = self.cut + part, first[part:]
+        self.tail = io.BytesIO(first)
+
+    def end(self, path):
+        with open(path, "rb") as f:
+            f.seek(self.cut)
+            return f.read(2 * TAIL)
+
+    def seek(self, _):
+        self.file.seek(0)
+        self.tail.seek(0)
+        self.at = 0
+
+    def readline(self):
+        if self.at < self.cut:
+            line = self.file.readline()
+            self.at += len(line)
+            return line
+        return self.tail.readline()
 
 
 def export(folder, tenant=None, first="", last="9999-12-31"):
@@ -355,7 +404,9 @@ def export(folder, tenant=None, first="", last="9999-12-31"):
         # Older days no longer change and are held open, so both passes read the same bytes while days
         # expire. The beginning is read after them: a newer one only skips days.
         paths = files(folder)
-        found = [(p, newest(p) if p == paths[-1] else stack.enter_context(open(p, "rb"))) for p in paths]
+        found = [(p, stack.enter_context(open(p, "rb"))) for p in paths]
+        if found:
+            found[-1] = paths[-1], Newest(*found[-1])
         start = beginning(folder)
         _, number, digest = start
         for _, record, digest in chain(found, start):
