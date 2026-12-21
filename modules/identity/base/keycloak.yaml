@@ -205,6 +205,12 @@ spec:
           podSelector:
             matchLabels:
               app: grafana
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: access
+          podSelector:
+            matchLabels:
+              app: access
         - podSelector:
             matchLabels:
               app: keycloak

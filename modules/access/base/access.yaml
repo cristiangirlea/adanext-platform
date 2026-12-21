@@ -1,0 +1,174 @@
+# The tool access decision (docs/decisions/0026). The gateway asks this service before each request to
+# a server that opted in (admin/policy.py), and passes on only the tools it names. Each replica reads
+# the realm's users and groups on its own timer and keeps them in memory; nothing is stored. Only the
+# gateway's pods reach it, and it reaches only the identity module.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: access
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: access
+  namespace: access
+  labels:
+    app: access
+spec:
+  replicas: 2
+  strategy:
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
+  selector:
+    matchLabels:
+      app: access
+  template:
+    metadata:
+      labels:
+        app: access
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: access
+      containers:
+        - name: access
+          image: docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+          command: [python, -IB, /program/access.py]
+          env:
+            - {name: ACCESS_PORT, value: "8080"}
+            - {name: ACCESS_IDENTITY_URL, value: "http://keycloak.keycloak.svc:8080"}
+            - {name: ACCESS_REALM, value: mcp}
+            - {name: ACCESS_CLIENT, value: access-directory}
+            - {name: ACCESS_SECRET_FILE, value: /secret/client-secret}
+            - {name: ACCESS_RULES, value: /rules}
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            # Fails while the directory is too old or the rules cannot be read.
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /livez, port: http}
+            periodSeconds: 20
+            failureThreshold: 5
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: program, mountPath: /program, readOnly: true}
+            - {name: rules, mountPath: /rules, readOnly: true}
+            - {name: secret, mountPath: /secret, readOnly: true}
+      volumes:
+        - name: program
+          configMap:
+            name: access-program
+        # Yours (README.md). Without it no replica is ready and every protected server is closed.
+        - name: rules
+          configMap:
+            name: access-rules
+            optional: true
+        - name: secret
+          secret:
+            secretName: access-directory
+            optional: true
+            defaultMode: 0440
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: access
+  namespace: access
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: access
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: access
+  namespace: access
+spec:
+  selector:
+    app: access
+  ports:
+    - {name: http, port: 8080, targetPort: http}
+---
+# The answers name what a user may do, and a question is taken at its word, so only the gateway asks.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: access
+  namespace: access
+spec:
+  podSelector:
+    matchLabels:
+      app: access
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: agentgateway-system
+          podSelector:
+            matchLabels:
+              gateway.networking.k8s.io/gateway-name: agentgateway-proxy
+      ports:
+        - {protocol: TCP, port: 8080}
+  # What it reaches; anything else is refused.
+  egress:
+    # The cluster's DNS.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    # The identity module, for the realm's users and groups.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: keycloak
+          podSelector:
+            matchLabels:
+              app: keycloak
+      ports:
+        - {protocol: TCP, port: 8080}
+---
+# Lets a policy in the gateway's namespace name the service here (admin/policy.py).
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: agentgateway-access
+  namespace: access
+spec:
+  from:
+    - group: agentgateway.dev
+      kind: AgentgatewayPolicy
+      namespace: agentgateway-system
+  to:
+    - group: ""
+      kind: Service
+      name: access

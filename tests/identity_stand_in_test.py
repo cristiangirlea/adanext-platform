@@ -120,9 +120,10 @@ class RenderTest(unittest.TestCase):
         http = doc[start:doc.index("- port: 8080", start)]
         self.assertRegex(http, r"- podSelector:\n\s+matchLabels:\n\s+app: keycloak\n")
         # Still only those callers on that port: Traefik, the gateway controller, the dashboards
-        # module's Grafana, Keycloak.
-        self.assertEqual(http.count("podSelector:"), 4)
+        # module's Grafana, the access module's service, Keycloak.
+        self.assertEqual(http.count("podSelector:"), 5)
         self.assertRegex(http, r"kubernetes.io/metadata.name: dashboards\n\s+podSelector:\n\s+matchLabels:\n\s+app: grafana\n")
+        self.assertRegex(http, r"kubernetes.io/metadata.name: access\n\s+podSelector:\n\s+matchLabels:\n\s+app: access\n")
 
     def test_the_stand_in_realm_is_served(self):
         doc = self.one("Ingress", "keycloak")

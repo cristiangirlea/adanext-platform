@@ -39,6 +39,7 @@ behind it are in [docs/decisions/](docs/decisions/).
 | [gateway-controller](modules/gateway-controller/) | The gateway's controller and its resource definitions. |
 | [ratelimit](modules/ratelimit/) | The shared rate-limit count, so each user's and each company's limits hold across the gateway's replicas. |
 | [gateway](modules/gateway/) | The one MCP endpoint; refuses any call without a valid token, and limits each user and company. |
+| [access](modules/access/) | Decides which tools each user may see and call, from the realm's current groups and your rules. |
 | [mcp-test](modules/mcp-test/) | A test MCP server behind the gateway, for the acceptance check. |
 | [metrics](modules/metrics/) | The metrics store; keeps metrics for a bounded time and size. |
 | [telemetry](modules/telemetry/) | The collector every signal passes through; labels metrics, traces and logs by company, keeps users out of metrics and secrets out of traces and logs. |
