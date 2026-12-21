@@ -1006,7 +1006,7 @@
       "id": 24,
       "type": "timeseries",
       "title": "Volume used (estimate)",
-      "description": "Databases and write-ahead log against the 1 GiB volume; PostgreSQL's other files are not counted. The IdentityDatabaseVolumeNearlyFull alert fires above 80%.",
+      "description": "Databases and write-ahead log as a share of the 1 GiB request. The estimate omits other files. IdentityDatabaseVolumeNearlyFull fires when less than 20% of measured filesystem space is available for 15 minutes.",
       "datasource": {
         "type": "prometheus",
         "uid": "metrics"

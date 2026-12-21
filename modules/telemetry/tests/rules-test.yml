@@ -1708,30 +1708,136 @@ tests:
             exp_annotations:
               summary: "An identity database replica is more than 2 minutes behind."
               description: "The replica at 10.0.2.2:9187 has replayed nothing newer than 5m 0s ago for 10 minutes."
-  # 700 MiB of databases and ten 16 MiB WAL segments: 83.98% of 1 GiB. The other instance holds
-  # 500 MiB and stays silent.
+  # A pair split across nodes is missing even when another claim has a complete pair.
   - interval: 1m
     input_series:
-      - series: 'cnpg_pg_database_size_bytes{job="identity-database", instance="10.0.2.1:9187", datname="keycloak"}'
-        values: '726614016x20'
-      - series: 'cnpg_pg_database_size_bytes{job="identity-database", instance="10.0.2.1:9187", datname="postgres"}'
-        values: '7389184x20'
-      - series: 'cnpg_collector_pg_wal{job="identity-database", instance="10.0.2.1:9187", value="size"}'
-        values: '167772160x20'
-      - series: 'cnpg_collector_pg_wal{job="identity-database", instance="10.0.2.1:9187", value="count"}'
-        values: '10x20'
-      - series: 'cnpg_pg_database_size_bytes{job="identity-database", instance="10.0.2.2:9187", datname="keycloak"}'
-        values: '524288000x20'
-      - series: 'cnpg_collector_pg_wal{job="identity-database", instance="10.0.2.2:9187", value="size"}'
-        values: '0x20'
+      - series: 'up{job="identity-database",instance="db"}'
+        values: '1x17'
+      - series: 'kubelet_volume_stats_available_bytes{job="identity-volume",instance="a",persistentvolumeclaim="keycloak-db-1"}'
+        values: '10x17'
+      - series: 'kubelet_volume_stats_capacity_bytes{job="identity-volume",instance="b",persistentvolumeclaim="keycloak-db-1"}'
+        values: '100x17'
+      - series: 'kubelet_volume_stats_available_bytes{job="identity-volume",instance="a",persistentvolumeclaim="keycloak-db-2"}'
+        values: '80x17'
+      - series: 'kubelet_volume_stats_capacity_bytes{job="identity-volume",instance="a",persistentvolumeclaim="keycloak-db-2"}'
+        values: '100x17'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: IdentityDatabaseVolumeNearlyFull
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: IdentityDatabaseVolumeMetricsMissing
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "Identity database filesystem measurements are incomplete."
+              description: "Fewer than two claims have available and capacity bytes. Check the volume reader, kubelet TLS and storage driver."
+
+  # Two nodes report the same moving claim. Keep the lower fraction, not the lower byte count.
+  - interval: 1m
+    input_series:
+      - series: 'kubelet_volume_stats_available_bytes{job="identity-volume",instance="a",persistentvolumeclaim="keycloak-db-1"}'
+        values: '50x17'
+      - series: 'kubelet_volume_stats_capacity_bytes{job="identity-volume",instance="a",persistentvolumeclaim="keycloak-db-1"}'
+        values: '100x17'
+      - series: 'kubelet_volume_stats_available_bytes{job="identity-volume",instance="b",persistentvolumeclaim="keycloak-db-1"}'
+        values: '90x17'
+      - series: 'kubelet_volume_stats_capacity_bytes{job="identity-volume",instance="b",persistentvolumeclaim="keycloak-db-1"}'
+        values: '1000x17'
     alert_rule_test:
       - eval_time: 16m
         alertname: IdentityDatabaseVolumeNearlyFull
         exp_alerts:
-          - exp_labels: {severity: warning, instance: "10.0.2.1:9187"}
+          - exp_labels: {severity: warning, persistentvolumeclaim: keycloak-db-1}
             exp_annotations:
-              summary: "An identity database volume is more than four fifths full."
-              description: "The databases and write-ahead log at 10.0.2.1:9187 take 83.98% of the 1 GiB volume. An estimate: PostgreSQL's other files are not counted. A full volume stops PostgreSQL."
+              summary: "An identity database filesystem has less than one fifth available."
+              description: "The filesystem under keycloak/keycloak-db-1 has 9% available. A full filesystem stops PostgreSQL."
+
+  # Only a paired, measured fraction below 20% alerts. An overestimate, a missing
+  # denominator, a zero denominator and a claim exactly on the boundary do not.
+  - interval: 1m
+    input_series:
+      - series: 'kubelet_volume_stats_available_bytes{job="identity-volume",instance="node-a",persistentvolumeclaim="keycloak-db-1"}'
+        values: '100x14 90x4 200x2'
+      - series: 'kubelet_volume_stats_capacity_bytes{job="identity-volume",instance="node-a",persistentvolumeclaim="keycloak-db-1"}'
+        values: '1000x21'
+      - series: 'kubelet_volume_stats_available_bytes{job="identity-volume",instance="node-a",persistentvolumeclaim="keycloak-db-2"}'
+        values: '200x21'
+      - series: 'kubelet_volume_stats_capacity_bytes{job="identity-volume",instance="node-a",persistentvolumeclaim="keycloak-db-2"}'
+        values: '1000x21'
+      - series: 'kubelet_volume_stats_available_bytes{job="identity-volume",instance="node-b",persistentvolumeclaim="keycloak-db-3"}'
+        values: '0x21'
+      - series: 'kubelet_volume_stats_capacity_bytes{job="identity-volume",instance="node-b",persistentvolumeclaim="keycloak-db-3"}'
+        values: '0x21'
+      - series: 'kubelet_volume_stats_available_bytes{job="identity-volume",instance="node-b",persistentvolumeclaim="keycloak-db-4"}'
+        values: '0x21'
+      - series: 'cnpg_pg_database_size_bytes{job="identity-database",instance="db",datname="keycloak"}'
+        values: '1000000000x21'
+      - series: 'cnpg_collector_pg_wal{job="identity-database",instance="db",value="size"}'
+        values: '100000000x21'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: IdentityDatabaseVolumeNearlyFull
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: IdentityDatabaseVolumeNearlyFull
+        exp_alerts:
+          - exp_labels: {severity: warning, persistentvolumeclaim: keycloak-db-1}
+            exp_annotations:
+              summary: "An identity database filesystem has less than one fifth available."
+              description: "The filesystem under keycloak/keycloak-db-1 has 9% available. A full filesystem stops PostgreSQL."
+      - eval_time: 20m
+        alertname: IdentityDatabaseVolumeNearlyFull
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: IdentityDatabaseVolumeMetricsMissing
+        exp_alerts: []
+
+  # A duplicate during rescheduling still represents just one of the two claims.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="identity-database",instance="db"}'
+        values: '1x24'
+      - series: 'kubelet_volume_stats_available_bytes{job="identity-volume",instance="a",persistentvolumeclaim="keycloak-db-1"}'
+        values: '900x24'
+      - series: 'kubelet_volume_stats_capacity_bytes{job="identity-volume",instance="a",persistentvolumeclaim="keycloak-db-1"}'
+        values: '1000x24'
+      - series: 'kubelet_volume_stats_available_bytes{job="identity-volume",instance="b",persistentvolumeclaim="keycloak-db-1"}'
+        values: '900x24'
+      - series: 'kubelet_volume_stats_capacity_bytes{job="identity-volume",instance="b",persistentvolumeclaim="keycloak-db-1"}'
+        values: '1000x24'
+      - series: 'kubelet_volume_stats_available_bytes{job="identity-volume",instance="a",persistentvolumeclaim="keycloak-db-2"}'
+        values: '900x24'
+      - series: 'kubelet_volume_stats_capacity_bytes{job="identity-volume",instance="a",persistentvolumeclaim="keycloak-db-2"}'
+        values: '0x16 1000x7'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: IdentityDatabaseVolumeMetricsMissing
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "Identity database filesystem measurements are incomplete."
+              description: "Fewer than two claims have available and capacity bytes. Check the volume reader, kubelet TLS and storage driver."
+      - eval_time: 19m
+        alertname: IdentityDatabaseVolumeMetricsMissing
+        exp_alerts: []
+
+  # No volume metrics at all, as on a driver without filesystem statistics.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="identity-database",instance="db"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: IdentityDatabaseVolumeNearlyFull
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: IdentityDatabaseVolumeMetricsMissing
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "Identity database filesystem measurements are incomplete."
+              description: "Fewer than two claims have available and capacity bytes. Check the volume reader, kubelet TLS and storage driver."
 
   # The ratelimit module's service: ready, not ready (its Service lists it no longer), or down.
   - interval: 1m

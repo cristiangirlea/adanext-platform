@@ -70,6 +70,19 @@ The OAuth 2.1 and OpenID Connect server every token comes from: Keycloak with th
   `cnpg_pg_wal_receiver_streaming` is 1 while a replica streams from the primary (always 1 on the
   primary) and 0 when its WAL receiver is missing, waiting or restarting.
 
+## Local database storage
+
+New claims on k3d request `volumeType: local` from the local-path provisioner through
+the database cluster's inherited annotations. This selects the Local volume plugin,
+which reports filesystem statistics to the kubelet. The default hostPath plugin does
+not report them. A 1 GiB request does not impose a quota on the node's disk.
+
+Existing volumes keep their type. Inspect the bound volumes with `kubectl get pv` and
+the database claims with `kubectl -n keycloak get pvc`. A volume whose driver provides no
+statistics triggers the [missing-measurement warning](../telemetry/README.md#identity-database-space).
+Plan a backed-up migration to storage with volume statistics before relying on the space
+alert. Do not delete database claims to change their type.
+
 ## Administration
 
 The public host serves only the realm `mcp` (`/realms/mcp/...` and its RFC 8414 metadata), on

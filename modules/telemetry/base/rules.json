@@ -722,14 +722,26 @@
         },
         {
           "alert": "IdentityDatabaseVolumeNearlyFull",
-          "expr": "(sum by (instance) (cnpg_pg_database_size_bytes{job=\"identity-database\"}) + sum by (instance) (cnpg_collector_pg_wal{job=\"identity-database\",value=\"size\"})) / 1073741824 > 0.8",
+          "expr": "min by (persistentvolumeclaim) ((kubelet_volume_stats_available_bytes{job=\"identity-volume\"} >= 0) / (kubelet_volume_stats_capacity_bytes{job=\"identity-volume\"} > 0)) < 0.2",
           "for": "15m",
           "labels": {
             "severity": "warning"
           },
           "annotations": {
-            "summary": "An identity database volume is more than four fifths full.",
-            "description": "The databases and write-ahead log at {{ $labels.instance }} take {{ $value | humanizePercentage }} of the 1 GiB volume. An estimate: PostgreSQL's other files are not counted. A full volume stops PostgreSQL."
+            "summary": "An identity database filesystem has less than one fifth available.",
+            "description": "The filesystem under keycloak/{{ $labels.persistentvolumeclaim }} has {{ $value | humanizePercentage }} available. A full filesystem stops PostgreSQL."
+          }
+        },
+        {
+          "alert": "IdentityDatabaseVolumeMetricsMissing",
+          "expr": "(count(min by (persistentvolumeclaim) ((kubelet_volume_stats_available_bytes{job=\"identity-volume\"} >= 0) / (kubelet_volume_stats_capacity_bytes{job=\"identity-volume\"} > 0))) or vector(0)) < 2 and on () up{job=\"identity-database\"}",
+          "for": "15m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "Identity database filesystem measurements are incomplete.",
+            "description": "Fewer than two claims have available and capacity bytes. Check the volume reader, kubelet TLS and storage driver."
           }
         }
       ]

@@ -1,0 +1,176 @@
+# Read the kubelet on this node only. The main collector keeps its token disabled.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: identity-volume
+  namespace: telemetry
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: platform-identity-volume
+rules:
+  - apiGroups: [""]
+    resources: ["nodes/metrics"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: platform-identity-volume
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: platform-identity-volume
+subjects:
+  - kind: ServiceAccount
+    name: identity-volume
+    namespace: telemetry
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: identity-volume
+  namespace: telemetry
+spec:
+  selector:
+    matchLabels:
+      app: identity-volume
+  template:
+    metadata:
+      labels:
+        app: identity-volume
+    spec:
+      nodeSelector:
+        kubernetes.io/os: linux
+      serviceAccountName: identity-volume
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: reader
+          image: otel/opentelemetry-collector-k8s:0.166.0@sha256:63bcccd12e33bc33eccd8b2d207463c983fd1b452c7c6f02d6cb9758c5d553b7
+          args: ["--config=env:VOLUME_CONFIG"]
+          env:
+            - name: GOMEMLIMIT
+              value: 96MiB
+            - name: NODE_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+            # Kubernetes expands the address before the collector reads its config.
+            - name: VOLUME_CONFIG
+              value: |
+                {
+                  "receivers": {
+                    "prometheus": {
+                      "config": {
+                        "scrape_configs": [{
+                          "job_name": "identity-volume",
+                          "scrape_interval": "30s",
+                          "scrape_timeout": "10s",
+                          "static_configs": [{"targets": ["$(NODE_IP):10250"]}],
+                          "scheme": "https",
+                          "metrics_path": "/metrics",
+                          "follow_redirects": false,
+                          "tls_config": {"ca_file": "/access/ca.crt"},
+                          "authorization": {"credentials_file": "/access/token"},
+                          "body_size_limit": "10MB",
+                          "sample_limit": 128,
+                          "label_limit": 16,
+                          "metric_relabel_configs": [
+                            {
+                              "source_labels": ["__name__", "namespace", "persistentvolumeclaim"],
+                              "regex": "kubelet_volume_stats_(available|capacity)_bytes;keycloak;keycloak-db-[1-9][0-9]*",
+                              "action": "keep"
+                            },
+                            {
+                              "regex": "__name__|job|instance|persistentvolumeclaim",
+                              "action": "labelkeep"
+                            }
+                          ]
+                        }]
+                      }
+                    }
+                  },
+                  "processors": {
+                    "memory_limiter": {"check_interval": "1s", "limit_mib": 96, "spike_limit_mib": 24},
+                    "filter": {
+                      "error_mode": "propagate",
+                      "metrics": {"metric": [
+                        "name != \"kubelet_volume_stats_available_bytes\" and name != \"kubelet_volume_stats_capacity_bytes\""
+                      ]}
+                    }
+                  },
+                  "exporters": {
+                    "otlp_http": {"metrics_endpoint": "http://prometheus.metrics.svc:9090/api/v1/otlp/v1/metrics"}
+                  },
+                  "service": {
+                    "pipelines": {
+                      "metrics": {
+                        "receivers": ["prometheus"],
+                        "processors": ["memory_limiter", "filter"],
+                        "exporters": ["otlp_http"]
+                      }
+                    }
+                  }
+                }
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: access, mountPath: /access, readOnly: true}
+      volumes:
+        - name: access
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - {key: ca.crt, path: ca.crt}
+---
+# See admin/volume_nodes.py for the supplemental k3d node policy. No incoming scrapes.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: identity-volume
+  namespace: telemetry
+spec:
+  podSelector:
+    matchLabels:
+      app: identity-volume
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: metrics
+          podSelector:
+            matchLabels:
+              app: prometheus
+      ports:
+        - {protocol: TCP, port: 9090}

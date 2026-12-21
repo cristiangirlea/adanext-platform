@@ -98,11 +98,12 @@ class IdentityHealthTest(unittest.TestCase):
             rules = {r["alert"]: r for g in json.load(f)["groups"] for r in g["rules"] if "alert" in r}
         deployment = rendered.find(self.docs, "Deployment", "keycloak", "keycloak")["spec"]
         cluster = rendered.find(self.docs, "Cluster", "keycloak-db", "keycloak")["spec"]
-        # The volume: the rule divides by its size in bytes and names it.
+        # The dashboard estimates use against the requested size. The alert uses the filesystem.
         self.assertEqual(cluster["storage"]["size"], "1Gi")
         volume = rules["IdentityDatabaseVolumeNearlyFull"]
-        self.assertIn(") / 1073741824 > 0.8", volume["expr"])
-        self.assertIn("of the 1 GiB volume", volume["annotations"]["description"])
+        self.assertIn("kubelet_volume_stats_available_bytes", volume["expr"])
+        self.assertIn("kubelet_volume_stats_capacity_bytes", volume["expr"])
+        self.assertIn("< 2", rules["IdentityDatabaseVolumeMetricsMissing"]["expr"])
         # The replicas: two of each, as the rule counts them.
         self.assertEqual((deployment["replicas"], cluster["instances"]), (2, 2))
         self.assertIn("< 2", rules["IdentityReplicasMissing"]["expr"])
@@ -111,11 +112,17 @@ class IdentityHealthTest(unittest.TestCase):
         env = {e["name"]: e.get("value") for e in deployment["template"]["spec"]["containers"][0]["env"]}
         self.assertEqual(env["KC_DB_POOL_MAX_SIZE"], "20")
         self.assertIn("pool of 20", rules["IdentityDatabaseConnectionsExhausted"]["annotations"]["description"])
-        # The health dashboard's volume panel draws the rule's own estimate.
+        # The health dashboard's volume panel draws the original estimate.
         with open(os.path.join(ROOT, "modules", "dashboards", "base", "dashboards", "health.json"), encoding="utf-8") as f:
             panel = [p for p in json.load(f)["panels"] if p.get("title") == "Volume used (estimate)"]
         self.assertEqual(len(panel), 1)
-        self.assertEqual(panel[0]["targets"][0]["expr"] + " > 0.8", volume["expr"])
+        estimate = panel[0]["targets"][0]["expr"]
+        self.assertEqual(estimate, '(sum by (instance) (cnpg_pg_database_size_bytes{job="identity-database"})'
+                         ' + sum by (instance) (cnpg_collector_pg_wal{job="identity-database",value="size"}))'
+                         ' / 1073741824')
+        self.assertIn("measured filesystem space", panel[0]["description"])
+        self.assertNotIn("above 80%", panel[0]["description"])
+        self.assertNotIn("cnpg_", volume["expr"])
 
 
 if __name__ == "__main__":

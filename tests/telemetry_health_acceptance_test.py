@@ -87,6 +87,12 @@ GOOD = [
 ]
 
 
+VOLUMES = [dict(target("identity-volume", "10.0.0.1:10250"), __name__=f"kubelet_volume_stats_{gauge}_bytes",
+                persistentvolumeclaim=f"keycloak-db-{claim}")
+           for claim in (1, 3) for gauge in ("available", "capacity")]
+GOOD.extend(VOLUMES)
+
+
 # The routes the pinned Keycloak counted in a live run (its sign-in, account, admin console and theme
 # routes, and those the identity and dashboards modules' admin tools call).
 LIVE_ROUTES = [
@@ -167,6 +173,18 @@ class HealthAcceptanceTest(unittest.TestCase):
         with redirect_stdout(out), redirect_stderr(err):
             code = health.main(["--prometheus", store.url, *args])
         return code, out.getvalue() + err.getvalue()
+
+    def test_volume_samples_need_two_distinct_claims_and_a_pair_on_the_same_node(self):
+        for rows in ([], VOLUMES[:2], VOLUMES[:3] + [dict(VOLUMES[3], instance="10.0.0.2:10250")],
+                     VOLUMES[:2] + [dict(m, instance="10.0.0.2:10250") for m in VOLUMES[:2]]):
+            self.assertIn("missing paired measurements", self.run_against(GOOD[:-4] + rows)[1])
+
+    def test_bad_volume_values_and_unexpected_labels_fail(self):
+        for value in ("0", "-1", "NaN", "Inf", "unknown"):
+            self.assertIn("invalid byte count", self.run_against(GOOD[:-1] + [dict(VOLUMES[-1], _value=value)])[1])
+        for extra in (dict(path="extra"), dict(persistentvolumeclaim="other"), dict(__name__="extra")):
+            self.assertIn("unexpected series", self.run_against(GOOD + [dict(VOLUMES[0], **extra)])[1])
+        self.assertEqual(self.run_against([dict(VOLUMES[0], _value="0")] + GOOD[:-4] + VOLUMES[1:])[0], 0)
 
     def test_good_data_passes(self):
         code, text = self.run_against(GOOD)
