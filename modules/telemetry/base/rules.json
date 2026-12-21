@@ -743,6 +743,18 @@
             "summary": "Identity database filesystem measurements are incomplete.",
             "description": "Fewer than two claims have available and capacity bytes. Check the volume reader, kubelet TLS and storage driver."
           }
+        },
+        {
+          "alert": "IdentityBackupOverdue",
+          "expr": "time() - max(cnpg_identity_backup_verified_seconds{job=\"identity-database\"}) > 93600 or max(cnpg_identity_backup_verified_seconds{job=\"identity-database\"}) - time() > 300 or absent(max(cnpg_identity_backup_verified_seconds{job=\"identity-database\"}))",
+          "for": "1h",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "The identity database has no verified backup from the last day.",
+            "description": "For an hour the newest verified backup has been more than 26 hours old or dated in the future, or none is reported: none ever completed, or no database instance reports its time. Look at the jobs of CronJob keycloak-backup in namespace keycloak."
+          }
         }
       ]
     },

@@ -15,6 +15,12 @@ READY = ("status.conditions.exists(e, e.type == 'Ready' && e.status == 'True' &&
          "(!has(e.observedGeneration) || e.observedGeneration == metadata.generation))")
 HEALTH = (
     # (apiVersion, kind, inProgress, failed, current)
+    # Only the scheduled backup's claim may wait: on storage that binds on first use it is Pending
+    # until the first run, and Flux's own check would hold back identity and all that need it. One
+    # that never binds raises IdentityBackupOverdue. Any other claim is ready only when bound.
+    ("v1", "PersistentVolumeClaim", None, "status.phase == 'Lost'",
+     "status.phase == 'Bound' || (status.phase == 'Pending' && "
+     "metadata.namespace == 'keycloak' && metadata.name == 'keycloak-backup')"),
     ("cert-manager.io/v1", "Certificate", None, None, READY),
     ("cert-manager.io/v1", "ClusterIssuer", None, None, READY),
     ("cert-manager.io/v1", "Issuer", None, None, READY),

@@ -29,4 +29,5 @@ it. A decision is changed by a new record that supersedes the old one, never by 
 | [0022](0022-request-a-new-login-for-approval.md) | Request a new login for approval | Accepted |
 | [0023](0023-group-paths-in-access-tokens.md) | Include a snapshot of group paths in access tokens | Accepted |
 | [0024](0024-identity-volume-measurement.md) | Read identity database filesystem space with a separate node collector | Proposed |
+| [0025](0025-scheduled-identity-backups.md) | The identity database is backed up daily by a job that restores each dump before it counts | Accepted |
 | [0026](0026-tool-access-decided-from-a-synced-directory.md) | Decide each tool request from a synced directory, in one answer for listing and calling | Accepted |

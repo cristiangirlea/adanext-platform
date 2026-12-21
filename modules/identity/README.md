@@ -30,9 +30,9 @@ The OAuth 2.1 and OpenID Connect server every token comes from: Keycloak with th
   replica that fell too far behind" below). The operator archives no WAL until a backup store is
   configured, so archiving holds none back; the backup layer bounds its own.
   `tests/identity_wal_test.py` keeps these settings and the volume size together.
-- Flux never prunes the namespace, the database or the database's NetworkPolicy, so removing the
-  module keeps the users and the `keycloak-admin` Secret, still closed to other pods. To remove
-  them too, delete the namespace by hand (`kubectl delete namespace keycloak`) after the module is
+- Flux never prunes the namespace, the database, its NetworkPolicy or the backups' volume, so
+  removing the module keeps the users, their backups and the `keycloak-admin` Secret, still closed
+  to other pods. To remove them too, delete the namespace by hand (`kubectl delete namespace keycloak`) after the module is
   gone.
 - The realm, imported once from [base/realm.json](base/realm.json); an existing realm is never
   overwritten, so later changes are made with `kcadm.sh` (below) or by a new realm import.
@@ -54,8 +54,10 @@ The OAuth 2.1 and OpenID Connect server every token comes from: Keycloak with th
   signing keys (`agentgateway-system`), the dashboards module's Grafana, which exchanges its
   sign-in codes and reads keys and user info (`dashboards`), and Keycloak itself (for a company
   whose provider is one of its own realms) reach Keycloak's HTTP port; only the other Keycloak pods
-  reach its cache ports (7800, 57800); only Keycloak, the other database instance and the operator
-  (`cnpg-system`) reach PostgreSQL. Only the telemetry module's collector reaches the metrics ports
+  reach its cache ports (7800, 57800); only Keycloak, the backup job, the other database instance
+  and the operator (`cnpg-system`) reach PostgreSQL. Nothing reaches the backup job, which reaches
+  only the cluster's DNS and the database's instances (5432). Only the telemetry module's collector
+  reaches the metrics ports
   (Keycloak's management port 9000, each database instance's 9187). Keycloak itself reaches only
   the cluster's DNS, its other replicas (8080, 7800, 57800), its database's instances (5432) and,
   for the companies' providers, TCP 443 on addresses outside the private, shared, loopback and link-local ranges; any other connection it opens is
@@ -66,9 +68,11 @@ The OAuth 2.1 and OpenID Connect server every token comes from: Keycloak with th
   `identity` and `identity-database`. A replica that loses its database, or an instance that is
   stopped or fenced, fails its readiness check and leaves the name, so the alerts count ready
   replicas. Its README lists the alerts on them.
-- `keycloak-db-monitoring`, a monitoring query the operator runs in each instance:
+- A daily verified backup of the database to a volume of its own ("Backups" below).
+- `keycloak-db-monitoring`, two monitoring queries the operator runs in each instance:
   `cnpg_pg_wal_receiver_streaming` is 1 while a replica streams from the primary (always 1 on the
-  primary) and 0 when its WAL receiver is missing, waiting or restarting.
+  primary) and 0 when its WAL receiver is missing, waiting or restarting;
+  `cnpg_identity_backup_verified_seconds` is when the newest verified backup was taken.
 
 ## Local database storage
 
@@ -300,8 +304,140 @@ token signed with a key it has not fetched yet is refused. A key is therefore sw
 
 ### Backups
 
-Scheduled backups to object storage come with the platform's backup layer. Until then, take a
-dump by hand from the primary:
+CronJob `keycloak-backup` ([base/backup.yaml](base/backup.yaml), [base/backup.sh](base/backup.sh),
+[decision 0025](../../docs/decisions/0025-scheduled-identity-backups.md)) backs the database up every
+day at 02:17 UTC to a volume of its own, claim `keycloak-backup`; a run missed while the cluster
+was off starts when it is back. Each run:
+
+1. takes the volume's lock, so a second run, made by hand or not, fails and changes nothing;
+2. dumps the database (`pg_dump`, custom format) from any ready instance to a hidden name;
+3. restores that file into a throwaway PostgreSQL inside its own pod, without a TCP port, and
+   checks that this run's own row came back, and the realm `mcp` with its clients, its users
+   (service accounts included) and the active signing keys the source had;
+4. only then writes the checksum and gives the dump its name, `keycloak-<UTC time>.dump`;
+5. removes older dumps beyond the newest seven and records the time in the database's schema
+   `platform_backup`, which Keycloak does not use.
+
+A run that fails is tried twice more, then waits for the next day. One that fails before step 4
+leaves no dump behind and removes none, so a full volume or a broken database never costs a good
+backup. A wrong change made in the realm is backed up like any other: after seven runs only dumps
+with the change are left. A stored dump that
+no longer matches its checksum is renamed to `.damaged` (`.damaged.1` and so on if that exists), does
+not count as one of the seven, and is never deleted for you. Files with any other name are left
+alone. The alert `IdentityBackupOverdue` fires when the newest verified backup is
+more than 26 hours old or dated in the future, or none is reported, for an hour.
+
+**Run one now.** Do this right after installing the module: until the first backup, the alert
+fires and, on storage that waits for a pod, the claim is `Pending`.
+
+```sh
+(
+  set -e
+  job="keycloak-backup-$(date +%s)"
+  kubectl -n keycloak create job --from=cronjob/keycloak-backup "$job"
+  # The job ends by itself within 30 minutes, complete or failed.
+  while end="$(kubectl -n keycloak get job "$job" -o jsonpath='{.status.conditions[*].type}')"; do
+    case "$end" in
+      *Complete*) echo "backup complete"; exit 0 ;;
+      *Failed*) break ;;
+    esac
+    sleep 5
+  done
+  kubectl -n keycloak logs --prefix -l "job-name=$job" --tail=20 || true
+  echo "backup FAILED" >&2
+  exit 1
+)
+```
+
+**List the backups and copy one out.** [admin/backup-reader.yaml](admin/backup-reader.yaml) is a pod
+that mounts the volume read-only and ends by itself after an hour:
+
+```sh
+kubectl apply -f modules/identity/admin/backup-reader.yaml
+kubectl -n keycloak wait --for=condition=Ready pod/keycloak-backup-reader
+kubectl -n keycloak exec keycloak-backup-reader -- ls -l
+
+name=keycloak-20260101T021700Z.dump   # one from the list
+(
+  set -e
+  umask 077
+  # A new folder: it fails rather than write over a copy you already have.
+  mkdir "$name.copy"
+  cd "./$name.copy"
+  for f in "$name" "$name.sha256"; do
+    kubectl -n keycloak exec keycloak-backup-reader -- cat "$f" > "$f"
+  done
+  [ "$(cat "$name.sha256")" = "$(sha256sum < "$name" | cut -d ' ' -f 1)  $name" ]
+  echo "copied and checked"
+)
+```
+
+**Restore one.** This replaces every user, company link, client and signing key with the dump's, and
+nobody can sign in while it runs. Copy the dump out first: later runs expire old ones. From the
+repository root, with the reader pod running:
+
+```sh
+(
+  set -e
+  restore="$(cat modules/identity/admin/restore.sh)"
+  flux suspend kustomization platform-identity
+  kubectl -n keycloak patch cronjob keycloak-backup -p '{"spec":{"suspend":true}}'
+  kubectl -n keycloak scale deployment/keycloak --replicas=0
+  kubectl -n keycloak wait --for=delete pod -l app=keycloak --timeout=5m
+  kubectl -n keycloak exec -i keycloak-backup-reader -- bash -c "$restore" restore "$name"
+  echo "RESTORED $name; now start Keycloak"
+)
+```
+
+[admin/restore.sh](admin/restore.sh) waits up to 30 minutes for a running backup, keeps new ones out
+until it ends, checks the dump's checksum and restores in one transaction. The block stops at the
+first failure and leaves Keycloak stopped. Without the line `RESTORED`, treat it as not restored: fix
+what it reports and run it again (repeating is safe), or, if the script itself said the database was
+not changed, go on with the old data. After `pg_restore failed` it may be either: run it again. Either way, start the platform again:
+
+```sh
+(
+  set -e
+  kubectl -n keycloak scale deployment/keycloak --replicas=2
+  kubectl -n keycloak rollout status deployment/keycloak
+  kubectl -n keycloak patch cronjob keycloak-backup -p '{"spec":{"suspend":false}}'
+  flux resume kustomization platform-identity
+  kubectl -n keycloak delete pod keycloak-backup-reader
+)
+```
+
+To restore a copy of your own, check it as above and send it in: replace the `exec` line with
+`kubectl -n keycloak exec -i keycloak-backup-reader -- bash -c "$restore" restore - "$(cut -d ' ' -f 1 "$name.copy/$name.sha256")" < "$name.copy/$name"`. On a
+new cluster run one backup first, which creates the lock the restore takes.
+
+Then run a backup: the restored database carries the older backup's time. If signing keys changed
+since the dump, tokens issued meanwhile stop working and users sign in again. Restore into the
+Keycloak version the dump came from, or a newer one, which upgrades the tables when it starts.
+
+**What this does not cover.**
+
+- The volume is in the same cluster, and on k3d on the same disk, as the database. It survives a
+  mistake or a damaged database, not the loss of the cluster or disk. Until a cloud profile
+  exists, copying dumps elsewhere is your step.
+- Changes since the last backup, up to a day of them, are lost in a restore.
+- The Secrets `keycloak-admin` and `keycloak-vault` are not in the database: keep them as the
+  section on Secrets says.
+- A dump holds password hashes, client secrets and private signing keys, unencrypted. Whoever can
+  start a pod in namespace `keycloak`, or read the node's disk, can read it. Encrypt every copy
+  you take and give it to nobody who may not sign tokens as this platform.
+
+Flux never prunes the claim, so the dumps outlive the module; deleting the claim or the namespace
+deletes them. If the volume is full, copy out and remove `.damaged` files first; k3d's volumes
+have no quota, so there it is the node's disk that is full. The reader pod cannot delete. To
+remove a file, start it with a writable volume (delete a running reader first):
+
+```sh
+sed '/mountPath: \/backups/s/, readOnly: true//' modules/identity/admin/backup-reader.yaml | kubectl apply -f -
+```
+
+#### A dump by hand
+
+This needs no volume and no job, only a running database. Take one from the primary:
 
 ```sh
 umask 077
@@ -350,9 +486,22 @@ Keycloak container builds its local distribution on startup. The check removes i
 containers on exit and fails if it cannot confirm removal. If interrupted, inspect
 `docker ps -a --filter label=identity-restore` before removing any leftovers.
 
+A second check runs the scheduled backup's own script the same way, with the same images. It
+damages and truncates dumps, takes the realm, its users and its active key away, fills the volume,
+starts two runs at once, lets a dump expire, and restores with
+[admin/restore.sh](admin/restore.sh) over a damaged realm, which Keycloak must then serve:
+
+```sh
+python -m modules.identity.tests.backup
+```
+
+No check runs on a cluster yet. Still to be confirmed there: the schedule, the claim's first
+binding and Flux's readiness, the network policies, the restore steps above, and the backup's time
+arriving in the metrics store through the operator's exporter.
+
 A pass verifies this dump format and the synthetic realm with these image versions.
 It leaves real backups, logins, sessions, the operator, scheduled recovery and
-cluster failover untested. Never supply an existing database or dump to this check.
+cluster failover untested. Never supply an existing database or dump to these checks.
 
 ### A replica that fell too far behind
 

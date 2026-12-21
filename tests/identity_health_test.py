@@ -77,7 +77,7 @@ class IdentityHealthTest(unittest.TestCase):
         self.assertEqual(config["metadata"]["labels"], {"cnpg.io/reload": ""})
         queries = rendered.parse(config["data"]["queries"])
         # The operator names it cnpg_<query>_<column>: the metric the rule and the job use.
-        self.assertEqual(list(queries), ["pg_wal_receiver"])
+        self.assertEqual(list(queries), ["pg_wal_receiver", "identity_backup"])
         self.assertEqual(queries["pg_wal_receiver"]["metrics"], [
             {"streaming": {"usage": "GAUGE",
                            "description": "1 while this replica streams from the primary; always 1 on the primary"}}])
@@ -86,6 +86,21 @@ class IdentityHealthTest(unittest.TestCase):
         self.assertIn("status OPERATOR(pg_catalog.=) 'streaming'", query)
         self.assertIn("WHEN pg_catalog.pg_is_in_recovery() THEN", query)
         self.assertIn("ELSE 1 END AS streaming", query)
+
+    def test_the_database_reports_the_newest_verified_backup(self):
+        config = rendered.find(self.docs, "ConfigMap", "keycloak-db-monitoring", "keycloak")
+        backup = rendered.parse(config["data"]["queries"])["identity_backup"]
+        self.assertEqual([list(m) for m in backup["metrics"]], [["verified_seconds"]])
+        self.assertEqual(backup["metrics"][0]["verified_seconds"]["usage"], "GAUGE")
+        name = "cnpg_identity_backup_verified_seconds"
+        self.assertIn(name, health.FAMILIES["identity-database"])
+        # A new platform has no backup yet, which the alert reports, not the acceptance check.
+        self.assertNotIn(name, health.REQUIRED["identity-database"])
+        # The row is in Keycloak's database, not the operator's default, and before the first run
+        # there is no table to read.
+        self.assertEqual(backup["target_databases"], ["keycloak"])
+        self.assertIn("to_regclass('platform_backup.status') IS NOT NULL", backup["predicate_query"])
+        self.assertIn("WHERE verified_at IS NOT NULL", backup["query"])
 
     def test_the_acceptance_check_expects_one_target_per_replica(self):
         keycloak = rendered.find(self.docs, "Deployment", "keycloak", "keycloak")["spec"]["replicas"]

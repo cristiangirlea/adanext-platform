@@ -37,7 +37,7 @@ spec:
     requests: {cpu: 100m, memory: 256Mi}
     limits: {memory: 512Mi}
 ---
-# PostgreSQL is reached by Keycloak, by its own instances (replication and joining), by the
+# PostgreSQL is reached by Keycloak, by the backup job (backup.yaml), by its own instances (replication and joining), by the
 # operator (its status port, and the database port it checks), and by the telemetry collector (each
 # instance's metrics port).
 apiVersion: networking.k8s.io/v1
@@ -58,6 +58,9 @@ spec:
         - podSelector:
             matchLabels:
               app: keycloak
+        - podSelector:
+            matchLabels:
+              app: keycloak-backup
       ports:
         - {port: 5432}
     - from:
@@ -106,10 +109,12 @@ spec:
   ports:
     - {name: metrics, port: 9187, targetPort: 9187}
 ---
-# A monitoring query the operator runs in each instance, served as cnpg_pg_wal_receiver_streaming:
+# Two monitoring queries the operator runs in each instance. cnpg_pg_wal_receiver_streaming is
 # 1 while a replica's WAL receiver is streaming from the primary, 0 when it is not (none, or waiting
 # or restarting), and always 1 on the primary. The default queries only say whether a receiver
-# exists, which it also does while it waits.
+# exists, which it also does while it waits. cnpg_identity_backup_verified_seconds is the time of the
+# data in the newest verified backup, from the row backup.sh writes; there is no series until one
+# completed, which the alert on it counts as overdue.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -126,3 +131,12 @@ data:
         - streaming:
             usage: "GAUGE"
             description: "1 while this replica streams from the primary; always 1 on the primary"
+    identity_backup:
+      predicate_query: "SELECT pg_catalog.to_regclass('platform_backup.status') IS NOT NULL"
+      query: "SELECT CAST(EXTRACT(epoch FROM verified_at) AS pg_catalog.int8) AS verified_seconds FROM platform_backup.status WHERE verified_at IS NOT NULL"
+      target_databases:
+        - keycloak
+      metrics:
+        - verified_seconds:
+            usage: "GAUGE"
+            description: "When the data in the newest verified backup was read, in seconds since 1970"
