@@ -28,3 +28,4 @@ it. A decision is changed by a new record that supersedes the old one, never by 
 | [0021](0021-tools-marked-for-approval-need-a-fresh-sign-in.md) | Tools marked for approval need a fresh sign-in | Superseded in part by 0022 |
 | [0022](0022-request-a-new-login-for-approval.md) | Request a new login for approval | Accepted |
 | [0023](0023-group-paths-in-access-tokens.md) | Include a snapshot of group paths in access tokens | Accepted |
+| [0024](0024-identity-volume-measurement.md) | Read identity database filesystem space with a separate node collector | Proposed |

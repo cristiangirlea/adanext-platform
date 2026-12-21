@@ -29,7 +29,8 @@ SEVERITIES = {"critical", "warning", "none"}
 # first, its tests' fixtures carry both).
 GATEWAY_METRICS = {"agentgateway_requests_total", "agentgateway_request_duration_seconds_bucket"}
 # Every job a rule may select: the gateway's scrape and the health jobs.
-JOBS = {"gateway", *HEALTH.JOBS}
+JOBS = {"gateway", "identity-volume", *HEALTH.JOBS}
+VOLUME_METRICS = {"kubelet_volume_stats_available_bytes", "kubelet_volume_stats_capacity_bytes"}
 WORDS = {"and", "or", "unless", "bool", "offset", "by", "without", "on", "ignoring", "group_left",
          "group_right", "inf", "nan"}
 
@@ -91,7 +92,7 @@ def names(expr):
 def received(name):
     """A series the metrics store receives: a scrape's own (`up`, `scrape_*`), one of the gateway's
     listed above, or a health job's family."""
-    if name in HEALTH.SCRAPE or name in GATEWAY_METRICS:
+    if name in HEALTH.SCRAPE or name in GATEWAY_METRICS or name in VOLUME_METRICS:
         return True
     return any(HEALTH.family(job).fullmatch(name) for job in HEALTH.JOBS)
 

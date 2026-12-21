@@ -1,7 +1,7 @@
 # metrics
 
 The metrics store: Prometheus (`v3.16.0`, pinned by digest) in namespace `metrics`. It takes
-metrics over OTLP from the [telemetry](../telemetry/) module's collector and scrapes nothing
+metrics over OTLP from the [telemetry](../telemetry/) module's collectors and scrapes nothing
 itself. Besides the gateway's metrics, it holds the observability components' own health
 (the collector and the three stores, each under its own job). It evaluates the platform's
 alerting rules and sends the alerts to the [alerts](../alerts/) module's Alertmanager.
@@ -24,7 +24,7 @@ alerting rules and sends the alerts to the [alerts](../alerts/) module's Alertma
   - It sends alerts to Alertmanager at `alertmanager.alerts.svc:9093`, found by name: no role
     needed, and no target while the alerts module is not installed.
 - Service `prometheus` (port 9090), inside the cluster only.
-- NetworkPolicy `prometheus`: only the telemetry collector and the dashboards module's Grafana
+- NetworkPolicy `prometheus`: only the telemetry collectors and the dashboards module's Grafana
   reach it. It reaches only the cluster's DNS and the alerts module's Alertmanager (9093); any
   other connection it opens is refused (decision 0018).
 

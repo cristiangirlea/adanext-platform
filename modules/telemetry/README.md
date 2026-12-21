@@ -198,7 +198,8 @@ It needs the gateway and the three stores. Settings written before the log store
   | `IdentityDatabaseNoPrimary` (critical) | no ready instance the collector reaches reports being the primary for 2 minutes (nothing accepts writes, or the collector does not reach them; silent while the collector itself is missing) |
   | `IdentityDatabaseReplicaNotStreaming` | a replica does not stream from the primary for 5 minutes (no WAL receiver, or one waiting or restarting) |
   | `IdentityDatabaseReplicaLagging` | a replica has replayed nothing newer than 2 minutes ago, for 10 minutes |
-  | `IdentityDatabaseVolumeNearlyFull` | an instance's databases and write-ahead log take more than four fifths of its 1 GiB volume for 15 minutes (an estimate: PostgreSQL's other files are not counted) |
+  | `IdentityDatabaseVolumeNearlyFull` | the filesystem under an identity database claim has less than 20% available for 15 minutes |
+  | `IdentityDatabaseVolumeMetricsMissing` | the database scrape exists but fewer than two claims have usable available and capacity measurements for 15 minutes |
   | `RateLimitDown` | the collector finds no ready, answering rate-limit service for 5 minutes (none counts as 0): its store does not answer, the service is down, or the collector does not reach it. If the service is not ready, the gateway limits each replica on its own buckets only. Silent while the collector itself is missing |
   | `RateLimitUnreachable` | the gateway ended at least 10 calls within 10 seconds in 10 minutes that matched a route and passed its token check and its own buckets (any `reason` but `JwtAuth`, `DirectResponse`, `Overload` and `RateLimit`, which the gateway gives before or at its limits, and a route other than `unknown`), and a ready rate-limit service counted none of them in 11 minutes (`ShouldRateLimit` answers; none listed counts as 0, and a count that first appears in that time counts whole, even when its replica is gone again), for 5 minutes: the gateway cannot reach a service that runs, so each replica limits on its own buckets. While calls go on it fires about 15 minutes after the gateway stops reaching the service. The gateway counts a call when it ends, so calls that take more than 10 seconds, long-lived event streams among them, are left out, and a single gateway replica that cannot reach the service while another can is not seen: the service's count does not say which replica asked. Silent while the service is not ready (`RateLimitDown`) or the collector is missing |
 
@@ -248,6 +249,47 @@ When a new gateway version adds a label, the guard drops it until the label is a
 in `collector.json` and to `GATEWAY_LABELS` in `tests/telemetry_test.py`. Never add a label that
 names a user.
 
+## Identity database space
+
+In the local profile, [identity-volume](profiles/local/identity-volume.yaml) runs a separate
+collector on each eligible Linux node. It reads the local kubelet's HTTPS `/metrics` on port
+10250 every 30 seconds. The node IP comes from the pod's status. The serving certificate
+must cover that IP and chain to the cluster CA. Redirects are off. The reader sends only
+`kubelet_volume_stats_available_bytes` and `kubelet_volume_stats_capacity_bytes` for numbered
+`keycloak-db-` data claims in namespace `keycloak` to Prometheus over OTLP. Its job is
+`identity-volume`. Prometheus also creates target metadata.
+
+Only this reader has `get` on `nodes/metrics`. **This permission covers every node's metrics**,
+including other workloads. The reader filters what it sends, not what the kubelet lets it
+read. It cannot list nodes, read Secrets or use the node proxy. Its projected token rotates.
+The main collector still has no token. No port accepts incoming scrapes. The base policy
+allows DNS and the metrics store. On k3d it can also block the reader's own node.
+See [decision 0024](../../docs/decisions/0024-identity-volume-measurement.md).
+
+**Local node access.** For k3d, review the InternalIP of each Linux node with the
+operator's `kubectl get nodes -o wide`. After the telemetry namespace exists, render an
+additional NetworkPolicy with each approved address as a separate argument. For example,
+with the two node addresses in local shell variables, run the following from the repository root.
+
+```sh
+python modules/telemetry/admin/volume_nodes.py "$SERVER_IP" "$AGENT_IP"
+```
+
+Review the JSON and apply it to the intended local cluster. Keep the output outside git.
+The command accepts individual RFC 1918 IPv4 addresses only. The policy lets every reader
+reach TCP 10250 on those nodes, one /32 per node. The reader still uses its own node IP
+and verifies the serving certificate. The command neither reads the cluster nor grants
+node discovery to the reader. Replace the policy with the full current list when nodes
+change. Remove `identity-volume-nodes` from `telemetry` when retiring the reader.
+If a claim lacks either gauge, check this policy and the reader logs before relying on alerts.
+
+The alert pairs available and capacity bytes from the same claim and node before taking the
+lowest available fraction per claim. A missing pair or zero capacity cannot indicate a full
+disk. Check the separate missing-measurement warning, kubelet TLS and the volume plugin.
+On k3d the measurement covers the backing filesystem, often shared with other workloads.
+The dashboard still estimates database and WAL use against the requested 1 GiB. See
+[identity storage](../identity/README.md#local-database-storage) for existing volumes.
+
 ## Values
 
 - `PLATFORM_SLO_AVAILABILITY`, `PLATFORM_SLO_LATENCY_SECONDS`, `PLATFORM_SLO_LATENCY`: the
@@ -255,7 +297,7 @@ names a user.
 
 ## Secrets
 
-None.
+No operator-supplied secrets. The local volume reader projects its service account token.
 
 ## Profiles
 
@@ -448,7 +490,9 @@ kubectl -n metrics port-forward statefulset/prometheus 9090:9090 &
 python modules/telemetry/tests/health_acceptance.py --prometheus http://127.0.0.1:9090
 ```
 
-It fails unless each health job has a current `up` of 1 on every replica it should have (two
+The check requires both measured byte series on the same node for each of two distinct
+database claims. It rejects unexpected volume labels, invalid values and zero capacity.
+For the main collector it fails unless each health job has a current `up` of 1 on every replica it should have (two
 each for `identity` and `identity-database`, one for the others), each replica sends its own
 required health series now (the collector's accepted, refused and sent points, queue size and
 uptime; each store's readiness and storage; Keycloak's requests and pool; each database instance's

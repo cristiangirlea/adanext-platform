@@ -20,6 +20,7 @@ every check passes.
 import argparse
 import http.client
 import json
+import math
 import os
 import re
 import sys
@@ -206,6 +207,31 @@ def current(base, query):
     return result
 
 
+def volumes(base):
+    """Match both gauges on the same node. Two samples of a moving claim still count once."""
+    pairs = {}
+    for sample in current(base, '{job="identity-volume",__name__!~"target_info|ALERTS|ALERTS_FOR_STATE"}'):
+        labels = sample["metric"]
+        claim = labels.get("persistentvolumeclaim", "")
+        node = labels.get("instance", "")
+        name = labels.get("__name__")
+        if (set(labels) != {"job", "instance", "__name__", "persistentvolumeclaim"} or not node
+                or not re.fullmatch(r"keycloak-db-[1-9][0-9]*", claim)
+                or name not in ("kubelet_volume_stats_available_bytes", "kubelet_volume_stats_capacity_bytes")):
+            return ["identity-volume: unexpected series or labels"]
+        try:
+            value = float(sample["value"][1])
+        except (KeyError, IndexError, TypeError, ValueError, OverflowError):
+            return ["identity-volume: invalid byte count"]
+        if not math.isfinite(value) or value < 0 or (name.endswith("_capacity_bytes") and value == 0):
+            return ["identity-volume: invalid byte count"]
+        pairs.setdefault((claim, node), set()).add(name)
+    claims = {claim for (claim, _), names in pairs.items() if len(names) == 2}
+    if len(claims) < TARGETS["identity-database"]:
+        return ["identity-volume: missing paired measurements for database claims"]
+    return []
+
+
 def check(base):
     """The problems found, one line each; empty when every check passes."""
     problems = []
@@ -250,7 +276,7 @@ def check(base):
         routes = sorted({m["uri"] for m in series if "uri" in m and not is_route(m["uri"])})
         if routes:
             problems.append(f"{job}: routes that are not a template: {len(routes)} (values not shown)")
-    return problems
+    return problems + volumes(base)
 
 
 def main(argv=None):
@@ -265,7 +291,7 @@ def main(argv=None):
         print(f"FAIL {line}", file=sys.stderr)
     if problems:
         return 1
-    print(f"PASS {', '.join(JOBS)}: up, sending their health, with only allowed metrics and checked labels")
+    print(f"PASS {', '.join(JOBS)} and identity-volume: current health with checked labels")
     return 0
 
 

@@ -1,4 +1,4 @@
-# The metrics store. It takes metrics over OTLP from the telemetry collector only (the
+# The metrics store. It takes metrics over OTLP from the telemetry collectors only (the
 # NetworkPolicy below) and keeps them for 15 days or 8 GB, whichever comes first.
 apiVersion: v1
 kind: Namespace
@@ -96,7 +96,7 @@ spec:
   ports:
     - {name: http, port: 9090, targetPort: http}
 ---
-# Only the telemetry collector and the dashboards module's Grafana reach the store; nothing outside
+# Only the telemetry collectors and the dashboards module's Grafana reach the store; nothing outside
 # the cluster does.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -116,6 +116,16 @@ spec:
           podSelector:
             matchLabels:
               app: otel-collector
+      ports:
+        - {port: 9090}
+    # The local kubelet reader sends the database filesystem measurements.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: telemetry
+          podSelector:
+            matchLabels:
+              app: identity-volume
       ports:
         - {port: 9090}
     # The dashboards module's Grafana, which queries the store.

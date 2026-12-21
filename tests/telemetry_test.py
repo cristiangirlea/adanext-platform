@@ -546,7 +546,11 @@ class RenderTest(unittest.TestCase):
 
     def test_the_collector_has_no_access_to_the_kubernetes_api(self):
         roles = [d for d in self.docs["telemetry"] if re.search(r"^kind: (Cluster)?Role(Binding)?$", d, re.M)]
-        self.assertEqual(roles, [])
+        # Only the isolated node reader has RBAC. Its precise scope is checked in identity_volume_test.
+        self.assertEqual(len(roles), 2)
+        for role in roles:
+            self.assertIn("  name: platform-identity-volume", role)
+            self.assertNotIn("otel-collector", role)
         self.assertIn("\n      automountServiceAccountToken: false\n", self.one("telemetry", "Deployment", "otel-collector"))
 
     def test_the_replica_alert_counts_the_gateway_s_replicas(self):
@@ -949,7 +953,7 @@ class RenderTest(unittest.TestCase):
         self.assertRegex(metrics_rule, r"kubernetes.io/metadata.name: telemetry\n\s+podSelector:\n\s+matchLabels:\n\s+app: otel-collector")
         self.assertEqual(re.findall(r"port: (\d+)", metrics_rule), ["15020"])
 
-    def test_only_the_collector_and_grafana_reach_the_store(self):
+    def test_only_the_collectors_and_grafana_reach_the_store(self):
         # The whole spec, so no added rule (an empty one admits everyone) or extra port gets through.
         doc = self.one("metrics", "NetworkPolicy", "prometheus")
         self.assertEqual(doc[doc.index("spec:"):].rstrip(), """spec:
@@ -984,6 +988,15 @@ class RenderTest(unittest.TestCase):
       podSelector:
         matchLabels:
           app: otel-collector
+    ports:
+    - port: 9090
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: telemetry
+      podSelector:
+        matchLabels:
+          app: identity-volume
     ports:
     - port: 9090
   - from:

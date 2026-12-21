@@ -37,6 +37,7 @@ TEMPO = ("traces", "StatefulSet", "tempo")
 GRAFANA = ("dashboards", "StatefulSet", "grafana")
 RATELIMIT = ("ratelimit", "Deployment", "ratelimit")
 STORE = ("ratelimit", "Deployment", "ratelimit-store")
+VOLUME = ("telemetry", "DaemonSet", "identity-volume")
 COLLECTOR = ("telemetry", "Deployment", "otel-collector")
 PROXY = ("agentgateway-system", "Gateway", "agentgateway-proxy")
 DATABASE = ("keycloak", "Cluster", "keycloak-db")
@@ -70,6 +71,7 @@ MADE_SERVICES = {
 
 # What each workload reaches: (namespace, kind, name) -> {(namespace, kind, name, protocol, port)}.
 EXPECTED = {
+    VOLUME: {DNS + ("UDP", 53), DNS + ("TCP", 53), PROMETHEUS + ("TCP", 9090)},
     PROMETHEUS: {DNS + ("UDP", 53), DNS + ("TCP", 53), ("alerts", "StatefulSet", "alertmanager", "TCP", 9093)},
     LOKI: set(),
     TEMPO: set(),
@@ -329,6 +331,15 @@ class EgressTest(unittest.TestCase):
             self.assertEqual(entry.get("protocol", "TCP"), protocol)
             out.add(pod + (protocol, pod_port))
         return out
+
+    def test_rendered_volume_exporter_reaches_the_allowed_service(self):
+        ds = rendered.find(self.docs["telemetry"], "DaemonSet", "identity-volume", "telemetry")
+        reader, = ds["spec"]["template"]["spec"]["containers"]
+        config = json.loads(next(item["value"] for item in reader["env"] if item["name"] == "VOLUME_CONFIG"))
+        url = urlsplit(config["exporters"]["otlp_http"]["metrics_endpoint"])
+        service, namespace, suffix = url.hostname.split(".")
+        self.assertEqual(suffix, "svc")
+        self.assertLessEqual(self.lead(namespace, service, url.port), EXPECTED[VOLUME])
 
     def test_each_address_the_collector_uses_leads_to_a_port_it_may_reach(self):
         with open(os.path.join(MODULES, "telemetry", "base", "collector.json"), encoding="utf-8") as f:
