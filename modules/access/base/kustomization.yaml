@@ -8,3 +8,4 @@ configMapGenerator:
     namespace: access
     files:
       - access.py
+      - trail.py

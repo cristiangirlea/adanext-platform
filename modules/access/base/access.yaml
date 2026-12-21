@@ -1,23 +1,30 @@
 # The tool access decision (docs/decisions/0026). The gateway asks this service before each request to
 # a server that opted in (admin/policy.py), and passes on only the tools it names. Each replica reads
-# the realm's users and groups on its own timer and keeps them in memory; nothing is stored. Only the
-# gateway's pods reach it, and it reaches only the identity module.
+# the realm's users and groups on its own timer and keeps them in memory. It writes a record of each tool
+# call to its own volume before it answers (docs/decisions/0027). Only the gateway's pods reach it, and it
+# reaches only the identity module.
 apiVersion: v1
 kind: Namespace
 metadata:
   name: access
+  annotations:
+    # Deleting the namespace would delete the audit volumes in it.
+    kustomize.toolkit.fluxcd.io/prune: disabled
 ---
 apiVersion: apps/v1
-kind: Deployment
+kind: StatefulSet
 metadata:
   name: access
   namespace: access
   labels:
     app: access
 spec:
+  serviceName: access
   replicas: 2
-  strategy:
-    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
+  # Either replica answers alone, and neither waits for the other to start.
+  podManagementPolicy: Parallel
+  updateStrategy:
+    type: RollingUpdate
   selector:
     matchLabels:
       app: access
@@ -53,6 +60,9 @@ spec:
             - {name: ACCESS_CLIENT, value: access-directory}
             - {name: ACCESS_SECRET_FILE, value: /secret/client-secret}
             - {name: ACCESS_RULES, value: /rules}
+            - {name: ACCESS_AUDIT, value: /audit}
+            # Records older than this are deleted, whole days at a time.
+            - {name: ACCESS_AUDIT_DAYS, value: "180"}
           ports:
             - {name: http, containerPort: 8080}
           readinessProbe:
@@ -75,6 +85,7 @@ spec:
             - {name: program, mountPath: /program, readOnly: true}
             - {name: rules, mountPath: /rules, readOnly: true}
             - {name: secret, mountPath: /secret, readOnly: true}
+            - {name: audit, mountPath: /audit}
       volumes:
         - name: program
           configMap:
@@ -89,6 +100,16 @@ spec:
             secretName: access-directory
             optional: true
             defaultMode: 0440
+  # Kept, like the namespace, when the module is removed: the records outlive it.
+  persistentVolumeClaimRetentionPolicy: {whenDeleted: Retain, whenScaled: Retain}
+  volumeClaimTemplates:
+    - metadata:
+        name: audit
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 10Gi
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget

@@ -46,7 +46,7 @@ KEYCLOAK = ("keycloak", "Deployment", "keycloak")
 BACKUP = ("keycloak", "CronJob", "keycloak-backup")
 ALERTMANAGER = ("alerts", "StatefulSet", "alertmanager")
 MCP_TEST = ("mcp-test", "Deployment", "mcp-everything")
-ACCESS = ("access", "Deployment", "access")
+ACCESS = ("access", "StatefulSet", "access")
 DATABASE_JOBS = ("keycloak", "Cluster jobs", "keycloak-db")
 DATABASE_STANDBY = ("keycloak", "Cluster standby", "keycloak-db")
 

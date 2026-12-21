@@ -31,6 +31,13 @@ effect = "deny"
 passed, failed = 0, []
 asked = []
 reached = []
+# Permitted calls on record when a call was sent, and whether the file held one more when it arrived.
+before, recorded = [], []
+
+
+def permitted():
+    return sum(json.loads(line)["decision"] == "allowed"
+               for path in access.trail.files("/work/audit") for line in path.read_bytes().splitlines())
 
 
 def expect(name, condition):
@@ -44,7 +51,10 @@ def expect(name, condition):
 class Tools(rpc.Inventory):
     def do_POST(self):
         raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-        reached.append(json.loads(raw)["method"])
+        method = json.loads(raw)["method"]
+        reached.append(method)
+        if method == "tools/call":
+            recorded.append(permitted() > before[-1])
         self.rfile = io.BytesIO(raw)
         super().do_POST()
 
@@ -156,6 +166,7 @@ def listed(text):
 def ran(client, body=CALL):
     """Whether the tool ran, by what its server saw, and what the caller read."""
     reached.clear()
+    before.append(permitted())
     status, text = send(client, body)
     return "tools/call" in reached, status, text
 
@@ -173,7 +184,9 @@ def run(tokens):
     folder.joinpath("suspended.toml").write_text("companies = []\n", encoding="utf-8")
     directory = access.Directory(FakeRealm(), folder, lambda **event: None)
     directory.refresh()
-    service = access.Server(("127.0.0.1", 18090), directory)
+    folder.joinpath("audit").mkdir()
+    records = access.trail.Trail("/work/audit", 30, lambda **event: None)
+    service = access.Server(("127.0.0.1", 18090), directory, records)
     service.RequestHandlerClass = Recorder
     serve(service)
     end = time.monotonic() + 10
@@ -211,6 +224,18 @@ def run(tokens):
     for name, client in marked.items():
         expect(f"a tool marked for approval, {name}", ran(client)[0] is (name == "allowed fresh"))
 
+    expect("no arguments or tokens are recorded", not [
+        word for path in access.trail.files("/work/audit") for word in ("blue", "eyJ", "Bearer")
+        if word in path.read_text()])
+    flush = records.sync
+    for name, wrong in (("failing", lambda handle: 1 / 0), ("slow", lambda handle: time.sleep(3))):
+        records.sync = wrong
+        expect(f"a {name} disk stops the call", not ran(clients["allowed"])[0])
+    records.sync = flush
+    # The slow flush may still be running; the next record waits for it.
+    time.sleep(2)
+    expect("a working disk lets calls through again", ran(clients["allowed"])[0])
+
     folder.joinpath("suspended.toml").write_text('companies = ["north"]\n', encoding="utf-8")
     directory.refresh()
     expect("a suspended company is stopped", not ran(clients["allowed"])[0])
@@ -229,6 +254,8 @@ def run(tokens):
             # Closed already.
             continue
     expect("a missing service stops the call", not ran(clients["allowed"])[0])
+    expect("each call had its record on disk before the server saw it", len(recorded) >= 4 and all(recorded))
+    expect("the records form one chain", access.trail.export("/work/audit")[0] == records.number > 0)
     expect("an unprotected server is unchanged", ran(plain)[0])
     for how in (*WRONG, "error", "refusal", "slow"):
         broken = Watched(("127.0.0.1", 18090), Broken)
