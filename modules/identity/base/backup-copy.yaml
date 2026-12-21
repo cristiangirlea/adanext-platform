@@ -1,0 +1,173 @@
+# The newest verified backup, encrypted and copied outside the cluster every day (backup-copy.sh,
+# decision 0028). It does nothing until the operator's Secret keycloak-backup-copy exists (README.md,
+# "Copies outside the cluster").
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: keycloak-backup-copy
+  namespace: keycloak
+spec:
+  # An hour after the backup, which may take half of it. The alert IdentityBackupCopyOverdue
+  # (telemetry module) counts on both times.
+  schedule: "17 3 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 3600
+      ttlSecondsAfterFinished: 604800
+      template:
+        metadata:
+          labels:
+            # Not the backup job's label: that one must keep no way out of the cluster.
+            app: keycloak-backup-copy
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 26
+            runAsGroup: 102
+            fsGroup: 102
+            seccompProfile:
+              type: RuntimeDefault
+          # Each step sees only what it needs: no container has both a readable dump or the
+          # database's password and the destination's credentials.
+          initContainers:
+            - name: want
+              image: &database ghcr.io/cloudnative-pg/postgresql:18.7-minimal-trixie@sha256:549fb90bb0f5ec531b2e26fb3181f94f616e57d3e9661437522f0532860672c9
+              command: [sh, /scripts/backup-copy.sh, want]
+              env: &sql
+                - {name: COPY_CONFIG, value: /recipient}
+                - {name: COPY_SEALED, value: /sealed}
+                - {name: PGHOST, value: keycloak-db-rw}
+                - {name: PGCONNECT_TIMEOUT, value: "10"}
+                - {name: PGDATABASE, value: keycloak}
+                - name: PGUSER
+                  valueFrom:
+                    secretKeyRef: {name: keycloak-db-app, key: username}
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef: {name: keycloak-db-app, key: password}
+              resources: &small
+                requests: {cpu: 10m, memory: 32Mi}
+                limits: {memory: 128Mi}
+              securityContext: &closed
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              volumeMounts:
+                - {name: recipient, mountPath: /recipient, readOnly: true}
+                - {name: script, mountPath: /scripts, readOnly: true}
+            - name: seal
+              image: *database
+              command: [sh, /scripts/backup-copy.sh, seal]
+              env:
+                - {name: COPY_CONFIG, value: /recipient}
+                - {name: COPY_BACKUPS, value: /backups}
+                - {name: COPY_SEALED, value: /sealed}
+              resources: *small
+              securityContext: *closed
+              volumeMounts:
+                - {name: recipient, mountPath: /recipient, readOnly: true}
+                - {name: backups, mountPath: /backups, readOnly: true}
+                - {name: sealed, mountPath: /sealed}
+                - {name: script, mountPath: /scripts, readOnly: true}
+            - name: copy
+              image: rclone/rclone:1.76.1@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9f25768166134
+              command: [sh, /scripts/backup-copy.sh, copy]
+              env:
+                - {name: COPY_CONFIG, value: /destination}
+                - {name: COPY_SEALED, value: /sealed}
+                - {name: HOME, value: /nowhere}
+                - {name: GOMEMLIMIT, value: 200MiB}
+              resources:
+                requests: {cpu: 10m, memory: 64Mi}
+                limits: {memory: 256Mi}
+              securityContext: *closed
+              volumeMounts:
+                - {name: destination, mountPath: /destination, readOnly: true}
+                - {name: sealed, mountPath: /sealed, readOnly: true}
+                - {name: script, mountPath: /scripts, readOnly: true}
+          containers:
+            - name: record
+              image: *database
+              command: [sh, /scripts/backup-copy.sh, record]
+              env: *sql
+              resources: *small
+              securityContext: *closed
+              volumeMounts:
+                - {name: sealed, mountPath: /sealed, readOnly: true}
+                - {name: script, mountPath: /scripts, readOnly: true}
+          volumes:
+            - name: backups
+              persistentVolumeClaim:
+                claimName: keycloak-backup
+                readOnly: true
+            - name: sealed
+              emptyDir:
+                sizeLimit: 2Gi
+            # The Secret is the operator's and optional. The steps that see a dump or the database's password
+            # get only the keys without credentials; the upload sees all of it, so it notices a misspelled one.
+            - name: recipient
+              secret:
+                secretName: keycloak-backup-copy
+                optional: true
+                items:
+                  - {key: recipient.pem, path: recipient.pem}
+                  - {key: destination, path: destination}
+            - name: destination
+              secret:
+                secretName: keycloak-backup-copy
+                optional: true
+            - name: script
+              configMap:
+                name: keycloak-backup-copy
+---
+# Nothing reaches the pod. It reaches the cluster's DNS, the database's instances and, for the
+# destination, TCP 443 on any address outside the private, shared, loopback and link-local ranges
+# (decision 0019): this filters addresses and a port, not names.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: keycloak-backup-copy
+  namespace: keycloak
+spec:
+  podSelector:
+    matchLabels:
+      app: keycloak-backup-copy
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    # Instances, not the operator's job pods.
+    - to:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: keycloak-db
+              cnpg.io/podRole: instance
+      ports:
+        - {protocol: TCP, port: 5432}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16]
+        - ipBlock:
+            cidr: "::/0"
+            except: ["::1/128", "fc00::/8", "fd00::/9", "fd80::/9", "fe80::/10"]
+      ports:
+        - {protocol: TCP, port: 443}

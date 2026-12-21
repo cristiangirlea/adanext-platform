@@ -37,7 +37,7 @@ spec:
     requests: {cpu: 100m, memory: 256Mi}
     limits: {memory: 512Mi}
 ---
-# PostgreSQL is reached by Keycloak, by the backup job (backup.yaml), by its own instances (replication and joining), by the
+# PostgreSQL is reached by Keycloak, by the backup jobs (backup.yaml, backup-copy.yaml), by its own instances (replication and joining), by the
 # operator (its status port, and the database port it checks), and by the telemetry collector (each
 # instance's metrics port).
 apiVersion: networking.k8s.io/v1
@@ -61,6 +61,9 @@ spec:
         - podSelector:
             matchLabels:
               app: keycloak-backup
+        - podSelector:
+            matchLabels:
+              app: keycloak-backup-copy
       ports:
         - {port: 5432}
     - from:
@@ -114,7 +117,8 @@ spec:
 # or restarting), and always 1 on the primary. The default queries only say whether a receiver
 # exists, which it also does while it waits. cnpg_identity_backup_verified_seconds is the time of the
 # data in the newest verified backup, from the row backup.sh writes; there is no series until one
-# completed, which the alert on it counts as overdue.
+# completed, which the alert on it counts as overdue. cnpg_identity_backup_copy_data_seconds is the
+# same for the newest copy outside the cluster (backup-copy.sh); no series until copying is set up.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -140,3 +144,12 @@ data:
         - verified_seconds:
             usage: "GAUGE"
             description: "When the data in the newest verified backup was read, in seconds since 1970"
+    identity_backup_copy:
+      predicate_query: "SELECT pg_catalog.to_regclass('platform_copy.status') IS NOT NULL"
+      query: "SELECT CAST(EXTRACT(epoch FROM COALESCE(copied_data_at, wanted_at)) AS pg_catalog.int8) AS data_seconds FROM platform_copy.status"
+      target_databases:
+        - keycloak
+      metrics:
+        - data_seconds:
+            usage: "GAUGE"
+            description: "When the data in the newest copy outside the cluster was read, or, before the first copy, when copying was asked for, in seconds since 1970"

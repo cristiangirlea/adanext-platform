@@ -44,6 +44,7 @@ PROXY = ("agentgateway-system", "Gateway", "agentgateway-proxy")
 DATABASE = ("keycloak", "Cluster", "keycloak-db")
 KEYCLOAK = ("keycloak", "Deployment", "keycloak")
 BACKUP = ("keycloak", "CronJob", "keycloak-backup")
+BACKUP_COPY = ("keycloak", "CronJob", "keycloak-backup-copy")
 ALERTMANAGER = ("alerts", "StatefulSet", "alertmanager")
 MCP_TEST = ("mcp-test", "Deployment", "mcp-everything")
 ACCESS = ("access", "StatefulSet", "access")
@@ -94,6 +95,8 @@ EXPECTED = {
                KEYCLOAK + ("TCP", 57800), DATABASE + ("TCP", 5432), DATABASE_STANDBY + ("TCP", 5432),
                OUTSIDE + ("TCP", 443)},
     BACKUP: {DNS + ("UDP", 53), DNS + ("TCP", 53), DATABASE + ("TCP", 5432), DATABASE_STANDBY + ("TCP", 5432)},
+    BACKUP_COPY: {DNS + ("UDP", 53), DNS + ("TCP", 53), DATABASE + ("TCP", 5432), DATABASE_STANDBY + ("TCP", 5432),
+                  OUTSIDE + ("TCP", 443)},
     ALERTMANAGER: {DNS + ("UDP", 53), DNS + ("TCP", 53), OUTSIDE + ("TCP", 443)},
     MCP_TEST: {DNS + ("UDP", 53), DNS + ("TCP", 53), OUTSIDE + ("TCP", 443)},
     ACCESS: {DNS + ("UDP", 53), DNS + ("TCP", 53), KEYCLOAK + ("TCP", 8080)},
@@ -118,6 +121,8 @@ ADDRESSES = {
     BACKUP: [
         ("identity/base/backup.yaml", "{name: BACKUP_PRIMARY, value: keycloak-db-rw}", "keycloak", "keycloak-db-rw", 5432),
         ("identity/base/backup.yaml", "{name: BACKUP_SOURCE, value: keycloak-db-r}", "keycloak", "keycloak-db-r", 5432)],
+    BACKUP_COPY: [
+        ("identity/base/backup-copy.yaml", "{name: PGHOST, value: keycloak-db-rw}", "keycloak", "keycloak-db-rw", 5432)],
     RATELIMIT: [
         ("ratelimit/base/ratelimit.yaml", 'value: "ratelimit-store.ratelimit.svc:6379"', "ratelimit", "ratelimit-store", 6379)],
     ACCESS: [
@@ -294,7 +299,7 @@ class EgressTest(unittest.TestCase):
                             if w[0] == policy["metadata"]["namespace"] and selects(policy["spec"]["podSelector"], labels)}
                 self.assertTrue(selected, policy["metadata"]["name"])
                 outside |= selected
-        self.assertEqual(outside, {KEYCLOAK, ALERTMANAGER, MCP_TEST})
+        self.assertEqual(outside, {KEYCLOAK, BACKUP_COPY, ALERTMANAGER, MCP_TEST})
 
     def test_every_address_block_is_valid_and_its_exceptions_hold(self):
         blocks = [peer["ipBlock"] for policy in self.policies

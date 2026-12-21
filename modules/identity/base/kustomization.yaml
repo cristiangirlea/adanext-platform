@@ -5,6 +5,7 @@ resources:
   - database.yaml
   - keycloak.yaml
   - backup.yaml
+  - backup-copy.yaml
   - certificate.yaml
 configMapGenerator:
   - name: keycloak-realm
@@ -15,3 +16,7 @@ configMapGenerator:
     namespace: keycloak
     files:
       - backup.sh
+  - name: keycloak-backup-copy
+    namespace: keycloak
+    files:
+      - backup-copy.sh

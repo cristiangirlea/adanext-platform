@@ -1939,6 +1939,45 @@ tests:
         alertname: IdentityBackupOverdue
         exp_alerts: []
 
+  # The newest copy outside the cluster: 28 hours are allowed, a new copy ends the alert, and a time
+  # from the future is no copy.
+  - interval: 5m
+    input_series:
+      - series: 'cnpg_identity_backup_copy_data_seconds{job="identity-database", instance="10.0.2.1:9187"}'
+        values: '0x360 108000x20 900000x40'
+      - series: 'cnpg_identity_backup_copy_data_seconds{job="identity-database", instance="10.0.2.2:9187"}'
+        values: '-90000x420'
+    alert_rule_test:
+      - eval_time: 28h50m
+        alertname: IdentityBackupCopyOverdue
+        exp_alerts: []
+      - eval_time: 29h10m
+        alertname: IdentityBackupCopyOverdue
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "No recent copy of the identity backups is outside the cluster."
+              description: "For an hour the data in the newest copy of the identity backups outside the cluster has been more than 28 hours old or dated in the future. If no copy ever arrived, the time counts from when copying was set up. Look at the jobs of CronJob keycloak-backup-copy in namespace keycloak."
+      - eval_time: 30h10m
+        alertname: IdentityBackupCopyOverdue
+        exp_alerts: []
+      - eval_time: 33h10m
+        alertname: IdentityBackupCopyOverdue
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "No recent copy of the identity backups is outside the cluster."
+              description: "For an hour the data in the newest copy of the identity backups outside the cluster has been more than 28 hours old or dated in the future. If no copy ever arrived, the time counts from when copying was set up. Look at the jobs of CronJob keycloak-backup-copy in namespace keycloak."
+  # Copying was never set up.
+  - interval: 5m
+    input_series:
+      - series: 'cnpg_identity_backup_verified_seconds{job="identity-database", instance="10.0.2.1:9187"}'
+        values: '0+300x400'
+    alert_rule_test:
+      - eval_time: 33h
+        alertname: IdentityBackupCopyOverdue
+        exp_alerts: []
+
   # The ratelimit module's service: ready, not ready (its Service lists it no longer), or down.
   - interval: 1m
     input_series:
