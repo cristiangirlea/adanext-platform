@@ -18,11 +18,17 @@ import time
 import tomllib
 from urllib.parse import quote, urlencode, urlsplit
 
+# Isolated mode leaves the program's own folder out of the search path.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import trail  # noqa: E402
+
 
 COMPANY = re.compile(r"[a-z]([a-z0-9-]{0,38}[a-z0-9])?")
 TARGET = re.compile(r"[a-zA-Z0-9._-]+")
 QUESTION = {"server", "company", "subject", "method", "tool"}
 MAX_QUESTION = 16 * 1024
+# So a caller cannot fill the audit trail with long names.
+MAX_NAME = 256
 MAX_REPLY = 32 * 1024 * 1024
 MAX_USERS = 20_000
 MAX_GROUPS = 5_000
@@ -310,6 +316,8 @@ def question(raw):
         raise ValueError("expected a server name")
     if asked["method"] == "tools/call" and not asked["tool"]:
         raise ValueError("expected the tool's name")
+    if len(asked["tool"]) > MAX_NAME or len(asked["subject"]) > MAX_NAME:
+        raise ValueError("name too long")
     return asked
 
 
@@ -337,7 +345,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.directory.current()
             except Refused:
                 return self.reply(503)
-            return self.reply(200)
+            return self.reply(200 if self.server.trail.healthy() else 503)
         self.reply(404)
 
     def do_POST(self):
@@ -352,10 +360,19 @@ class Handler(BaseHTTPRequestHandler):
         # A refusal carries no body: the gateway passes an error's body on to the caller.
         try:
             asked = question(raw)
-            tools = allowed(self.server.directory.current(), asked["server"], asked["company"], asked["subject"])
         except ValueError:
             return self.reply(400)
+        try:
+            tools = allowed(self.server.directory.current(), asked["server"], asked["company"], asked["subject"])
         except Refused:
+            tools = None
+        if asked["method"] == "tools/call":
+            try:
+                self.server.trail.write(decision="allowed" if asked["tool"] in (tools or []) else "refused",
+                                        **{k: asked[k] for k in ("company", "subject", "server", "tool")})
+            except trail.Unwritten:
+                return self.reply(503)
+        if tools is None:
             return self.reply(503)
         self.reply(200, json.dumps({"tools": tools}).encode())
 
@@ -364,8 +381,8 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 128
 
-    def __init__(self, address, directory):
-        self.directory = directory
+    def __init__(self, address, directory, records):
+        self.directory, self.trail = directory, records
         super().__init__(address, Handler)
 
     def handle_error(self, request, client_address):
@@ -384,9 +401,15 @@ def main(environment=os.environ):
         realm = Realm(environment["ACCESS_IDENTITY_URL"], environment["ACCESS_REALM"], environment["ACCESS_CLIENT"],
                       environment["ACCESS_SECRET_FILE"])
         directory = Directory(realm, environment["ACCESS_RULES"], say)
-        server = Server((environment.get("ACCESS_ADDRESS", "0.0.0.0"), int(environment["ACCESS_PORT"])), directory)
+        records = trail.Trail(environment["ACCESS_AUDIT"], int(environment["ACCESS_AUDIT_DAYS"]), say)
+        server = Server((environment.get("ACCESS_ADDRESS", "0.0.0.0"), int(environment["ACCESS_PORT"])), directory,
+                        records)
     except (KeyError, ValueError) as error:
         print(f"access: set {error}" if isinstance(error, KeyError) else f"access: {error}", file=sys.stderr)
+        return 1
+    except (trail.Damaged, OSError) as error:
+        # Going on would hide the damage under new records.
+        print(f"access: audit trail: {error if isinstance(error, trail.Damaged) else 'cannot be used'}", file=sys.stderr)
         return 1
     threading.Thread(target=directory.run, daemon=True).start()
 
@@ -398,6 +421,7 @@ def main(environment=os.environ):
     signal.signal(signal.SIGINT, finish)
     with server:
         server.serve_forever()
+    records.close()
     return 0
 
 

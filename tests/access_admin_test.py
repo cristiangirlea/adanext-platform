@@ -216,10 +216,25 @@ class ManifestTest(unittest.TestCase):
         docs = rendered.render(os.path.join(ROOT, "modules", "access", "profiles", "local"))
         with open(os.path.join(ROOT, "modules", "access", "base", "access.py"), encoding="utf-8") as f:
             self.assertEqual(rendered.find(docs, "ConfigMap", "access-program", "access")["data"]["access.py"], f.read())
-        pod = rendered.find(docs, "Deployment", "access", "access")["spec"]["template"]["spec"]
+        pod = rendered.find(docs, "StatefulSet", "access", "access")["spec"]["template"]["spec"]
         self.assertIs(pod["automountServiceAccountToken"], False)
         settings = {e["name"]: e["value"] for e in pod["containers"][0]["env"]}
         self.assertEqual(settings["ACCESS_CLIENT"], client.CLIENT)
+
+    def test_each_replica_keeps_its_records_on_a_volume_of_its_own(self):
+        docs = rendered.render(os.path.join(ROOT, "modules", "access", "profiles", "local"))
+        self.assertIn("trail.py", rendered.find(docs, "ConfigMap", "access-program", "access")["data"])
+        spec = rendered.find(docs, "StatefulSet", "access", "access")["spec"]
+        (claim,) = spec["volumeClaimTemplates"]
+        container = spec["template"]["spec"]["containers"][0]
+        mounts = {m["name"]: m for m in container["volumeMounts"]}
+        settings = {e["name"]: e["value"] for e in container["env"]}
+        self.assertEqual(mounts[claim["metadata"]["name"]]["mountPath"], settings["ACCESS_AUDIT"])
+        self.assertGreater(int(settings["ACCESS_AUDIT_DAYS"]), 0)
+        # Flux prunes the namespace with the module otherwise, and the volumes with it.
+        self.assertEqual(rendered.find(docs, "Namespace", "access")["metadata"]["annotations"],
+                         {"kustomize.toolkit.fluxcd.io/prune": "disabled"})
+        self.assertEqual(spec["persistentVolumeClaimRetentionPolicy"], {"whenDeleted": "Retain", "whenScaled": "Retain"})
 
 
 if __name__ == "__main__":

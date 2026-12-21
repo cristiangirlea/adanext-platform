@@ -30,3 +30,4 @@ it. A decision is changed by a new record that supersedes the old one, never by 
 | [0023](0023-group-paths-in-access-tokens.md) | Include a snapshot of group paths in access tokens | Accepted |
 | [0024](0024-identity-volume-measurement.md) | Read identity database filesystem space with a separate node collector | Proposed |
 | [0026](0026-tool-access-decided-from-a-synced-directory.md) | Decide each tool request from a synced directory, in one answer for listing and calling | Accepted |
+| [0027](0027-audit-record-before-the-call.md) | Save an audit record to disk before a tool call goes on | Accepted |

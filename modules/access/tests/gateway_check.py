@@ -79,6 +79,7 @@ def run():
     config, tokens = configuration()
     here = Path(__file__).resolve()
     files = {here.parents[1] / "base" / "access.py": "access.py",
+             here.parents[1] / "base" / "trail.py": "trail.py",
              Path(fixture.__file__).resolve().with_name("workstation_probe.py"): "workstation_probe.py"}
     mounts = [a for path, name in files.items()
               for a in ("--mount", f"type=bind,src={path},dst=/fixture/{name},readonly")]

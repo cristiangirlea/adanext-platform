@@ -62,7 +62,9 @@ realm = access.Realm("http://127.0.0.1:8080", "mcp", "access-directory", "/tmp/s
 directory = access.Directory(realm, "/tmp/rules", lambda **event: print(access.json.dumps(event), file=log),
                              every=1, max_age=8)
 access.threading.Thread(target=directory.run, daemon=True).start()
-access.Server(("127.0.0.1", 18090), directory).serve_forever()
+access.os.mkdir("/tmp/audit")
+records = access.trail.Trail("/tmp/audit", 30, print)
+access.Server(("127.0.0.1", 18090), directory, records).serve_forever()
 """
 WRITE = """
 import json, os, sys
@@ -131,6 +133,7 @@ def run():
             "container:" + server, "--read-only", "--memory", "256m", "--user", "65532:65532",
             "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=8m",
             "--mount", f"type=bind,src={program},dst=/fixture/access.py,readonly",
+            "--mount", f"type=bind,src={program.with_name('trail.py')},dst=/fixture/trail.py,readonly",
             fixture.PYTHON, "sleep", "300") as reader:
         fixture.docker("start", server)
         fixture.docker("exec", "-i", server, "sh", "-ec",

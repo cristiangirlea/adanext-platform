@@ -388,11 +388,15 @@ class ServiceTest(unittest.TestCase):
     def setUp(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         directory = access.Directory(None, folder, None)
+        self.records = folder / "audit"
+        self.records.mkdir()
+        records = access.trail.Trail(self.records, 30, lambda **e: None)
+        self.addCleanup(records.close)
         rules = {("acme", "inventory"): {"lookup": [(("acme",), True)]}}
         members = {"a": access.Member("acme", frozenset({("acme",)}))}
         directory.snapshot = access.Snapshot(members, rules, frozenset(), time.monotonic())
         self.directory = directory
-        self.server = self.enterContext(access.Server(("127.0.0.1", 0), directory))
+        self.server = self.enterContext(access.Server(("127.0.0.1", 0), directory, records))
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(self.server.shutdown)
         self.connection = HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
@@ -409,20 +413,50 @@ class ServiceTest(unittest.TestCase):
             status, body = self.send(json.dumps(asked))
             self.assertEqual((status, json.loads(body)), (200, {"tools": tools}))
 
+    def rows(self):
+        return [json.loads(line) for p in access.trail.files(self.records) for line in p.read_bytes().splitlines()]
+
+    def test_each_call_is_recorded_before_its_answer(self):
+        for asked, decision in ((self.ASKED, "allowed"), (self.ASKED | {"subject": "b"}, "refused"),
+                                (self.ASKED | {"tool": "other"}, "refused")):
+            before = len(self.rows())
+            self.assertEqual(self.send(json.dumps(asked))[0], 200)
+            (row,) = self.rows()[before:]
+            self.assertEqual({k: row[k] for k in ("company", "subject", "server", "tool", "decision")},
+                             {k: asked[k] for k in ("company", "subject", "server", "tool")} | {"decision": decision})
+        self.send(json.dumps(self.ASKED | {"method": "tools/list", "tool": ""}))
+        self.assertEqual(len(self.rows()), 3)
+
+    def test_a_call_that_cannot_be_recorded_is_refused_and_listing_is_not(self):
+        def full(handle):
+            raise OSError(28, "full")
+
+        good, self.server.trail.sync = self.server.trail.sync, full
+        self.assertEqual(self.send(json.dumps(self.ASKED)), (503, b""))
+        self.assertEqual(self.send(None, "GET", "/readyz"), (503, b""))
+        self.assertEqual(self.send(json.dumps(self.ASKED | {"method": "tools/list", "tool": ""}))[0], 200)
+        self.server.trail.sync = good
+        self.assertEqual(self.send(json.dumps(self.ASKED))[0], 200)
+        self.assertEqual(self.send(None, "GET", "/readyz"), (200, b""))
+        self.assertEqual(len(self.rows()), 1)
+
     def test_malformed_questions_are_refused_without_detail(self):
         for body in ("", "[]", "nonsense", "[" * 5000, json.dumps(self.ASKED | {"more": "x"}),
                      json.dumps(self.ASKED | {"company": None}), json.dumps(self.ASKED | {"server": "a b"}),
-                     json.dumps(self.ASKED | {"tool": ""}), json.dumps({"server": "inventory"})):
+                     json.dumps(self.ASKED | {"tool": ""}), json.dumps(self.ASKED | {"tool": "x" * 257}),
+                     json.dumps(self.ASKED | {"subject": "x" * 257}), json.dumps({"server": "inventory"})):
             with self.subTest(body[:40]):
                 self.assertEqual(self.send(body), (400, b""))
         self.assertEqual(self.send(json.dumps(self.ASKED), path="/other"), (404, b""))
-        self.assertEqual(self.send("x" * 20_000), (400, b""))
+        # Only announced: the service answers without reading it, and unread bytes can reset the connection.
+        self.assertEqual(self.send(None, **{"Content-Length": "20000"}), (400, b""))
 
     def test_readiness_follows_the_directory(self):
         self.assertEqual(self.send(None, "GET", "/readyz"), (200, b""))
         self.directory.max_age = -1
         self.assertEqual(self.send(None, "GET", "/readyz"), (503, b""))
         self.assertEqual(self.send(json.dumps(self.ASKED)), (503, b""))
+        self.assertEqual(self.rows()[-1]["decision"], "refused")
         self.assertEqual(self.send(None, "GET", "/livez"), (200, b""))
 
     def test_invalid_rules_close_the_running_service_at_the_next_read(self):
@@ -432,6 +466,7 @@ class ServiceTest(unittest.TestCase):
         self.directory.refresh()
         self.assertEqual(self.send(None, "GET", "/readyz"), (503, b""))
         self.assertEqual(self.send(json.dumps(self.ASKED)), (503, b""))
+        self.assertEqual([r["decision"] for r in self.rows()], ["allowed", "refused"])
 
     def test_an_unforeseen_failure_is_logged_without_the_question(self):
         said = []
@@ -446,10 +481,12 @@ class ServiceTest(unittest.TestCase):
                               env={k: v for k, v in os.environ.items() if not k.startswith("ACCESS_")})
         self.assertEqual((done.returncode, done.stdout), (1, ""))
         self.assertIn("ACCESS_IDENTITY_URL", done.stderr)
+        audit = Path(self.enterContext(tempfile.TemporaryDirectory()))
         with socket.create_server(("127.0.0.1", 0)) as s:
             port = s.getsockname()[1]
         env = dict(os.environ, ACCESS_IDENTITY_URL="http://127.0.0.1:9", ACCESS_REALM="mcp", ACCESS_CLIENT="reader",
-                   ACCESS_SECRET_FILE="none", ACCESS_RULES="none", ACCESS_PORT=str(port), ACCESS_ADDRESS="127.0.0.1")
+                   ACCESS_SECRET_FILE="none", ACCESS_RULES="none", ACCESS_PORT=str(port), ACCESS_ADDRESS="127.0.0.1",
+                   ACCESS_AUDIT=str(audit), ACCESS_AUDIT_DAYS="30")
         with subprocess.Popen([sys.executable, "-IB", str(PROGRAM)], env=env, stdout=subprocess.PIPE, text=True) as p:
             try:
                 self.assertEqual(json.loads(p.stdout.readline())["state"], "failing")
@@ -459,6 +496,10 @@ class ServiceTest(unittest.TestCase):
                 self.connection.close()
             finally:
                 p.terminate()
+        (audit / "9999-01-01.jsonl").write_text("{}\n", encoding="utf-8")
+        done = subprocess.run([sys.executable, "-IB", str(PROGRAM)], capture_output=True, text=True, timeout=20, env=env)
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertIn("audit trail: 9999-01-01.jsonl line 1", done.stderr)
 
 
 if __name__ == "__main__":
