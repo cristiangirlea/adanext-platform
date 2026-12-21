@@ -19,7 +19,7 @@ alerting rules and sends the alerts to the [alerts](../alerts/) module's Alertma
   - It evaluates every rule file in `/etc/prometheus-rules/` once a minute and reloads them when
     they change, without a restart. Each module with rules ships them in a ConfigMap
     `rules-<module>` in this namespace; the StatefulSet projects each one it knows of, all
-    optional: `rules-alerts` and `rules-telemetry` ([decision 0013](../../docs/decisions/0013-alerting-rules-in-the-metrics-store.md)).
+    optional: `rules-access`, `rules-alerts` and `rules-telemetry` ([decision 0013](../../docs/decisions/0013-alerting-rules-in-the-metrics-store.md)).
     A module that adds rules adds its ConfigMap's name to that list in the same change.
   - It sends alerts to Alertmanager at `alertmanager.alerts.svc:9093`, found by name: no role
     needed, and no target while the alerts module is not installed.

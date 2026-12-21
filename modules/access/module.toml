@@ -1,6 +1,6 @@
 name = "access"
 description = "The tool access decision: the gateway asks it before each request to a protected server, and it answers from the realm's current users and groups and the operator's rules."
-needs = ["identity", "gateway"]
+needs = ["identity", "gateway", "metrics"]
 provides = ["tool-access"]
 values = []
 profiles = ["local"]

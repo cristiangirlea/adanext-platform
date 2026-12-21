@@ -29,7 +29,8 @@ HEALTH_CHECK = importlib.util.module_from_spec(_HSPEC)
 _HSPEC.loader.exec_module(HEALTH_CHECK)
 # Each health job's store Service (namespace, name, port); None for the collector itself.
 HEALTH_SERVICES = {"collector": None, "metrics-store": ("metrics", "prometheus", 9090), "trace-store-volume": ("traces", "tempo", 9100),
-                   "log-store": ("logs", "loki", 3100), "trace-store": ("traces", "tempo", 3101)}
+                   "log-store": ("logs", "loki", 3100), "trace-store": ("traces", "tempo", 3101),
+                   "access": ("access", "access-metrics", 9090)}
 SECRETS = "transform/secrets"
 # The guard's patterns, exactly as collector.json holds them (character classes, no escapes). A key
 # that ends in "token" also matches with what was flattened below it ("token.0", "token.value").
@@ -496,7 +497,8 @@ class RenderTest(unittest.TestCase):
         out = {}
         for name, module in (("telemetry", TELEMETRY), ("metrics", METRICS), ("traces", TRACES), ("logs", LOGS),
                              ("gateway", os.path.join(ROOT, "modules", "gateway")),
-                             ("ratelimit", os.path.join(ROOT, "modules", "ratelimit"))):
+                             ("ratelimit", os.path.join(ROOT, "modules", "ratelimit")),
+                             ("access", os.path.join(ROOT, "modules", "access"))):
             r = subprocess.run(["kubectl", "kustomize", os.path.join(module, "profiles", "local")],
                                capture_output=True, text=True, timeout=120)
             if r.returncode != 0:
@@ -516,16 +518,16 @@ class RenderTest(unittest.TestCase):
             if service is None:
                 continue
             namespace, name, port = service
-            module = {"metrics": "metrics", "logs": "logs", "traces": "traces"}[namespace]
+            workload = "access" if namespace == "access" else name
             with self.subTest(job=job):
                 # By DNS name only: no role to list anything, and no target where the module is absent.
                 self.assertEqual(jobs[job]["dns_sd_configs"],
                                  [{"names": [f"{name}.{namespace}.svc"], "type": "A", "port": port, "refresh_interval": "30s"}])
                 self.assertNotIn("kubernetes_sd_configs", jobs[job])
-                svc = self.one(module, "Service", name)
+                svc = self.one(namespace, "Service", name)
                 self.assertIn(f"\n  namespace: {namespace}\n", svc)
                 self.assertRegex(svc, rf"\n  - name: \S+\n    port: {port}\n")
-                policy = self.one(module, "NetworkPolicy", name)
+                policy = self.one(namespace, "NetworkPolicy", workload)
                 self.assertRegex(policy, r"kubernetes.io/metadata.name: telemetry\n\s+podSelector:\n\s+matchLabels:\n\s+app: otel-collector")
                 self.assertIn(f"port: {port}\n", policy)
 

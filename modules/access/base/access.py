@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import sys
 import threading
@@ -381,15 +382,40 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 128
 
-    def __init__(self, address, directory, records):
+    def __init__(self, address, directory, records, handler=Handler):
         self.directory, self.trail = directory, records
-        super().__init__(address, Handler)
+        super().__init__(address, handler)
 
     def handle_error(self, request, client_address):
         # The kind only: a traceback could carry a caller's details. A closed connection is routine.
         error = sys.exception()
         if not isinstance(error, (ConnectionError, TimeoutError)):
             say(event="request", state="failed", reason=type(error).__name__)
+
+
+class Metrics(BaseHTTPRequestHandler):
+    """The audit volume for the telemetry module, on a port of its own: no user, company or tool."""
+    timeout = 10
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if self.path != "/metrics":
+            return self.send_error(404)
+        try:
+            disk = shutil.disk_usage(self.server.trail.folder)
+            space = {"access_audit_free_bytes": disk.free, "access_audit_size_bytes": disk.total}
+        except OSError:
+            # Unknown, not zero: AccessAuditVolumeUnmeasured fires on the missing series.
+            space = {}
+        values = {"access_audit_healthy": int(self.server.trail.healthy()), **space}
+        body = "".join(f"# TYPE {name} gauge\n{name} {value}\n" for name, value in values.items()).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; version=0.0.4")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
 
 def say(**event):
@@ -402,8 +428,8 @@ def main(environment=os.environ):
                       environment["ACCESS_SECRET_FILE"])
         directory = Directory(realm, environment["ACCESS_RULES"], say)
         records = trail.Trail(environment["ACCESS_AUDIT"], int(environment["ACCESS_AUDIT_DAYS"]), say)
-        server = Server((environment.get("ACCESS_ADDRESS", "0.0.0.0"), int(environment["ACCESS_PORT"])), directory,
-                        records)
+        address = environment.get("ACCESS_ADDRESS", "0.0.0.0")
+        ports = int(environment["ACCESS_PORT"]), int(environment["ACCESS_METRICS_PORT"])
     except (KeyError, ValueError) as error:
         print(f"access: set {error}" if isinstance(error, KeyError) else f"access: {error}", file=sys.stderr)
         return 1
@@ -411,7 +437,19 @@ def main(environment=os.environ):
         # Going on would hide the damage under new records.
         print(f"access: audit trail: {error if isinstance(error, trail.Damaged) else 'cannot be used'}", file=sys.stderr)
         return 1
+    servers = []
+    for port, handler in zip(ports, (Handler, Metrics)):
+        try:
+            servers.append(Server((address, port), directory, records, handler))
+        except OSError as error:
+            print(f"access: cannot listen on port {port}: {error.strerror}", file=sys.stderr)
+            for opened in servers:
+                opened.server_close()
+            records.close()
+            return 1
+    server, metrics = servers
     threading.Thread(target=directory.run, daemon=True).start()
+    threading.Thread(target=metrics.serve_forever, daemon=True).start()
 
     def finish(*_):
         directory.stop.set()

@@ -74,6 +74,7 @@ spec:
         - name: rules
           projected:
             sources:
+              - configMap: {name: rules-access, optional: true}
               - configMap: {name: rules-alerts, optional: true}
               - configMap: {name: rules-telemetry, optional: true}
   volumeClaimTemplates:

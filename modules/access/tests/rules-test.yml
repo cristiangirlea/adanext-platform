@@ -1,0 +1,184 @@
+# Unit tests for the access module's rules (base/rules.json), run by `make rules`. Without the module
+# its rules are not installed either, so no case covers its absence.
+rule_files:
+  - ../base/rules.json
+evaluation_interval: 1m
+tests:
+  # The access service: one volume at exactly four fifths, one just under, one replica that cannot write.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="127.0.0.1:8888"}'
+        values: '1x15'
+      - series: 'up{job="access", instance="10.42.0.50:9090"}'
+        values: '1x15'
+      - series: 'up{job="access", instance="10.42.1.50:9090"}'
+        values: '1x15'
+      - series: 'access_audit_free_bytes{job="access", instance="10.42.0.50:9090"}'
+        values: '2000000000x15'
+      - series: 'access_audit_size_bytes{job="access", instance="10.42.0.50:9090"}'
+        values: '10000000000x15'
+      - series: 'access_audit_free_bytes{job="access", instance="10.42.1.50:9090"}'
+        values: '2010000000x15'
+      - series: 'access_audit_size_bytes{job="access", instance="10.42.1.50:9090"}'
+        values: '10000000000x15'
+      - series: 'access_audit_healthy{job="access", instance="10.42.0.50:9090"}'
+        values: '1x15'
+      - series: 'access_audit_healthy{job="access", instance="10.42.1.50:9090"}'
+        values: '1 1 0x13'
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: AccessAuditVolumeNearlyFull
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: AccessAuditVolumeNearlyFull
+        exp_alerts:
+          - exp_labels: {severity: warning, job: access, instance: "10.42.0.50:9090"}
+            exp_annotations:
+              summary: "An audit volume of the access service has a fifth of its space left, or less."
+              description: "The filesystem under the audit volume of 10.42.0.50:9090 is 80% full. Once it is full, that replica refuses every call to a protected server. Where the storage class does not hold a volume's size (k3d), this is the node's disk."
+      - eval_time: 3m
+        alertname: AccessAuditFailing
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: AccessAuditFailing
+        exp_alerts:
+          - exp_labels: {severity: critical, job: access, instance: "10.42.1.50:9090"}
+            exp_annotations:
+              summary: "A replica of the access service cannot save audit records."
+              description: "For 2 minutes 10.42.1.50:9090 has not been able to write its audit trail, so it refuses calls to protected servers. Its log names the reason. When no other replica can write either, those servers are closed."
+      - eval_time: 15m
+        alertname: AccessReplicasMissing
+        exp_alerts: []
+  # A replaced pod has a new address and the same nearly full volume: the warning is back within minutes.
+  - interval: 1m
+    input_series:
+      - series: 'access_audit_free_bytes{job="access", instance="10.42.0.50:9090"}'
+        values: '1500000000x3 stale'
+      - series: 'access_audit_size_bytes{job="access", instance="10.42.0.50:9090"}'
+        values: '10000000000x3 stale'
+      - series: 'access_audit_free_bytes{job="access", instance="10.42.2.50:9090"}'
+        values: '_x4 1500000000x10'
+      - series: 'access_audit_size_bytes{job="access", instance="10.42.2.50:9090"}'
+        values: '_x4 10000000000x10'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: AccessAuditVolumeNearlyFull
+        exp_alerts:
+          - exp_labels: {severity: warning, job: access, instance: "10.42.2.50:9090"}
+            exp_annotations:
+              summary: "An audit volume of the access service has a fifth of its space left, or less."
+              description: "The filesystem under the audit volume of 10.42.2.50:9090 is 85% full. Once it is full, that replica refuses every call to a protected server. Where the storage class does not hold a volume's size (k3d), this is the node's disk."
+  # A replica that can neither write nor read its space raises both alerts.
+  - interval: 1m
+    input_series:
+      - series: 'access_audit_healthy{job="access", instance="10.42.1.50:9090"}'
+        values: '0x15'
+    promql_expr_test:
+      - expr: count by (alertname, instance) (ALERTS{alertstate="firing", alertname=~"AccessAudit.*"})
+        eval_time: 12m
+        exp_samples:
+          - {labels: '{alertname="AccessAuditFailing", instance="10.42.1.50:9090"}', value: 1}
+          - {labels: '{alertname="AccessAuditVolumeUnmeasured", instance="10.42.1.50:9090"}', value: 1}
+  # One replica at 15 percent free, another whose space cannot be read.
+  - interval: 1m
+    input_series:
+      - series: 'access_audit_free_bytes{job="access", instance="10.42.0.50:9090"}'
+        values: '1500x15'
+      - series: 'access_audit_size_bytes{job="access", instance="10.42.0.50:9090"}'
+        values: '10000x15'
+      - series: 'access_audit_healthy{job="access", instance="10.42.0.50:9090"}'
+        values: '1x15'
+      - series: 'access_audit_healthy{job="access", instance="10.42.1.50:9090"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: AccessAuditVolumeUnmeasured
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: AccessAuditVolumeUnmeasured
+        exp_alerts:
+          - exp_labels: {severity: warning, job: access, instance: "10.42.1.50:9090"}
+            exp_annotations:
+              summary: "The space of an audit volume of the access service cannot be read."
+              description: "For 10 minutes 10.42.1.50:9090 has answered without the space of its audit volume, so nothing warns before the volume is full. Look at the volume and the node's disk."
+      - eval_time: 11m
+        alertname: AccessAuditVolumeNearlyFull
+        exp_alerts:
+          - exp_labels: {severity: warning, job: access, instance: "10.42.0.50:9090"}
+            exp_annotations:
+              summary: "An audit volume of the access service has a fifth of its space left, or less."
+              description: "The filesystem under the audit volume of 10.42.0.50:9090 is 85% full. Once it is full, that replica refuses every call to a protected server. Where the storage class does not hold a volume's size (k3d), this is the node's disk."
+      - eval_time: 11m
+        alertname: AccessAuditFailing
+        exp_alerts: []
+  # One replica does not answer, then both are gone; a replaced pod's new address changes nothing.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="127.0.0.1:8888"}'
+        values: '1x40'
+      - series: 'up{job="access", instance="10.42.0.50:9090"}'
+        values: '0x20 stale'
+      - series: 'up{job="access", instance="10.42.1.50:9090"}'
+        values: '1x5 stale'
+      - series: 'up{job="access", instance="10.42.1.51:9090"}'
+        values: '_x6 1x14 stale'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: AccessReplicasMissing
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "Fewer replicas of the access service answer than the module runs."
+              description: "Fewer than 2 replicas of the access service have answered for 10 minutes; 1 answer now. At 0, every protected server is closed. A replica does not start on a damaged audit trail; its log says so."
+      - eval_time: 35m
+        alertname: AccessReplicasMissing
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "Fewer replicas of the access service answer than the module runs."
+              description: "Fewer than 2 replicas of the access service have answered for 10 minutes; 0 answer now. At 0, every protected server is closed. A replica does not start on a damaged audit trail; its log says so."
+  # A replica replaced by a pod with another address, and a day without any replica.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="127.0.0.1:8888"}'
+        values: '1x30'
+      - series: 'up{job="access", instance="10.42.0.50:9090"}'
+        values: '1x30'
+      - series: 'up{job="access", instance="10.42.1.50:9090"}'
+        values: '1x10 stale'
+      - series: 'up{job="access", instance="10.42.1.51:9090"}'
+        values: '_x12 1x18'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: AccessReplicasMissing
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: AccessReplicasMissing
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'up{job="collector", instance="127.0.0.1:8888"}'
+        values: '1x1600'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: AccessReplicasMissing
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: AccessReplicasMissing
+        exp_alerts: &none
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "Fewer replicas of the access service answer than the module runs."
+              description: "Fewer than 2 replicas of the access service have answered for 10 minutes; 0 answer now. At 0, every protected server is closed. A replica does not start on a damaged audit trail; its log says so."
+      - eval_time: 1590m
+        alertname: AccessReplicasMissing
+        exp_alerts: *none
+  # Without the collector nothing is known, and the collector's own alert fires.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="access", instance="10.42.0.50:9090"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: AccessReplicasMissing
+        exp_alerts: []

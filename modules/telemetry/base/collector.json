@@ -253,6 +253,33 @@
                 "action": "keep"
               }
             ]
+          },
+          {
+            "job_name": "access",
+            "scrape_interval": "30s",
+            "dns_sd_configs": [
+              {
+                "names": [
+                  "access-metrics.access.svc"
+                ],
+                "type": "A",
+                "port": 9090,
+                "refresh_interval": "30s"
+              }
+            ],
+            "follow_redirects": false,
+            "body_size_limit": "10MB",
+            "sample_limit": 20000,
+            "label_limit": 32,
+            "metric_relabel_configs": [
+              {
+                "source_labels": [
+                  "__name__"
+                ],
+                "regex": "(access_audit_free_bytes|access_audit_size_bytes|access_audit_healthy)(_total|_bucket|_count|_sum)?",
+                "action": "keep"
+              }
+            ]
           }
         ]
       }

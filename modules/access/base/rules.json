@@ -1,0 +1,57 @@
+{
+  "groups": [
+    {
+      "name": "access",
+      "rules": [
+        {
+          "alert": "AccessAuditVolumeNearlyFull",
+          "expr": "1 - (access_audit_free_bytes{job=\"access\"} / access_audit_size_bytes{job=\"access\"} <= 0.2)",
+          "for": "1m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "An audit volume of the access service has a fifth of its space left, or less.",
+            "description": "The filesystem under the audit volume of {{ $labels.instance }} is {{ $value | humanizePercentage }} full. Once it is full, that replica refuses every call to a protected server. Where the storage class does not hold a volume's size (k3d), this is the node's disk."
+          }
+        },
+        {
+          "alert": "AccessAuditVolumeUnmeasured",
+          "expr": "access_audit_healthy{job=\"access\"} unless on (instance) (access_audit_free_bytes{job=\"access\"} and on (instance) access_audit_size_bytes{job=\"access\"})",
+          "for": "10m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "The space of an audit volume of the access service cannot be read.",
+            "description": "For 10 minutes {{ $labels.instance }} has answered without the space of its audit volume, so nothing warns before the volume is full. Look at the volume and the node's disk."
+          }
+        },
+        {
+          "alert": "AccessAuditFailing",
+          "expr": "access_audit_healthy{job=\"access\"} == 0",
+          "for": "2m",
+          "labels": {
+            "severity": "critical"
+          },
+          "annotations": {
+            "summary": "A replica of the access service cannot save audit records.",
+            "description": "For 2 minutes {{ $labels.instance }} has not been able to write its audit trail, so it refuses calls to protected servers. Its log names the reason. When no other replica can write either, those servers are closed."
+          }
+        },
+        {
+          "alert": "AccessReplicasMissing",
+          "expr": "(count(up{job=\"access\"} == 1) or vector(0)) < 2 unless on () absent(up{job=\"collector\"})",
+          "for": "10m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "Fewer replicas of the access service answer than the module runs.",
+            "description": "Fewer than 2 replicas of the access service have answered for 10 minutes; {{ $value }} answer now. At 0, every protected server is closed. A replica does not start on a damaged audit trail; its log says so."
+          }
+        }
+      ]
+    }
+  ]
+}

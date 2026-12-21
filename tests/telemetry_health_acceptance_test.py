@@ -85,6 +85,8 @@ GOOD = [
          grpc_method="ShouldRateLimit"),
     dict(target("ratelimit", "10.42.0.40:9090"), __name__="ratelimit_redis_cmd_time_seconds_bucket", pool="redis_pool",
          le="0.005"),
+    *(dict(target("access", i), __name__=name) for i in ("10.42.0.50:9090", "10.42.1.50:9090")
+      for name in ("up", "access_audit_free_bytes", "access_audit_size_bytes", "access_audit_healthy")),
 ]
 
 
@@ -132,7 +134,7 @@ class Store:
     but has no recent sample for. A series' value is 1 (0 for a job in `down`) unless its `_value`
     says otherwise."""
 
-    def __init__(self, data, down=(), stale=(), status=200):
+    def __init__(self, data, down=(), stale=(), status=200, rules=("access",)):
         store = self
         self.data, self.down, self.stale, self.status = data, set(down), set(stale), status
 
@@ -146,6 +148,8 @@ class Store:
                              for s in store.data if matches(query["query"][0], s)
                              and s["__name__"] not in store.stale]
                     data = {"resultType": "vector", "result": found}
+                elif url.path == "/api/v1/rules":
+                    data = {"groups": [{} if name is None else {"name": name} for name in rules]}
                 else:
                     data = [s for s in store.data if matches(query["match[]"][0], s)]
                 body = json.dumps({"status": "success", "data": data}).encode()
@@ -191,7 +195,31 @@ class HealthAcceptanceTest(unittest.TestCase):
         code, text = self.run_against(GOOD)
         self.assertEqual(code, 0, text)
         self.assertIn("PASS collector, metrics-store, log-store, trace-store, trace-store-volume, identity, "
-                      "identity-database, ratelimit", text)
+                      "identity-database, ratelimit, access", text)
+
+    def test_the_access_module_may_be_absent_but_not_unhealthy(self):
+        rest = [s for s in GOOD if s["job"] != "access"]
+        mine = [s for s in GOOD if s["job"] == "access"]
+        code, text = self.run_against(rest, rules=("identity",))
+        self.assertEqual(code, 0, text)
+        passed, skipped = text.strip().splitlines()
+        self.assertNotIn("access", passed)
+        self.assertEqual(skipped, "SKIP access: the module is not installed")
+        for name in (None, "", ["access"]):
+            code, text = self.run_against(rest, rules=("identity", name))
+            self.assertEqual(code, 1)
+            self.assertIn("unexpected answer for the rules", text)
+        # Installed, by its rules, with no replica to scrape.
+        code, text = self.run_against(rest)
+        self.assertEqual(code, 1)
+        self.assertIn("access: no current sample", text)
+        code, text = self.run_against(rest + [s for s in mine if s["instance"] == "10.42.0.50:9090"])
+        self.assertEqual(code, 1)
+        self.assertIn("access: 1 of its 2 replicas scraped", text)
+        code, text = self.run_against(rest + [
+            dict(s, _value="0") if s["__name__"] == "access_audit_healthy" else s for s in mine])
+        self.assertEqual(code, 1)
+        self.assertIn("access: access_audit_healthy is 0", text)
 
     def test_the_store_s_own_alert_series_are_not_a_job_s_metrics(self):
         # A firing or pending alert on a health job is stored as ALERTS with that job's label.

@@ -89,7 +89,7 @@ EXPECTED = {
                 LOKI + ("TCP", 3100), TEMPO + ("TCP", 4317), TEMPO + ("TCP", 3101), TEMPO + ("TCP", 9100),
                 ("keycloak", "Deployment", "keycloak", "TCP", 9000), DATABASE + ("TCP", 9187),
                 DATABASE_STANDBY + ("TCP", 9187),
-                RATELIMIT + ("TCP", 9090)},
+                RATELIMIT + ("TCP", 9090), ACCESS + ("TCP", 9090)},
     KEYCLOAK: {DNS + ("UDP", 53), DNS + ("TCP", 53), KEYCLOAK + ("TCP", 8080), KEYCLOAK + ("TCP", 7800),
                KEYCLOAK + ("TCP", 57800), DATABASE + ("TCP", 5432), DATABASE_STANDBY + ("TCP", 5432),
                OUTSIDE + ("TCP", 443)},
@@ -372,7 +372,7 @@ class EgressTest(unittest.TestCase):
             parts = urlsplit(url if "://" in url else "grpc://" + url)
             addresses.append((parts.hostname, parts.port))
         # Eight jobs found by name and three exporters.
-        self.assertEqual(len(addresses), 11)
+        self.assertEqual(len(addresses), 12)
         for host, port in addresses:
             with self.subTest(address=f"{host}:{port}"):
                 service, namespace, suffix = host.split(".")

@@ -203,14 +203,21 @@ class PolicyTest(unittest.TestCase):
 
 
 class ManifestTest(unittest.TestCase):
-    def test_only_the_gateway_asks(self):
+    def test_only_the_gateway_asks_and_only_the_collector_reads_the_metrics(self):
         docs = rendered.render(os.path.join(ROOT, "modules", "access", "profiles", "local"))
         network = rendered.find(docs, "NetworkPolicy", "access", "access")["spec"]
         self.assertEqual(network["podSelector"], {"matchLabels": {"app": "access"}})
         self.assertEqual(network["ingress"], [{"from": [{
             "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "agentgateway-system"}},
             "podSelector": {"matchLabels": {"gateway.networking.k8s.io/gateway-name": "agentgateway-proxy"}}}],
-            "ports": [{"protocol": "TCP", "port": 8080}]}])
+            "ports": [{"protocol": "TCP", "port": 8080}]}, {"from": [{
+                "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "telemetry"}},
+                "podSelector": {"matchLabels": {"app": "otel-collector"}}}],
+                "ports": [{"protocol": "TCP", "port": 9090}]}])
+        # A full volume makes a replica unready, and its alert must still see it.
+        service = rendered.find(docs, "Service", "access-metrics", "access")["spec"]
+        self.assertIs(service["publishNotReadyAddresses"], True)
+        self.assertEqual(service["clusterIP"], "None")
 
     def test_the_mounted_program_is_the_tested_one(self):
         docs = rendered.render(os.path.join(ROOT, "modules", "access", "profiles", "local"))
