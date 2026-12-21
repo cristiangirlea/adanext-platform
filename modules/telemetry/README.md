@@ -59,7 +59,7 @@ It needs the gateway and the three stores. Settings written before the log store
       always has a target once the service is ready.
     - `access`: each replica of the access module's service, ready or not
       (`access-metrics.access.svc:9090`, headless): the free and total space of its audit volume and
-      whether it can save records. Without that module the job has no target.
+      whether it can save records and, once set up, when its copies outside the cluster were complete. Without that module the job has no target.
 
     Each job keeps only the metric families written out in its allow-list (in `collector.json`):
     the component's health, never a prefix that would let a new metric in unseen, and none with

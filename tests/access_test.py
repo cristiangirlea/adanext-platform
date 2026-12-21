@@ -450,6 +450,14 @@ class ServiceTest(unittest.TestCase):
         with socket.create_connection(("127.0.0.1", server.server_port)) as slow:
             slow.sendall(b"GET /metrics HTTP/1.1\r\n")
             self.assertEqual((ask()[0], self.send(None, "GET", "/readyz")[0]), (200, 503))
+        # Copies outside the cluster: nothing until they are set up, then the last complete one.
+        self.assertNotIn("access_audit_copied_seconds", ask()[1])
+        (self.records / "copied").mkdir()
+        state = self.records / "copied" / "state.json"
+        for text, value in (('{"asked": 1700000000.9, "caught_up": null}', 1700000000),
+                            ('{"asked": 1700000000, "caught_up": 1700000900}', 1700000900), ("{", 0), ("[]", 0)):
+            state.write_text(text, encoding="utf-8")
+            self.assertIn(f"access_audit_copied_seconds {value}\n", ask()[1])
         # Neither port answers the other's questions.
         self.assertEqual(ask("/readyz")[0], 404)
         self.assertEqual(ask("/v1/decision", "POST")[0], 501)
@@ -545,6 +553,7 @@ class ServiceTest(unittest.TestCase):
                 with closing(HTTPConnection("127.0.0.1", metrics, timeout=5)) as c:
                     c.request("GET", "/metrics")
                     self.assertIn(b"access_audit_healthy 1\n", c.getresponse().read())
+                self.assertTrue((audit / "copied").is_dir())
             finally:
                 p.terminate()
         threads = threading.active_count()

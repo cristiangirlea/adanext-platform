@@ -182,3 +182,66 @@ tests:
       - eval_time: 15m
         alertname: AccessReplicasMissing
         exp_alerts: []
+  # Copies outside the cluster: two hours are allowed, for each replica by itself; a new copy ends the
+  # alert, and a time from the future is no copy. A replica without the series was never set up.
+  - interval: 1m
+    input_series:
+      - series: 'access_audit_copied_seconds{job="access", instance="10.42.0.50:9090"}'
+        values: '0x140 8400x20 90000x40'
+      - series: 'access_audit_copied_seconds{job="access", instance="10.42.1.50:9090"}'
+        values: '0+60x200'
+    alert_rule_test:
+      - eval_time: 125m
+        alertname: AccessAuditCopyOverdue
+        exp_alerts: []
+      - eval_time: 135m
+        alertname: AccessAuditCopyOverdue
+        exp_alerts:
+          - exp_labels: {severity: warning, job: access, instance: "10.42.0.50:9090"}
+            exp_annotations:
+              summary: "Audit records of the access service are not copied outside the cluster."
+              description: "For 2 hours or more the copies of 10.42.0.50:9090 have not held every record, or their time cannot be read or lies in the future. If no copy ever arrived, the time counts from when copying was set up. Look at the jobs of the CronJobs access-copy-0 and access-copy-1 in namespace access."
+      - eval_time: 150m
+        alertname: AccessAuditCopyOverdue
+        exp_alerts: []
+      - eval_time: 175m
+        alertname: AccessAuditCopyOverdue
+        exp_alerts:
+          - exp_labels: {severity: warning, job: access, instance: "10.42.0.50:9090"}
+            exp_annotations:
+              summary: "Audit records of the access service are not copied outside the cluster."
+              description: "For 2 hours or more the copies of 10.42.0.50:9090 have not held every record, or their time cannot be read or lies in the future. If no copy ever arrived, the time counts from when copying was set up. Look at the jobs of the CronJobs access-copy-0 and access-copy-1 in namespace access."
+  # A replica that never began to copy has no time at all; it shows beside one that did. When none did,
+  # copies were never set up.
+  - interval: 1m
+    input_series:
+      - series: 'access_audit_healthy{job="access", instance="10.42.0.50:9090"}'
+        values: '1x200'
+      - series: 'access_audit_healthy{job="access", instance="10.42.1.50:9090"}'
+        values: '1x200'
+      - series: 'access_audit_copied_seconds{job="access", instance="10.42.0.50:9090"}'
+        values: '_x30 1800+60x170'
+      - series: 'access_audit_copied_seconds{job="access", instance="10.42.1.50:9090"}'
+        values: '_x120 7200+60x80'
+    alert_rule_test:
+      - eval_time: 85m
+        alertname: AccessAuditCopyMissing
+        exp_alerts: []
+      - eval_time: 95m
+        alertname: AccessAuditCopyMissing
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "A replica of the access service never began to copy its audit records."
+              description: "For an hour 2 replicas of the access service have answered and fewer of them say when their audit records were copied, so the job of the others never ran. Look at the jobs of the CronJobs access-copy-0 and access-copy-1 in namespace access."
+      - eval_time: 125m
+        alertname: AccessAuditCopyMissing
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'access_audit_healthy{job="access", instance="10.42.0.50:9090"}'
+        values: '1x200'
+    alert_rule_test:
+      - eval_time: 180m
+        alertname: AccessAuditCopyMissing
+        exp_alerts: []

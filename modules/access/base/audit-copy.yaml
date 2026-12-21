@@ -1,0 +1,279 @@
+# Encrypted copies of the audit records outside the cluster (audit_copy.py, decision 0029). Each replica's
+# volume can only be read where that replica runs, so each has a job of its own; the two differ in the
+# replica's number only. They do nothing until the operator's Secret access-audit-copy exists
+# (README.md, "Copies outside the cluster").
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: access-copy-0
+  namespace: access
+spec:
+  # The alert AccessAuditCopyOverdue allows two hours without a complete copy.
+  schedule: "*/15 * * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      # The next run is the next try.
+      backoffLimit: 0
+      activeDeadlineSeconds: 1800
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          labels:
+            # Not the service's label: its Service, budget and policy must not select this pod.
+            app: access-copy
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          affinity:
+            podAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                - topologyKey: kubernetes.io/hostname
+                  labelSelector:
+                    matchLabels:
+                      statefulset.kubernetes.io/pod-name: access-0
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+            # The volume is in use by the replica: no walk over its files at each start.
+            fsGroupChangePolicy: OnRootMismatch
+            seccompProfile:
+              type: RuntimeDefault
+          # No container has both readable records and the destination's credentials.
+          initContainers:
+            - name: seal
+              image: &python docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+              command: [python, -IB, /program/audit_copy.py, seal]
+              env: &folders
+                - {name: COPY_AUDIT, value: /audit}
+                - {name: COPY_STATE, value: /state}
+                - {name: COPY_CONFIG, value: /recipient}
+                - {name: COPY_SEALED, value: /sealed}
+              resources: &resources
+                requests: {cpu: 10m, memory: 64Mi}
+                limits: {memory: 512Mi}
+              securityContext: &closed
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              volumeMounts:
+                - {name: program, mountPath: /program, readOnly: true}
+                - {name: recipient, mountPath: /recipient, readOnly: true}
+                - {name: audit, mountPath: /audit, readOnly: true}
+                - {name: audit, mountPath: /state, subPath: copied}
+                - {name: sealed, mountPath: /sealed}
+            - name: copy
+              image: rclone/rclone:1.76.1@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9f25768166134
+              command: [sh, /program/audit-upload.sh]
+              env:
+                - {name: COPY_CONFIG, value: /destination}
+                - {name: COPY_SEALED, value: /sealed}
+                - {name: COPY_REPLICA, value: access-0}
+                - {name: HOME, value: /nowhere}
+                - {name: GOMEMLIMIT, value: 200MiB}
+              resources:
+                requests: {cpu: 10m, memory: 64Mi}
+                limits: {memory: 256Mi}
+              securityContext: *closed
+              volumeMounts:
+                - {name: program, mountPath: /program, readOnly: true}
+                - {name: destination, mountPath: /destination, readOnly: true}
+                - {name: sealed, mountPath: /sealed, readOnly: true}
+          containers:
+            - name: record
+              image: *python
+              command: [python, -IB, /program/audit_copy.py, record]
+              env: *folders
+              resources: *resources
+              securityContext: *closed
+              volumeMounts:
+                - {name: program, mountPath: /program, readOnly: true}
+                - {name: audit, mountPath: /state, subPath: copied}
+                - {name: sealed, mountPath: /sealed, readOnly: true}
+          volumes:
+            - name: program
+              configMap:
+                name: access-copy-program
+            - name: audit
+              persistentVolumeClaim:
+                claimName: audit-access-0
+            - name: sealed
+              emptyDir:
+                sizeLimit: 512Mi
+            # The Secret is the operator's and optional. The step that sees records gets only the keys without
+            # credentials; the upload sees all of it, so it notices a misspelled one.
+            - name: recipient
+              secret:
+                secretName: access-audit-copy
+                optional: true
+                defaultMode: 0440
+                items:
+                  - {key: recipient.pem, path: recipient.pem}
+                  - {key: destination, path: destination}
+            - name: destination
+              secret:
+                secretName: access-audit-copy
+                optional: true
+                defaultMode: 0440
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: access-copy-1
+  namespace: access
+spec:
+  # The alert AccessAuditCopyOverdue allows two hours without a complete copy.
+  schedule: "*/15 * * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      # The next run is the next try.
+      backoffLimit: 0
+      activeDeadlineSeconds: 1800
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          labels:
+            # Not the service's label: its Service, budget and policy must not select this pod.
+            app: access-copy
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          affinity:
+            podAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                - topologyKey: kubernetes.io/hostname
+                  labelSelector:
+                    matchLabels:
+                      statefulset.kubernetes.io/pod-name: access-1
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+            # The volume is in use by the replica: no walk over its files at each start.
+            fsGroupChangePolicy: OnRootMismatch
+            seccompProfile:
+              type: RuntimeDefault
+          # No container has both readable records and the destination's credentials.
+          initContainers:
+            - name: seal
+              image: &python docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+              command: [python, -IB, /program/audit_copy.py, seal]
+              env: &folders
+                - {name: COPY_AUDIT, value: /audit}
+                - {name: COPY_STATE, value: /state}
+                - {name: COPY_CONFIG, value: /recipient}
+                - {name: COPY_SEALED, value: /sealed}
+              resources: &resources
+                requests: {cpu: 10m, memory: 64Mi}
+                limits: {memory: 512Mi}
+              securityContext: &closed
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              volumeMounts:
+                - {name: program, mountPath: /program, readOnly: true}
+                - {name: recipient, mountPath: /recipient, readOnly: true}
+                - {name: audit, mountPath: /audit, readOnly: true}
+                - {name: audit, mountPath: /state, subPath: copied}
+                - {name: sealed, mountPath: /sealed}
+            - name: copy
+              image: rclone/rclone:1.76.1@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9f25768166134
+              command: [sh, /program/audit-upload.sh]
+              env:
+                - {name: COPY_CONFIG, value: /destination}
+                - {name: COPY_SEALED, value: /sealed}
+                - {name: COPY_REPLICA, value: access-1}
+                - {name: HOME, value: /nowhere}
+                - {name: GOMEMLIMIT, value: 200MiB}
+              resources:
+                requests: {cpu: 10m, memory: 64Mi}
+                limits: {memory: 256Mi}
+              securityContext: *closed
+              volumeMounts:
+                - {name: program, mountPath: /program, readOnly: true}
+                - {name: destination, mountPath: /destination, readOnly: true}
+                - {name: sealed, mountPath: /sealed, readOnly: true}
+          containers:
+            - name: record
+              image: *python
+              command: [python, -IB, /program/audit_copy.py, record]
+              env: *folders
+              resources: *resources
+              securityContext: *closed
+              volumeMounts:
+                - {name: program, mountPath: /program, readOnly: true}
+                - {name: audit, mountPath: /state, subPath: copied}
+                - {name: sealed, mountPath: /sealed, readOnly: true}
+          volumes:
+            - name: program
+              configMap:
+                name: access-copy-program
+            - name: audit
+              persistentVolumeClaim:
+                claimName: audit-access-1
+            - name: sealed
+              emptyDir:
+                sizeLimit: 512Mi
+            # The Secret is the operator's and optional. The step that sees records gets only the keys without
+            # credentials; the upload sees all of it, so it notices a misspelled one.
+            - name: recipient
+              secret:
+                secretName: access-audit-copy
+                optional: true
+                defaultMode: 0440
+                items:
+                  - {key: recipient.pem, path: recipient.pem}
+                  - {key: destination, path: destination}
+            - name: destination
+              secret:
+                secretName: access-audit-copy
+                optional: true
+                defaultMode: 0440
+---
+# Nothing reaches the pods. They reach the cluster's DNS and, for the destination, TCP 443 on any address
+# outside the private, shared, loopback and link-local ranges (decision 0019).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: access-copy
+  namespace: access
+spec:
+  podSelector:
+    matchLabels:
+      app: access-copy
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16]
+        - ipBlock:
+            cidr: "::/0"
+            except: ["::1/128", "fc00::/8", "fd00::/9", "fd80::/9", "fe80::/10"]
+      ports:
+        - {protocol: TCP, port: 443}

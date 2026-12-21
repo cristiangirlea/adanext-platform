@@ -108,7 +108,8 @@ FAMILIES = {
         "ratelimit_redis_pool_cx_local_close_error",
     ],
     # The access service: the space of its audit volume and whether it takes records.
-    "access": ["access_audit_free_bytes", "access_audit_size_bytes", "access_audit_healthy"],
+    # When its copies outside the cluster were complete is there only once they are set up.
+    "access": ["access_audit_free_bytes", "access_audit_size_bytes", "access_audit_healthy", "access_audit_copied_seconds"],
 }
 SUFFIXES = "(_total|_bucket|_count|_sum)?"
 # The label keys these families carry: their builds, the parts of a component they count (a

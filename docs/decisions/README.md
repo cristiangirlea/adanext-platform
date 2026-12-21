@@ -33,3 +33,4 @@ it. A decision is changed by a new record that supersedes the old one, never by 
 | [0026](0026-tool-access-decided-from-a-synced-directory.md) | Decide each tool request from a synced directory, in one answer for listing and calling | Accepted |
 | [0027](0027-audit-record-before-the-call.md) | Save an audit record to disk before a tool call goes on | Accepted |
 | [0028](0028-encrypted-backup-copies-outside-the-cluster.md) | Copy the identity backups outside the cluster, encrypted for a key the cluster does not hold | Accepted |
+| [0029](0029-audit-copies-outside-the-cluster.md) | Copy the audit records outside the cluster every 15 minutes, checked and encrypted | Accepted |

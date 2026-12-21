@@ -50,6 +50,30 @@
             "summary": "Fewer replicas of the access service answer than the module runs.",
             "description": "Fewer than 2 replicas of the access service have answered for 10 minutes; {{ $value }} answer now. At 0, every protected server is closed. A replica does not start on a damaged audit trail; its log says so."
           }
+        },
+        {
+          "alert": "AccessAuditCopyOverdue",
+          "expr": "time() - access_audit_copied_seconds{job=\"access\"} > 7200 or access_audit_copied_seconds{job=\"access\"} - time() > 300",
+          "for": "10m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "Audit records of the access service are not copied outside the cluster.",
+            "description": "For 2 hours or more the copies of {{ $labels.instance }} have not held every record, or their time cannot be read or lies in the future. If no copy ever arrived, the time counts from when copying was set up. Look at the jobs of the CronJobs access-copy-0 and access-copy-1 in namespace access."
+          }
+        },
+        {
+          "alert": "AccessAuditCopyMissing",
+          "expr": "count(access_audit_healthy{job=\"access\"}) > count(access_audit_copied_seconds{job=\"access\"})",
+          "for": "1h",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "A replica of the access service never began to copy its audit records.",
+            "description": "For an hour {{ $value }} replicas of the access service have answered and fewer of them say when their audit records were copied, so the job of the others never ran. Look at the jobs of the CronJobs access-copy-0 and access-copy-1 in namespace access."
+          }
         }
       ]
     }

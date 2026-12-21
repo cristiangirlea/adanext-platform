@@ -276,7 +276,7 @@
                 "source_labels": [
                   "__name__"
                 ],
-                "regex": "(access_audit_free_bytes|access_audit_size_bytes|access_audit_healthy)(_total|_bucket|_count|_sum)?",
+                "regex": "(access_audit_free_bytes|access_audit_size_bytes|access_audit_healthy|access_audit_copied_seconds)(_total|_bucket|_count|_sum)?",
                 "action": "keep"
               }
             ]

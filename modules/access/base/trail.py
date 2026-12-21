@@ -398,12 +398,25 @@ class Newest:
         return self.tail.readline()
 
 
+def allow_open(count):
+    """Copies joined over years are more days than a process may open at first."""
+    try:
+        import resource
+    except ImportError:    # Windows, which allows thousands.
+        return
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    wanted = count + 64
+    if soft != resource.RLIM_INFINITY and soft < wanted:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (wanted if hard == resource.RLIM_INFINITY else min(wanted, hard), hard))
+
+
 def export(folder, tenant=None, first="", last="9999-12-31"):
     """Check the whole trail, then print one company's records. Returns the last link."""
     with ExitStack() as stack:
         # Older days no longer change and are held open, so both passes read the same bytes while days
         # expire. The beginning is read after them: a newer one only skips days.
         paths = files(folder)
+        allow_open(len(paths))
         found = [(p, stack.enter_context(open(p, "rb"))) for p in paths]
         if found:
             found[-1] = paths[-1], Newest(*found[-1])
