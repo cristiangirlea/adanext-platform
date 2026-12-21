@@ -91,6 +91,9 @@ names without querying an MCP server. It makes no cluster changes. Approval for 
 
 ## Enforce a local Keycloak snapshot
 
+To enforce group rules continuously and for every user, use the [access](../access/) module. The
+commands below remain for a one-off check of a few accounts.
+
 On an isolated local installation, a maintainer can bind a short-lived
 [tool policy](https://agentgateway.dev/docs/kubernetes/latest/documentation/mcp/tool-access/)
 to one `AgentgatewayBackend` in `agentgateway-system`. This is opt-in. The command

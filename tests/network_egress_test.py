@@ -14,7 +14,8 @@ import rendered  # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODULES = os.path.join(ROOT, "modules")
 # The modules whose workloads have an egress policy.
-LIMITED = ["metrics", "logs", "traces", "dashboards", "ratelimit", "telemetry", "identity", "alerts", "mcp-test"]
+LIMITED = ["metrics", "logs", "traces", "dashboards", "ratelimit", "telemetry", "identity", "alerts", "mcp-test",
+           "access"]
 DNS = ("kube-system", "DNS", "kube-dns")
 DNS_PEER = {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}},
             "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}}}
@@ -44,6 +45,7 @@ DATABASE = ("keycloak", "Cluster", "keycloak-db")
 KEYCLOAK = ("keycloak", "Deployment", "keycloak")
 ALERTMANAGER = ("alerts", "StatefulSet", "alertmanager")
 MCP_TEST = ("mcp-test", "Deployment", "mcp-everything")
+ACCESS = ("access", "Deployment", "access")
 DATABASE_JOBS = ("keycloak", "Cluster jobs", "keycloak-db")
 DATABASE_STANDBY = ("keycloak", "Cluster standby", "keycloak-db")
 
@@ -89,6 +91,7 @@ EXPECTED = {
                OUTSIDE + ("TCP", 443)},
     ALERTMANAGER: {DNS + ("UDP", 53), DNS + ("TCP", 53), OUTSIDE + ("TCP", 443)},
     MCP_TEST: {DNS + ("UDP", 53), DNS + ("TCP", 53), OUTSIDE + ("TCP", 443)},
+    ACCESS: {DNS + ("UDP", 53), DNS + ("TCP", 53), KEYCLOAK + ("TCP", 8080)},
 }
 
 # The addresses each workload's configuration uses: (file, text it holds, Service namespace, name, port).
@@ -109,6 +112,8 @@ ADDRESSES = {
         ("identity/admin/companies.py", 'SERVICE = "http://keycloak.keycloak.svc:8080"', "keycloak", "keycloak", 8080)],
     RATELIMIT: [
         ("ratelimit/base/ratelimit.yaml", 'value: "ratelimit-store.ratelimit.svc:6379"', "ratelimit", "ratelimit-store", 6379)],
+    ACCESS: [
+        ("access/base/access.yaml", 'value: "http://keycloak.keycloak.svc:8080"', "keycloak", "keycloak", 8080)],
 }
 
 
