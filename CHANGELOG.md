@@ -212,10 +212,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Operators run the [signing-key publisher](modules/gateway/README.md#publish-model-signing-keys-from-a-realm)
   to fetch public keys over HTTPS from a configured Keycloak realm, once or on a timer.
   Failed updates preserve the previous model service snapshot and its original timestamp.
-- The [shared admission helper](modules/gateway/README.md#test-shared-admission-for-one-provider-slot)
+- The [shared admission helper](modules/gateway/README.md#share-one-provider-slot-across-local-replicas)
   lets cooperating clients take turns using one provider slot through a dedicated Valkey
-  store. The helper is an optional Python library. The local model service still
-  dispatches immediately after quota approval.
+  store. Set `admission_wait_ms` on each local model service replica to queue ordinary
+  and streaming requests before token counting and quota reservation. Omit it to keep
+  immediate dispatch.
 - The [guide example](examples/README.md#ask-a-question-about-the-local-model-service)
   uses a Python client to ask the local model service to select a reviewed passage.
   The example returns the passage and its source or abstains.
@@ -306,6 +307,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A timeout during admission now reports wait expiry if the caller's deadline has passed.
+  An earlier store timeout still reports a store failure.
 - The `telemetry` collector batches traces by size (at most 3 MiB) instead of by count, so a batch
   always fits the trace store's 4 MiB message limit. A larger batch was refused and its spans lost.
 - The trace store check (`modules/traces/tests/store_acceptance.py`) reports an answer cut off
