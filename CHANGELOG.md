@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- An `access` module, which decides each request to a protected MCP server from the realm's current
+  groups and your rules, for every user, and refuses when it has no current answer. Protect a server
+  with `python -m modules.access.admin.policy` ([access](modules/access/README.md)).
+- The `access` module saves an audit record of each tool call before the call goes on, and refuses the
+  call when it cannot. `trail.py` checks the records and exports one company's
+  ([audit records](modules/access/README.md#audit-records)).
+- The identity database is backed up every day to its own volume. Each dump is restored and compared
+  with the source before it counts, seven are kept, and the alert `IdentityBackupOverdue` fires when
+  no verified backup is recent ([backups](modules/identity/README.md#backups)).
 - Prepare [per-company MCP audit batches](modules/telemetry/README.md#check-isolated-mcp-audit-batches)
   from a trusted OTLP export. Run `python -m modules.telemetry.tests.audit` to check the
   gateway, collector, redaction and receipts in isolation. Receipts cover the calls received
