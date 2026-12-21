@@ -43,6 +43,7 @@ COLLECTOR = ("telemetry", "Deployment", "otel-collector")
 PROXY = ("agentgateway-system", "Gateway", "agentgateway-proxy")
 DATABASE = ("keycloak", "Cluster", "keycloak-db")
 KEYCLOAK = ("keycloak", "Deployment", "keycloak")
+BACKUP = ("keycloak", "CronJob", "keycloak-backup")
 ALERTMANAGER = ("alerts", "StatefulSet", "alertmanager")
 MCP_TEST = ("mcp-test", "Deployment", "mcp-everything")
 ACCESS = ("access", "Deployment", "access")
@@ -65,10 +66,13 @@ MADE = {
     # Its jobs (initialising, joining a replica) carry the cluster's label but serve nothing.
     DATABASE_JOBS: ({"cnpg.io/cluster": "keycloak-db", "cnpg.io/jobRole": "join"}, {}),
 }
-# Services an operator makes: the database's read-write Service, as the pinned operator writes it.
+# Services an operator makes: the database's read-write and any-instance ones, as the pinned operator
+# writes them.
 MADE_SERVICES = {
     ("keycloak", "keycloak-db-rw"): {"selector": {"cnpg.io/cluster": "keycloak-db", "cnpg.io/instanceRole": "primary"},
                                      "ports": [{"name": "postgres", "protocol": "TCP", "port": 5432, "targetPort": 5432}]},
+    ("keycloak", "keycloak-db-r"): {"selector": {"cnpg.io/cluster": "keycloak-db", "cnpg.io/podRole": "instance"},
+                                    "ports": [{"name": "postgres", "protocol": "TCP", "port": 5432, "targetPort": 5432}]},
 }
 
 # What each workload reaches: (namespace, kind, name) -> {(namespace, kind, name, protocol, port)}.
@@ -89,6 +93,7 @@ EXPECTED = {
     KEYCLOAK: {DNS + ("UDP", 53), DNS + ("TCP", 53), KEYCLOAK + ("TCP", 8080), KEYCLOAK + ("TCP", 7800),
                KEYCLOAK + ("TCP", 57800), DATABASE + ("TCP", 5432), DATABASE_STANDBY + ("TCP", 5432),
                OUTSIDE + ("TCP", 443)},
+    BACKUP: {DNS + ("UDP", 53), DNS + ("TCP", 53), DATABASE + ("TCP", 5432), DATABASE_STANDBY + ("TCP", 5432)},
     ALERTMANAGER: {DNS + ("UDP", 53), DNS + ("TCP", 53), OUTSIDE + ("TCP", 443)},
     MCP_TEST: {DNS + ("UDP", 53), DNS + ("TCP", 53), OUTSIDE + ("TCP", 443)},
     ACCESS: {DNS + ("UDP", 53), DNS + ("TCP", 53), KEYCLOAK + ("TCP", 8080)},
@@ -110,6 +115,9 @@ ADDRESSES = {
         ("identity/base/keycloak.yaml", "- name: KC_DB_URL_HOST\n              value: keycloak-db-rw\n", "keycloak",
          "keycloak-db-rw", 5432),
         ("identity/admin/companies.py", 'SERVICE = "http://keycloak.keycloak.svc:8080"', "keycloak", "keycloak", 8080)],
+    BACKUP: [
+        ("identity/base/backup.yaml", "{name: BACKUP_PRIMARY, value: keycloak-db-rw}", "keycloak", "keycloak-db-rw", 5432),
+        ("identity/base/backup.yaml", "{name: BACKUP_SOURCE, value: keycloak-db-r}", "keycloak", "keycloak-db-r", 5432)],
     RATELIMIT: [
         ("ratelimit/base/ratelimit.yaml", 'value: "ratelimit-store.ratelimit.svc:6379"', "ratelimit", "ratelimit-store", 6379)],
     ACCESS: [

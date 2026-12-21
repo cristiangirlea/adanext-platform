@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -472,6 +473,25 @@ class ApprovalTest(Workspace):
         self.assertInvalid(cfg, "missing setting approval")
 
 
+class ClaimHealthTest(unittest.TestCase):
+    def test_only_the_backup_s_claim_may_wait_for_its_first_pod(self):
+        (failed, current), = [h[3:] for h in install.HEALTH if h[1] == "PersistentVolumeClaim"]
+
+        def holds(expression, namespace, name, phase):
+            # These two expressions use only what CEL and Python share, once && and || are words.
+            words = expression.replace("&&", "and").replace("||", "or")
+            return eval(words, {"__builtins__": {}}, {  # noqa: S307 - the repository's own constant
+                "metadata": SimpleNamespace(namespace=namespace, name=name), "status": SimpleNamespace(phase=phase)})
+
+        backup = ("keycloak", "keycloak-backup")
+        for claim, phase, expected in ((backup, "Pending", True), (backup, "Bound", True), (backup, "Lost", False),
+                                       (("other", "keycloak-backup"), "Pending", False),
+                                       (("keycloak", "data"), "Pending", False), (("traces", "data"), "Bound", True)):
+            with self.subTest(claim=claim, phase=phase):
+                self.assertIs(holds(current, *claim, phase), expected)
+                self.assertIs(holds(failed, *claim, phase), phase == "Lost")
+
+
 class InstallTest(Workspace):
     def setUp(self):
         super().setUp()
@@ -496,6 +516,10 @@ spec:
   prune: true
   wait: true
   healthCheckExprs:
+    - apiVersion: v1
+      kind: PersistentVolumeClaim
+      failed: "status.phase == 'Lost'"
+      current: "status.phase == 'Bound' || (status.phase == 'Pending' && metadata.namespace == 'keycloak' && metadata.name == 'keycloak-backup')"
     - apiVersion: cert-manager.io/v1
       kind: Certificate
       current: "{ready}"

@@ -4,9 +4,14 @@ resources:
   - namespace.yaml
   - database.yaml
   - keycloak.yaml
+  - backup.yaml
   - certificate.yaml
 configMapGenerator:
   - name: keycloak-realm
     namespace: keycloak
     files:
       - realm.json
+  - name: keycloak-backup
+    namespace: keycloak
+    files:
+      - backup.sh

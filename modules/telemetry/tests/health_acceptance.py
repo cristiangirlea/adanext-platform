@@ -90,11 +90,13 @@ FAMILIES = {
         "http_server_requests_seconds", "agroal_active_count", "agroal_available_count", "agroal_awaiting_count",
     ],
     # Each PostgreSQL instance, from the operator's instance manager: up, its role, whether a replica
-    # streams (the identity module's own query) and its lag, and the space its databases and
-    # write-ahead log take.
+    # streams (the identity module's own query) and its lag, the space its databases and
+    # write-ahead log take, and when the newest verified backup was taken.
     "identity-database": [
         "cnpg_collector_up", "cnpg_collector_pg_wal", "cnpg_pg_replication_lag", "cnpg_pg_replication_in_recovery",
         "cnpg_pg_wal_receiver_streaming", "cnpg_pg_database_size_bytes",
+        # Present once a scheduled backup was verified, so it is not among the required ones below.
+        "cnpg_identity_backup_verified_seconds",
     ],
     # The shared rate-limit count: how long its answers to the gateway and its store's commands
     # take, and the store connections it lost. Its counts per user or company are not exported.

@@ -77,7 +77,8 @@ GOOD = [
         dict(target("identity-database", i), __name__="cnpg_pg_replication_in_recovery"),
         dict(target("identity-database", i), __name__="cnpg_pg_wal_receiver_streaming"),
         dict(target("identity-database", i), __name__="cnpg_pg_database_size_bytes", datname="keycloak"),
-        dict(target("identity-database", i), __name__="cnpg_collector_pg_wal", value="size"))),
+        dict(target("identity-database", i), __name__="cnpg_collector_pg_wal", value="size"),
+        dict(target("identity-database", i), __name__="cnpg_identity_backup_verified_seconds"))),
     # The rate-limit service, as the pinned image names its histograms.
     dict(target("ratelimit", "10.42.0.40:9090"), __name__="up"),
     dict(target("ratelimit", "10.42.0.40:9090"), __name__="ratelimit_service_response_time_seconds_count",

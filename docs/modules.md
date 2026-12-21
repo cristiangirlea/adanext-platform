@@ -85,6 +85,9 @@ Gateway API resource definitions for `gateway-controller`.
      count as ready only once their controller reports `Ready` for their current spec, and a Helm
      release that is still reconciling or has stalled does not (`healthCheckExprs`, which needs
      Flux 2.5 or later); without that, Flux would call one ready before its status is written.
+     A volume claim is ready once bound, except the identity module's `keycloak-backup`: only a
+     scheduled job mounts it, so it may wait for that job's first run without holding back the
+     modules after it.
      It prunes what it no longer applies,
      except the objects a module marks `kustomize.toolkit.fluxcd.io/prune: disabled`.
    - Every Kustomization substitutes the placeholders from `platform-values`

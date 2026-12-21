@@ -1,0 +1,57 @@
+# A pod to list, copy out and restore backups by hand (README.md, "Backups"). Not part of the
+# module: create it when needed and delete it after; it ends by itself after an hour. It carries the
+# backup job's label, so the same network policies apply, and mounts the volume read-only.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: keycloak-backup-reader
+  namespace: keycloak
+  labels:
+    app: keycloak-backup
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: 3600
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 26
+    runAsGroup: 102
+    fsGroup: 102
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: reader
+      image: ghcr.io/cloudnative-pg/postgresql:18.7-minimal-trixie@sha256:549fb90bb0f5ec531b2e26fb3181f94f616e57d3e9661437522f0532860672c9
+      command: [sleep, "3600"]
+      workingDir: /backups
+      env:
+        - {name: BACKUP_WORK, value: /work}
+        - {name: PGHOST, value: keycloak-db-rw}
+        - {name: PGCONNECT_TIMEOUT, value: "10"}
+        - {name: PGDATABASE, value: keycloak}
+        - name: PGUSER
+          valueFrom:
+            secretKeyRef: {name: keycloak-db-app, key: username}
+        - name: PGPASSWORD
+          valueFrom:
+            secretKeyRef: {name: keycloak-db-app, key: password}
+      resources:
+        requests: {cpu: 50m, memory: 64Mi}
+        limits: {memory: 256Mi}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+      volumeMounts:
+        - {name: backups, mountPath: /backups, readOnly: true}
+        - {name: work, mountPath: /work}
+  volumes:
+    - name: backups
+      persistentVolumeClaim:
+        claimName: keycloak-backup
+    # A copy of your own, sent in to be restored.
+    - name: work
+      emptyDir:
+        sizeLimit: 2Gi

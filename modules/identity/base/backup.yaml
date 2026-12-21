@@ -1,0 +1,129 @@
+# A daily verified backup of Keycloak's database (backup.sh, decision 0025). The volume is in the
+# same cluster as the database: copies elsewhere are the operator's step (README.md, "Backups").
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: keycloak-backup
+  namespace: keycloak
+  annotations:
+    # It holds the only copies of the users and signing keys besides the database itself.
+    kustomize.toolkit.fluxcd.io/prune: disabled
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: keycloak-backup
+  namespace: keycloak
+spec:
+  # The alert IdentityBackupOverdue (telemetry module) allows a day and two hours: change both.
+  schedule: "17 2 * * *"
+  timeZone: Etc/UTC
+  # No startingDeadlineSeconds: a run missed while the cluster was off starts when it is back.
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 1800
+      # Jobs made by hand from this template are removed too, after a week.
+      ttlSecondsAfterFinished: 604800
+      template:
+        metadata:
+          labels:
+            # Not the database cluster's label: its Services and policies must not select this pod.
+            app: keycloak-backup
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          securityContext:
+            runAsNonRoot: true
+            # The image's own postgres user: initdb needs a user the image knows.
+            runAsUser: 26
+            runAsGroup: 102
+            fsGroup: 102
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: backup
+              # The database's own image (database.yaml), so the tools match the server.
+              image: ghcr.io/cloudnative-pg/postgresql:18.7-minimal-trixie@sha256:549fb90bb0f5ec531b2e26fb3181f94f616e57d3e9661437522f0532860672c9
+              command: [bash, /scripts/backup.sh]
+              env:
+                - {name: BACKUP_DIR, value: /backups}
+                - {name: BACKUP_WORK, value: /work}
+                - {name: TMPDIR, value: /work}
+                # Verified dumps kept, the new one included.
+                - {name: BACKUP_KEEP, value: "7"}
+                - {name: BACKUP_PRIMARY, value: keycloak-db-rw}
+                # Any ready instance, so a missing replica does not stop the backups.
+                - {name: BACKUP_SOURCE, value: keycloak-db-r}
+                - {name: PGCONNECT_TIMEOUT, value: "10"}
+                - {name: PGDATABASE, value: keycloak}
+                - name: PGUSER
+                  valueFrom:
+                    secretKeyRef: {name: keycloak-db-app, key: username}
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef: {name: keycloak-db-app, key: password}
+              resources:
+                requests: {cpu: 50m, memory: 128Mi}
+                limits: {memory: 512Mi}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              volumeMounts:
+                - {name: backups, mountPath: /backups}
+                - {name: work, mountPath: /work}
+                - {name: script, mountPath: /scripts, readOnly: true}
+          volumes:
+            - name: backups
+              persistentVolumeClaim:
+                claimName: keycloak-backup
+            # The throwaway database. It holds a copy of the users until the check ends.
+            - name: work
+              emptyDir:
+                sizeLimit: 2Gi
+            - name: script
+              configMap:
+                name: keycloak-backup
+---
+# Nothing reaches the backup pod, and it reaches only the cluster's DNS and the database's instances.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: keycloak-backup
+  namespace: keycloak
+spec:
+  podSelector:
+    matchLabels:
+      app: keycloak-backup
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    # Instances, not the operator's job pods.
+    - to:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: keycloak-db
+              cnpg.io/podRole: instance
+      ports:
+        - {protocol: TCP, port: 5432}
