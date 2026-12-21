@@ -105,7 +105,9 @@ class IdentityHealthTest(unittest.TestCase):
     def test_the_acceptance_check_expects_one_target_per_replica(self):
         keycloak = rendered.find(self.docs, "Deployment", "keycloak", "keycloak")["spec"]["replicas"]
         database = rendered.find(self.docs, "Cluster", "keycloak-db", "keycloak")["spec"]["instances"]
-        self.assertEqual(health.TARGETS, {"identity": keycloak, "identity-database": database})
+        docs = rendered.render(os.path.join(ROOT, "modules", "access", "profiles", "local"))
+        access = rendered.find(docs, "StatefulSet", "access", "access")["spec"]["replicas"]
+        self.assertEqual(health.TARGETS, {"identity": keycloak, "identity-database": database, "access": access})
 
     def test_the_rules_hold_the_module_s_sizes(self):
         """The rules copy three of the module's numbers: a change to one must change the rule too."""

@@ -1,6 +1,9 @@
 """The access module's service (modules/access/base/access.py): its decisions equal platformctl's
 own evaluator, and every doubtful state refuses. No network but loopback."""
+import contextlib
+from contextlib import closing
 import importlib.util
+import io
 import json
 import os
 from http.client import HTTPConnection, HTTPException
@@ -402,10 +405,55 @@ class ServiceTest(unittest.TestCase):
         self.connection = HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
         self.addCleanup(self.connection.close)
 
+    def listen(self, address, taken):
+        if address[1] == taken:
+            raise OSError(98, "Address already in use")
+        return mock.Mock()
+
     def send(self, body, method="POST", path="/v1/decision", **headers):
         self.connection.request(method, path, body, headers)
         response = self.connection.getresponse()
         return response.status, response.read()
+
+    def test_the_metrics_port_shows_the_audit_volume_and_nothing_else(self):
+        server = self.enterContext(access.Server(("127.0.0.1", 0), self.directory, self.server.trail, access.Metrics))
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        self.addCleanup(server.shutdown)
+
+        def ask(path="/metrics", method="GET"):
+            with closing(HTTPConnection("127.0.0.1", server.server_port, timeout=5)) as c:
+                c.request(method, path)
+                r = c.getresponse()
+                return r.status, r.read().decode()
+
+        self.send(json.dumps(self.ASKED))
+        disk = mock.Mock(total=1000, free=150)
+        with mock.patch.object(access.shutil, "disk_usage", return_value=disk) as usage:
+            for trouble, healthy in ((None, 1), ("cannot write: OSError", 0)):
+                self.server.trail.trouble = trouble
+                self.assertEqual(ask(), (200, f"# TYPE access_audit_healthy gauge\naccess_audit_healthy {healthy}\n"
+                                              "# TYPE access_audit_free_bytes gauge\naccess_audit_free_bytes 150\n"
+                                              "# TYPE access_audit_size_bytes gauge\naccess_audit_size_bytes 1000\n"))
+            usage.assert_called_with(self.records)
+            usage.side_effect = OSError(5, "io")
+            # The space cannot be read, whether the trail takes records or not.
+            self.server.trail.trouble = None
+            self.assertEqual(self.send(json.dumps(self.ASKED))[0], 200)
+            self.assertEqual(ask(), (200, "# TYPE access_audit_healthy gauge\naccess_audit_healthy 1\n"))
+            with mock.patch.object(self.server.trail, "sync", side_effect=OSError(28, "full")):
+                self.assertEqual(self.send(json.dumps(self.ASKED))[0], 503)
+            self.assertEqual(ask(), (200, "# TYPE access_audit_healthy gauge\naccess_audit_healthy 0\n"))
+        # The replica that cannot write is not ready, and its metrics still say why.
+        self.assertEqual(self.send(None, "GET", "/readyz")[0], 503)
+        self.assertIn("access_audit_healthy 0\n", ask()[1])
+        # A client that never finishes its request holds up neither port.
+        with socket.create_connection(("127.0.0.1", server.server_port)) as slow:
+            slow.sendall(b"GET /metrics HTTP/1.1\r\n")
+            self.assertEqual((ask()[0], self.send(None, "GET", "/readyz")[0]), (200, 503))
+        # Neither port answers the other's questions.
+        self.assertEqual(ask("/readyz")[0], 404)
+        self.assertEqual(ask("/v1/decision", "POST")[0], 501)
+        self.assertEqual(self.send(None, "GET", "/metrics")[0], 404)
 
     def test_answers_with_a_list_on_one_connection(self):
         for asked, tools in ((self.ASKED, ["lookup"]), (self.ASKED | {"subject": "b"}, []),
@@ -482,11 +530,11 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual((done.returncode, done.stdout), (1, ""))
         self.assertIn("ACCESS_IDENTITY_URL", done.stderr)
         audit = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        with socket.create_server(("127.0.0.1", 0)) as s:
-            port = s.getsockname()[1]
+        with socket.create_server(("127.0.0.1", 0)) as s, socket.create_server(("127.0.0.1", 0)) as t:
+            port, metrics = s.getsockname()[1], t.getsockname()[1]
         env = dict(os.environ, ACCESS_IDENTITY_URL="http://127.0.0.1:9", ACCESS_REALM="mcp", ACCESS_CLIENT="reader",
-                   ACCESS_SECRET_FILE="none", ACCESS_RULES="none", ACCESS_PORT=str(port), ACCESS_ADDRESS="127.0.0.1",
-                   ACCESS_AUDIT=str(audit), ACCESS_AUDIT_DAYS="30")
+                   ACCESS_SECRET_FILE="none", ACCESS_RULES="none", ACCESS_PORT=str(port),
+                   ACCESS_METRICS_PORT=str(metrics), ACCESS_ADDRESS="127.0.0.1", ACCESS_AUDIT=str(audit), ACCESS_AUDIT_DAYS="30")
         with subprocess.Popen([sys.executable, "-IB", str(PROGRAM)], env=env, stdout=subprocess.PIPE, text=True) as p:
             try:
                 self.assertEqual(json.loads(p.stdout.readline())["state"], "failing")
@@ -494,8 +542,23 @@ class ServiceTest(unittest.TestCase):
                 self.assertEqual(self.send(None, "GET", "/readyz"), (503, b""))
                 self.assertEqual(self.send(json.dumps(self.ASKED)), (503, b""))
                 self.connection.close()
+                with closing(HTTPConnection("127.0.0.1", metrics, timeout=5)) as c:
+                    c.request("GET", "/metrics")
+                    self.assertIn(b"access_audit_healthy 1\n", c.getresponse().read())
             finally:
                 p.terminate()
+        threads = threading.active_count()
+        for taken in (port, metrics):
+            # Windows lets a second program take a port that is in use.
+            with contextlib.ExitStack() as stack:
+                if os.name == "posix":
+                    stack.enter_context(socket.create_server(("127.0.0.1", taken)))
+                else:
+                    stack.enter_context(mock.patch.object(access, "Server", lambda at, *_, taken=taken: self.listen(at, taken)))
+                said = stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+                self.assertEqual(access.main(env), 1)
+            self.assertRegex(said.getvalue(), rf"^access: cannot listen on port {taken}: [^\n]+\n$")
+            self.assertEqual(threading.active_count(), threads, "the audit writer goes on")
         (audit / "9999-01-01.jsonl").write_text("{}\n", encoding="utf-8")
         done = subprocess.run([sys.executable, "-IB", str(PROGRAM)], capture_output=True, text=True, timeout=20, env=env)
         self.assertEqual((done.returncode, done.stdout), (1, ""))

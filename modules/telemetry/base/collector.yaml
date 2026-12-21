@@ -190,3 +190,13 @@ spec:
               app: ratelimit
       ports:
         - {protocol: TCP, port: 9090}
+    # The access service's audit volume.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: access
+          podSelector:
+            matchLabels:
+              app: access
+      ports:
+        - {protocol: TCP, port: 9090}

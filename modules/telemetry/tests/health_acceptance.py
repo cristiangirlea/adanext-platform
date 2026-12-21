@@ -2,7 +2,7 @@
 """The health metrics' acceptance check: each component the collector watches (the collector itself,
 the metrics, log and trace stores, which the telemetry module needs, and the identity module's
 Keycloak and PostgreSQL and the ratelimit module's service, which the gateway needs) is up in the metrics store on every ready
-replica, each replica sends its health now, a job sends only the metric families this check lists,
+replica, the access module's service too where it is installed, each replica sends its health now, a job sends only the metric families this check lists,
 and its series carry only the label keys listed for it, never a request or a user.
 
 Run it against an installed platform, a few minutes after the collector starts (series from an
@@ -32,10 +32,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import route_words  # noqa: E402
 
 JOBS = ("collector", "metrics-store", "log-store", "trace-store", "trace-store-volume", "identity",
-        "identity-database", "ratelimit")
+        "identity-database", "ratelimit", "access")
+# Modules nothing else needs, by the group of alerting rules each installs with itself.
+OPTIONAL = {"access": "access"}
 # The targets each job scrapes: one, except the identity module's, which runs two replicas of each
-# and whose Services list only ready ones.
-TARGETS = {"identity": 2, "identity-database": 2}
+# and whose Services list only ready ones, and the access module's two.
+TARGETS = {"identity": 2, "identity-database": 2, "access": 2}
 # Series the scrape itself adds to every job.
 SCRAPE = {"up", "target_info", "scrape_duration_seconds", "scrape_samples_scraped",
           "scrape_samples_post_metric_relabeling", "scrape_series_added"}
@@ -104,6 +106,8 @@ FAMILIES = {
         "ratelimit_service_response_time_seconds", "ratelimit_redis_cmd_time_seconds",
         "ratelimit_redis_pool_cx_local_close_error",
     ],
+    # The access service: the space of its audit volume and whether it takes records.
+    "access": ["access_audit_free_bytes", "access_audit_size_bytes", "access_audit_healthy"],
 }
 SUFFIXES = "(_total|_bucket|_count|_sum)?"
 # The label keys these families carry: their builds, the parts of a component they count (a
@@ -168,6 +172,7 @@ REQUIRED = {
                           "cnpg_pg_database_size_bytes", "cnpg_collector_pg_wal"],
     # Both appear once the gateway has asked for a count; the lost connections only after a loss.
     "ratelimit": ["ratelimit_service_response_time_seconds", "ratelimit_redis_cmd_time_seconds"],
+    "access": ["access_audit_free_bytes", "access_audit_size_bytes", "access_audit_healthy"],
 }
 # Values a replica must report now: PostgreSQL up in each instance, not only its manager.
 # Required families the rules and panels read by their exact name: a summary's or counter's
@@ -176,8 +181,9 @@ GAUGES = {
     "identity": ["agroal_available_count", "agroal_awaiting_count"],
     "identity-database": ["cnpg_collector_up", "cnpg_pg_replication_in_recovery", "cnpg_pg_wal_receiver_streaming",
                           "cnpg_pg_database_size_bytes", "cnpg_collector_pg_wal"],
+    "access": ["access_audit_free_bytes", "access_audit_size_bytes", "access_audit_healthy"],
 }
-VALUES = {"identity-database": {"cnpg_collector_up": "1"}}
+VALUES = {"identity-database": {"cnpg_collector_up": "1"}, "access": {"access_audit_healthy": "1"}}
 
 
 class Failed(Exception):
@@ -209,6 +215,16 @@ def current(base, query):
     return result
 
 
+def groups(base):
+    """The names of the rule groups the store has loaded."""
+    data = ask(base, "/api/v1/rules", {"type": "alert"})
+    found = data.get("groups") if isinstance(data, dict) else None
+    if not isinstance(found, list) or not all(
+            isinstance(g, dict) and isinstance(g.get("name"), str) and g["name"] for g in found):
+        raise Failed(f"{base}: unexpected answer for the rules")
+    return {g["name"] for g in found}
+
+
 def volumes(base):
     """Match both gauges on the same node. Two samples of a moving claim still count once."""
     pairs = {}
@@ -235,12 +251,15 @@ def volumes(base):
 
 
 def check(base):
-    """The problems found, one line each; empty when every check passes."""
-    problems = []
+    """The problems found, one line each, empty when every check passes; and the jobs left out."""
+    problems, absent = [], []
     for job in JOBS:
         allowed_keys = set(TARGET) | set(JOB_LABELS.get(job, LABELS))
         up = current(base, f'up{{job="{job}"}}')
         if not up:
+            if job in OPTIONAL and OPTIONAL[job] not in groups(base):
+                absent.append(job)
+                continue
             problems.append(f"{job}: no current sample: the collector has not scraped it in the last 5 "
                             "minutes (is the collector running, and its log free of errors?)")
             continue
@@ -278,7 +297,7 @@ def check(base):
         routes = sorted({m["uri"] for m in series if "uri" in m and not is_route(m["uri"])})
         if routes:
             problems.append(f"{job}: routes that are not a template: {len(routes)} (values not shown)")
-    return problems + volumes(base)
+    return problems + volumes(base), absent
 
 
 def main(argv=None):
@@ -286,14 +305,16 @@ def main(argv=None):
     p.add_argument("--prometheus", default=os.environ.get("PROMETHEUS_URL", "http://127.0.0.1:9090"))
     args = p.parse_args(argv)
     try:
-        problems = check(args.prometheus.rstrip("/"))
+        problems, absent = check(args.prometheus.rstrip("/"))
     except Failed as e:
-        problems = [str(e)]
+        problems, absent = [str(e)], []
     for line in problems:
         print(f"FAIL {line}", file=sys.stderr)
     if problems:
         return 1
-    print(f"PASS {', '.join(JOBS)} and identity-volume: current health with checked labels")
+    print(f"PASS {', '.join(j for j in JOBS if j not in absent)} and identity-volume: current health with checked labels")
+    for job in absent:
+        print(f"SKIP {job}: the module is not installed")
     return 0
 
 

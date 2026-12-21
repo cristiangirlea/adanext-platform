@@ -15,7 +15,11 @@ record of each call before the call goes on
   groups, and your rules. It keeps them in memory only.
 - A 10 GiB volume for each replica with its audit records. The volumes and the
   namespace stay when the module is removed; delete them by hand once you no longer need the records.
-- A NetworkPolicy: only the gateway's pods reach it, and it reaches only the identity module.
+- Service `access-metrics` (9090): the space of each replica's audit volume and whether it can save
+  records. It names no user, company or tool.
+- ConfigMap `rules-access` in namespace `metrics`: the alerts below.
+- A NetworkPolicy: only the gateway's pods reach the service, only the telemetry collector reads the
+  metrics, and it reaches only the identity module.
 
 It protects nothing until you attach a server ("Protect a server" below).
 
@@ -38,7 +42,7 @@ update the mounted file, usually under a minute.
 
 ## Needs and provides
 
-Needs `identity` and `gateway`. Provides `tool-access`.
+Needs `identity`, `gateway` and `metrics`, whose namespace takes the alerting rules. Provides `tool-access`.
 
 ## Values
 
@@ -91,6 +95,18 @@ kubectl -n access create configmap access-rules --from-file=rules.toml --from-fi
 
 Whoever can change this ConfigMap decides who may use which tool. Keep it in your own repository, and
 review changes to it.
+
+## Alerts
+
+The metrics store evaluates [base/rules.json](base/rules.json) on what the
+[telemetry](../telemetry/) module's collector reads; without that module nothing fires.
+
+| Alert | Fires when |
+|---|---|
+| `AccessAuditVolumeNearlyFull` | an audit volume has a fifth of its space left, or less |
+| `AccessAuditFailing` (critical) | for 2 minutes a replica cannot write its audit trail |
+| `AccessAuditVolumeUnmeasured` | for 10 minutes a replica answers without its volume's space, so the first alert cannot see it |
+| `AccessReplicasMissing` | for 10 minutes fewer than 2 replicas answer, none at all included |
 
 ## Installing
 
@@ -155,8 +171,11 @@ namespace.
 - Records older than `ACCESS_AUDIT_DAYS` (180) are deleted at the first call of a new day. The number is
   in `base/access.yaml`. Once the trail is damaged nothing more is
   deleted, and the log says `"state": "damaged"` once a day.
-- One record takes about 300 bytes, so 10 GiB holds some 30 million on each replica. No alert watches the
-  space yet. A full volume refuses calls, and the log says `"event": "audit", "state": "failing"`.
+- One record takes about 300 bytes, so 10 GiB holds some 30 million on each replica. A full volume
+  refuses calls, and the log says `"event": "audit", "state": "failing"`. With the
+  [telemetry](../telemetry/) module, `AccessAuditVolumeNearlyFull` fires while a fifth is still free, and
+  `AccessAuditFailing` when a replica cannot save records. Give the volume more space, or lower
+  `ACCESS_AUDIT_DAYS`.
 - A replica does not start when its newest day of records is damaged. Keep the volume's files as
   evidence. To start a new trail, copy them out through a pod that mounts the volume, delete them all,
   `beginning.json` included, and restart the replica.

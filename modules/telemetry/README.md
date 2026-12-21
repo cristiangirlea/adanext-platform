@@ -57,6 +57,9 @@ It needs the gateway and the three stores. Settings written before the log store
       answer fails its health check and drops out. Its counts per user or company are not exported,
       so no user or company becomes a label. The gateway needs the ratelimit module, so this job
       always has a target once the service is ready.
+    - `access`: each replica of the access module's service, ready or not
+      (`access-metrics.access.svc:9090`, headless): the free and total space of its audit volume and
+      whether it can save records. Without that module the job has no target.
 
     Each job keeps only the metric families written out in its allow-list (in `collector.json`):
     the component's health, never a prefix that would let a new metric in unseen, and none with
@@ -125,7 +128,7 @@ It needs the gateway and the three stores. Settings written before the log store
   The gateway module's NetworkPolicy lets only the collector read the gateway's metrics port. The
   collector reaches only the cluster's DNS, the gateway's pods on 15020, each store on its intake
   and metrics ports (Prometheus 9090, Loki 3100, Tempo 4317, 3101 and 9100), Keycloak on 9000, its
-  database instances (not the operator's job pods) on 9187 and the rate-limit service on 9090; any
+  database instances (not the operator's job pods) on 9187, the rate-limit service on 9090 and the access service on 9090; any
   other connection it opens is refused (decision 0018).
 - AgentgatewayPolicy `telemetry` on the gateway:
   - metrics: the gateway's request metrics get the label `company`, from the token's `company`

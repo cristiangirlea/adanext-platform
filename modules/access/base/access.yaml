@@ -55,6 +55,7 @@ spec:
           command: [python, -IB, /program/access.py]
           env:
             - {name: ACCESS_PORT, value: "8080"}
+            - {name: ACCESS_METRICS_PORT, value: "9090"}
             - {name: ACCESS_IDENTITY_URL, value: "http://keycloak.keycloak.svc:8080"}
             - {name: ACCESS_REALM, value: mcp}
             - {name: ACCESS_CLIENT, value: access-directory}
@@ -65,6 +66,7 @@ spec:
             - {name: ACCESS_AUDIT_DAYS, value: "180"}
           ports:
             - {name: http, containerPort: 8080}
+            - {name: metrics, containerPort: 9090}
           readinessProbe:
             # Fails while the directory is too old or the rules cannot be read.
             httpGet: {path: /readyz, port: http}
@@ -133,6 +135,21 @@ spec:
   ports:
     - {name: http, port: 8080, targetPort: http}
 ---
+# The telemetry collector's health job `access` finds every replica through this name. A full audit
+# volume makes a replica unready, which is when its numbers matter most, so unready ones stay listed.
+apiVersion: v1
+kind: Service
+metadata:
+  name: access-metrics
+  namespace: access
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app: access
+  ports:
+    - {name: metrics, port: 9090, targetPort: metrics}
+---
 # The answers name what a user may do, and a question is taken at its word, so only the gateway asks.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -154,6 +171,15 @@ spec:
               gateway.networking.k8s.io/gateway-name: agentgateway-proxy
       ports:
         - {protocol: TCP, port: 8080}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: telemetry
+          podSelector:
+            matchLabels:
+              app: otel-collector
+      ports:
+        - {protocol: TCP, port: 9090}
   # What it reaches; anything else is refused.
   egress:
     # The cluster's DNS.
