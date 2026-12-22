@@ -2,12 +2,19 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - access.yaml
+  - audit-copy.yaml
 configMapGenerator:
   # A changed program gets a new name, so the replicas roll to it.
   - name: access-program
     namespace: access
     files:
       - access.py
+      - trail.py
+  - name: access-copy-program
+    namespace: access
+    files:
+      - audit_copy.py
+      - audit-upload.sh
       - trail.py
   # The alerting rules, in the metrics store's namespace under the name the store loads
   # (docs/decisions/0013). No hash in the name: the store reloads the file when it changes.

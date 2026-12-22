@@ -4,7 +4,7 @@ A background loop keeps a snapshot of the realm's users and groups and of the op
 Each question is answered from memory. Whenever the snapshot cannot be trusted the answer is a
 refusal, never an older or a wider grant. Standard library only: it runs as a mounted file."""
 from collections import namedtuple
-from contextlib import closing
+from contextlib import closing, suppress
 from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -38,6 +38,8 @@ MAX_CHANGED = 500
 EVERY = 20
 # From the start of the last complete read, so a slow read shortens its own validity.
 MAX_AGE = 90
+# The folder on the audit volume where the copy jobs keep their state.
+COPIED = "copied"
 
 
 class Refused(Exception):
@@ -393,6 +395,18 @@ class Server(ThreadingHTTPServer):
             say(event="request", state="failed", reason=type(error).__name__)
 
 
+def copies(folder):
+    """When the copies outside the cluster last held every record (audit_copy.py writes it), or when they
+    were first asked for. None when they never were; 0, long overdue, when that cannot be read."""
+    try:
+        state = json.loads((folder / COPIED / "state.json").read_bytes())
+        return int(state["caught_up"] or state["asked"])
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
+        return 0
+
+
 class Metrics(BaseHTTPRequestHandler):
     """The audit volume for the telemetry module, on a port of its own: no user, company or tool."""
     timeout = 10
@@ -410,6 +424,9 @@ class Metrics(BaseHTTPRequestHandler):
             # Unknown, not zero: AccessAuditVolumeUnmeasured fires on the missing series.
             space = {}
         values = {"access_audit_healthy": int(self.server.trail.healthy()), **space}
+        copied = copies(self.server.trail.folder)
+        if copied is not None:
+            values["access_audit_copied_seconds"] = copied
         body = "".join(f"# TYPE {name} gauge\n{name} {value}\n" for name, value in values.items()).encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/plain; version=0.0.4")
@@ -428,6 +445,9 @@ def main(environment=os.environ):
                       environment["ACCESS_SECRET_FILE"])
         directory = Directory(realm, environment["ACCESS_RULES"], say)
         records = trail.Trail(environment["ACCESS_AUDIT"], int(environment["ACCESS_AUDIT_DAYS"]), say)
+        # Where the jobs of audit-copy.yaml keep how far they came. A full volume must not stop the service.
+        with suppress(OSError):
+            (records.folder / COPIED).mkdir(exist_ok=True)
         address = environment.get("ACCESS_ADDRESS", "0.0.0.0")
         ports = int(environment["ACCESS_PORT"]), int(environment["ACCESS_METRICS_PORT"])
     except (KeyError, ValueError) as error:

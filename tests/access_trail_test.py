@@ -627,6 +627,24 @@ class TrailTest(unittest.TestCase):
         self.assertEqual(export("--company", "north", "--to", "2026-01-30"), [1])
         self.assertEqual(export("--company", "nor"), [])
 
+    @unittest.skipIf(os.name == "nt", "Windows has no such limit")
+    def test_more_days_than_a_process_may_open_at_first(self):
+        import resource
+        limits = resource.getrlimit(resource.RLIMIT_NOFILE)
+        self.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, limits)
+        with tempfile.TemporaryDirectory() as folder:
+            number, previous = 0, trail.START
+            for n in range(80):
+                at = datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(days=n)
+                number += 1
+                row = {"number": number, "previous": previous, "time": at.isoformat(), "company": "north", "subject": "u",
+                       "server": "s", "tool": "t", "decision": "allowed"}
+                line = json.dumps(row).encode() + b"\n"
+                previous = hashlib.sha256(line).hexdigest()
+                Path(folder, f"{at.date()}.jsonl").write_bytes(line)
+            resource.setrlimit(resource.RLIMIT_NOFILE, (40, limits[1]))
+            self.assertEqual(trail.export(folder), (80, previous))
+
 
 if __name__ == "__main__":
     unittest.main()

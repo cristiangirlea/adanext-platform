@@ -17,6 +17,9 @@ record of each call before the call goes on
   namespace stay when the module is removed; delete them by hand once you no longer need the records.
 - Service `access-metrics` (9090): the space of each replica's audit volume and whether it can save
   records. It names no user, company or tool.
+- CronJobs `access-copy-0` and `access-copy-1`, which copy the records outside the cluster, encrypted,
+  once you give them a destination ("Copies outside the cluster" below). Their pods reach the cluster's
+  DNS and TCP 443 on addresses outside the private ranges; nothing reaches them.
 - ConfigMap `rules-access` in namespace `metrics`: the alerts below.
 - A NetworkPolicy: only the gateway's pods reach the service, only the telemetry collector reads the
   metrics, and it reaches only the identity module.
@@ -106,6 +109,8 @@ The metrics store evaluates [base/rules.json](base/rules.json) on what the
 | `AccessAuditVolumeNearlyFull` | an audit volume has a fifth of its space left, or less |
 | `AccessAuditFailing` (critical) | for 2 minutes a replica cannot write its audit trail |
 | `AccessAuditVolumeUnmeasured` | for 10 minutes a replica answers without its volume's space, so the first alert cannot see it |
+| `AccessAuditCopyOverdue` | once copies outside the cluster are set up: for 2 hours a replica's copies have not held every record, or their time cannot be read |
+| `AccessAuditCopyMissing` | for an hour one replica reports a time for its copies and another reports none, so that one's job never ran |
 | `AccessReplicasMissing` | for 10 minutes fewer than 2 replicas answer, none at all included |
 
 ## Installing
@@ -179,7 +184,83 @@ namespace.
 - A replica does not start when its newest day of records is damaged. Keep the volume's files as
   evidence. To start a new trail, copy them out through a pod that mounts the volume, delete them all,
   `beginning.json` included, and restart the replica.
-- The volumes are in the same cluster. Copy the exports elsewhere if you must keep them.
+- The volumes are in the same cluster. Set up the copies below if you must keep the records beyond it.
+
+### Copies outside the cluster
+
+CronJobs `access-copy-0` and `access-copy-1` ([base/audit-copy.yaml](base/audit-copy.yaml),
+[decision 0029](../../docs/decisions/0029-audit-copies-outside-the-cluster.md)) run every 15 minutes,
+one for each replica, on the node of that replica. A run checks that the new records follow the last
+copied one, encrypts them for a certificate of yours and uploads them to object storage. Neither the
+cluster nor the storage can open a copy. Until you create the Secret the jobs do nothing.
+
+1. Make a key pair, a bucket and the files `recipient.pem`, `rclone.conf` and `destination` as the identity
+   module describes for its backups ([Copies outside the
+   cluster](../identity/README.md#copies-outside-the-cluster)), with a destination of their own, such as
+   `offsite:audit-records`. Whoever may read records need not be who may restore users, so use another
+   key. A retention lock on the bucket is what keeps a record there even from someone who holds the
+   cluster.
+2. Create the Secret, run one job and read its log. The Secret holds these three files and nothing else;
+   the job refuses any other:
+
+```sh
+(
+  set -e
+  kubectl -n access create secret generic access-audit-copy \
+    --from-file=recipient.pem --from-file=rclone.conf --from-file=destination
+  job="access-copy-0-$(date +%s)"
+  kubectl -n access create job --from=cronjob/access-copy-0 "$job"
+  # The job ends by itself within 30 minutes, complete or failed.
+  while end="$(kubectl -n access get job "$job" -o jsonpath='{.status.conditions[*].type}')"; do
+    case "$end" in
+      *Complete* | *Failed*) break ;;
+    esac
+    sleep 5
+  done
+  kubectl -n access logs --prefix -l "job-name=$job" --all-containers --ignore-errors --tail=-1 || true
+  case "$end" in
+    *Complete*) echo "copy job complete" ;;
+    *) echo "copy job FAILED" >&2; exit 1 ;;
+  esac
+)
+```
+
+The log says `the destination has every record up to` a number; a complete job without that line copied
+nothing. A copy is named
+`<replica>/<day>/<day>.<first record>-<last record>.<last hash>.<certificate>.<copy>.jsonl.cms`; `<copy>`
+differs each time, so no run ever writes over an existing copy. A run that fails leaves the records for the
+next one, and what it did send stays, also a copy that was cut short. A long gap goes out over several runs,
+at most 256 MiB of records in each. A Secret with neither `recipient.pem` nor `destination` fails the job but
+starts no alert, and an empty one counts as none, so read the log of that first run.
+
+Each run checks every record of the newest day, and the last record of each day before it. When one is not
+the record that was copied, the job copies that whole day again, and the changed days after it, and says so
+in its log. The earlier copies stay, so a changed record shows when they are opened. A write that
+failed on a broken disk can cause the same.
+
+**Open the copies** of one replica where the private key is. Download its folder, then, with a checkout
+of this repository:
+
+```sh
+python modules/access/base/audit_copy.py open --key audit-key.pem --out opened access-0
+python modules/access/base/trail.py opened verify
+```
+
+The first command joins the copies into the days they came from and checks the result. It names every copy
+that does not open, holds other records than its name says, or differs from the joined records, and then ends
+with status 1; the days it joined are still there. It also ends so when the copies do not begin at record 1.
+If the earlier records had expired, give the number they should begin at with `--first`: the log of the first
+run names it. `verify`, or `export` as above, reads the result. Compare
+the hash it prints with the log.
+
+**Another destination or key.** When `destination` or the certificate changes, the next runs copy every record
+that is still in the cluster again, so the new place or key has them all. The job compares only the text of
+`destination`: give a new place a new name there, also when only `rclone.conf` changes. Open the copies of one
+certificate at a time, each with its own key.
+
+From the first run with a Secret, `AccessAuditCopyOverdue` watches each replica, and goes on if the Secret
+disappears. To stop copying for good, delete the Secret and then, for both replicas,
+`kubectl -n access exec access-0 -- rm /audit/copied/state.json`.
 
 ## Limits
 
@@ -209,7 +290,11 @@ namespace.
   this repository's realm. Then it follows one running service through changed users, groups, rules and
   secrets, and a stopped Keycloak.
 
-Both checks use synthetic users in Docker networks without a connection to anything, and remove their
+- `tests/access_audit_copy_test.py` covers the copies outside the cluster: failed uploads, days that changed
+  or expired, damaged trails and the joined result. `python -m modules.access.tests.audit_copy_check` runs
+  the job's own steps in their pinned images against a local object store, and opens what arrived.
+
+These checks use synthetic users in Docker networks without a connection to anything, and remove their
 containers. They need the images they pin, already pulled, and the gateway check also needs the packages
 under [workload verification](../gateway/README.md#verify-model-workload-tokens-from-a-local-signing-key-snapshot).
-Neither covers the policies' attachment or the network policies, which need a cluster.
+None covers the policies' attachment, the network policies or the schedules, which need a cluster.

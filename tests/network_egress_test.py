@@ -48,6 +48,7 @@ BACKUP_COPY = ("keycloak", "CronJob", "keycloak-backup-copy")
 ALERTMANAGER = ("alerts", "StatefulSet", "alertmanager")
 MCP_TEST = ("mcp-test", "Deployment", "mcp-everything")
 ACCESS = ("access", "StatefulSet", "access")
+ACCESS_COPIES = [("access", "CronJob", f"access-copy-{n}") for n in (0, 1)]
 DATABASE_JOBS = ("keycloak", "Cluster jobs", "keycloak-db")
 DATABASE_STANDBY = ("keycloak", "Cluster standby", "keycloak-db")
 
@@ -100,6 +101,7 @@ EXPECTED = {
     ALERTMANAGER: {DNS + ("UDP", 53), DNS + ("TCP", 53), OUTSIDE + ("TCP", 443)},
     MCP_TEST: {DNS + ("UDP", 53), DNS + ("TCP", 53), OUTSIDE + ("TCP", 443)},
     ACCESS: {DNS + ("UDP", 53), DNS + ("TCP", 53), KEYCLOAK + ("TCP", 8080)},
+    **{copy: {DNS + ("UDP", 53), DNS + ("TCP", 53), OUTSIDE + ("TCP", 443)} for copy in ACCESS_COPIES},
 }
 
 # The addresses each workload's configuration uses: (file, text it holds, Service namespace, name, port).
@@ -299,7 +301,7 @@ class EgressTest(unittest.TestCase):
                             if w[0] == policy["metadata"]["namespace"] and selects(policy["spec"]["podSelector"], labels)}
                 self.assertTrue(selected, policy["metadata"]["name"])
                 outside |= selected
-        self.assertEqual(outside, {KEYCLOAK, BACKUP_COPY, ALERTMANAGER, MCP_TEST})
+        self.assertEqual(outside, {KEYCLOAK, BACKUP_COPY, ALERTMANAGER, MCP_TEST, *ACCESS_COPIES})
 
     def test_every_address_block_is_valid_and_its_exceptions_hold(self):
         blocks = [peer["ipBlock"] for policy in self.policies
