@@ -16,7 +16,8 @@ profile, and the other layers land one at a time.
 
 On Windows, [measure local MCP server copies and memory](docs/diagnose-mcp.md) with
 `python -m platformctl diagnose-mcp`. Use `--duplicates` for client ownership and private RAM estimates.
-This read-only check works without a cluster.
+Use [memory history](docs/diagnose-mcp.md#compare-memory-over-time) to compare MCP with system
+commit and available RAM over time. Both read-only checks work without a cluster.
 
 ## How it fits together
 
