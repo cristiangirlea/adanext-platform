@@ -15,7 +15,7 @@
   python -m platformctl registry resolve FILE --company NAME --application NAME --environment NAME --alias NAME
   python -m platformctl transport http PROFILE ORIGINAL --out HTTP
   python -m platformctl transport stdio PROFILE ORIGINAL --http HTTP --receipt DIGEST --out RESTORED
-  python -m platformctl diagnose-mcp [--json] [--sources]          # count local MCP processes on Windows
+  python -m platformctl diagnose-mcp [--duplicates] [--json] [--sources]          # count local MCP processes on Windows
   python -m platformctl workstation FILE                           # preview a loopback MCP route
   python -m platformctl lint [--modules DIR]                       # check every module
   kubectl kustomize DIR | python -m platformctl check-rendered MODULE_DIR
@@ -169,6 +169,7 @@ def main(argv=None):
     mode.add_argument("--tool", help="evaluate one tool (exit 3 if denied)")
     transport.arguments(sub)
     diag = sub.add_parser("diagnose-mcp", help="measure local MCP processes on Windows", allow_abbrev=False)
+    diag.add_argument("--duplicates", action="store_true", help="compare launches and private RAM by owner")
     diag.add_argument("--json", action="store_true", help="print a versioned JSON report")
     diag.add_argument("--sources", action="store_true", help="read verified instance source labels from stdin")
     ws = sub.add_parser("workstation", help="preview a loopback MCP route", allow_abbrev=False)

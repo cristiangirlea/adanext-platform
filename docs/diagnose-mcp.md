@@ -14,6 +14,56 @@ times, memory counters and launch arguments for selected executables. It checks
 creation times again to catch exits and reused process IDs. It never runs a discovered
 command, contacts a server, opens client configuration or changes a session.
 
+## Find repeated launches
+
+Run `python -m platformctl diagnose-mcp --duplicates` to see only the comparison.
+The default table also starts with this summary. Add `--json` to `--duplicates` for
+schema 2. Plain `--json` keeps the original schema 1.
+
+Read one row as a set of observed launches. Owners are client process references
+followed by their copy counts. Match the references to the full session table.
+The nearest recognized client in the verified parent chain owns the launch.
+Desktop renderer and utility subprocesses with a leading `--type=` role are
+excluded as owners. A client can serve more than one project or conversation.
+
+Identical launches without registration labels appear as observed repeats. Each
+keeps its own measurements. To model savings, verify that the registrations refer
+to the same workload, then supply the corresponding instance labels with
+`--sources` as shown below. Leave unrelated instances unlabeled. A source
+category alone does not establish a common project or identity.
+
+The comparison keeps different clients, supplied registration sources, versions
+and launch arguments separate. Only matching recognized server and launcher
+arguments are compared, in memory. An unmarked shell, the working directory,
+inherited environment and credential scope can differ even within one row.
+The report cannot verify that sharing is safe. Uncertain ownership, incomplete
+launch evidence and explicitly shared HTTP routes stay separate. Missing desktop role information
+makes the owner uncertain. Unclassified runtime launchers cannot contribute
+to savings. The `observed_repeats` counts are separate from the labeled sets.
+
+- `PrivateRAM` is the sum of private resident pages for each process in the set.
+  Windows reports this through
+  [PROCESS_MEMORY_COUNTERS_EX2](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex2).
+  An unavailable counter, a changed process lifetime or denied access leaves
+  the value unknown. Both the creation time and the counter are checked.
+- `Commit` measures private committed memory. A committed page can be outside
+  physical RAM. Adding the committed and resident figures would count memory twice.
+- `ExtraRAM` and `ExtraCommit` model keeping the copy with the largest private
+  working set in each repeated set. For two synthetic copies using 30 and 45 MiB
+  of private RAM, the estimate is 30 MiB. Both estimates exclude the same survivor.
+  A missing resident reading excludes the entire set from estimated totals.
+  A question mark also covers singletons with no estimate to make.
+- `comparison.rows` lists member references, owners with counts and memory, and
+  evidence. The summary distinguishes repeated sets from those with usable
+  measurements. Estimates are conditional on one copy handling all clients
+  without extra memory. Actual savings require a fresh measurement after an
+  operator-approved change.
+
+The collector recognizes Windows MCP shims, selected Node package entry points
+and Python launches of `plugin_server.py`. The latter appear as `plugin-server`
+script candidates. Check the client registration before attributing one to a
+plugin. Paths and argument comparison keys remain outside the output.
+
 ## Compare sessions
 
 1. Capture the table before changing a project. Find the client and the opaque
@@ -47,16 +97,16 @@ can be missed. A process name is evidence for accounting only.
 Each recognized launch keeps its own row even across identical package versions.
 A launcher chain and its helpers contribute memory once. Conflicting start times,
 an unavailable counter, a vanished process or unresolved client can make a result
-partial. No total estimates how much memory a change would save.
+partial. The process totals are observations. Only the comparison models potential savings.
 
 A process tree alone cannot establish registration provenance. Source defaults to
 `unknown`. After checking the registration in the client, optionally supply a JSON
 object on stdin mapping current instance references to `user`, `project`, `plugin`,
-`plugin-synced` or `plugin-inline`. For example, replace this synthetic reference
-with one from the last capture.
+`plugin-synced` or `plugin-inline`. For example, replace both synthetic references
+with current instances of the same verified registration.
 
 ```powershell
-'{"0123456789abcdef":"plugin-inline"}' | python -m platformctl diagnose-mcp --sources --json
+'{"0123456789abcdef":"plugin-inline","123456789abcdef0":"plugin-inline"}' | python -m platformctl diagnose-mcp --duplicates --sources --json
 ```
 
 These labels are operator assertions. Do not pipe configuration or secrets into
@@ -80,7 +130,7 @@ Run the synthetic case on any development host with the standard library.
 python -m unittest discover -s tests -p diagnose_test.py -k forty_sessions
 ```
 
-One 64-bit Windows smoke measured the command from Python entry through JSON
+An earlier 64-bit Windows smoke measured the command from Python entry through JSON
 decoding. A temporary Windows job tracked peak committed memory for the diagnostic
 process and its child together. The synthetic case included the test fixture and
 mocked the snapshot. It took 0.328 seconds and peaked at 19.02 MiB for 40 instances

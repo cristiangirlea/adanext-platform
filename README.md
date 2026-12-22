@@ -15,7 +15,8 @@ The project is at its start: the first layer (one MCP endpoint behind sign-in) h
 profile, and the other layers land one at a time.
 
 On Windows, [measure local MCP server copies and memory](docs/diagnose-mcp.md) with
-`python -m platformctl diagnose-mcp`. This read-only check works without a cluster.
+`python -m platformctl diagnose-mcp`. Use `--duplicates` for client ownership and private RAM estimates.
+This read-only check works without a cluster.
 
 ## How it fits together
 

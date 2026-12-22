@@ -22,7 +22,8 @@ def family(pid):
 
 def invoke(rows, *args, labels="", observer=1000000):
     out, err = io.StringIO(), io.StringIO()
-    with patch.object(d.os, "getpid", return_value=observer), \
+    with patch.object(d.mcp_resident, "reader", return_value=lambda p: d.MIB), \
+            patch.object(d.os, "getpid", return_value=observer), \
             patch.object(d, "snapshot", return_value=rows), patch("sys.stdin", io.StringIO(labels)), \
             redirect_stdout(out), redirect_stderr(err):
         try:
@@ -196,8 +197,8 @@ class SnapshotTest(unittest.TestCase):
         self.assertTrue(snap.classify("node.exe", ["node","unknown.js"])["unclassified"])
 
     def test_snapshot_and_disappearance(self):
-        records = [[10, 9, 100, "codex.exe", 100, 100, True, None],
-                   [11, 10, 110, "mcp-server-git.exe", 100, 100, False, None]]
+        records = [[10, 9, 100, "codex.exe", 100, 100, True, None, 100, 100, False],
+                   [11, 10, 110, "mcp-server-git.exe", 100, 100, False, None, 110, 0, False]]
         raw = b"\n".join(json.dumps(row).encode() for row in records)
         with patch.object(snap.os,"name","nt"), patch.dict(snap.os.environ, SystemRoot="synthetic"), \
                 patch.object(snap.subprocess,"run",return_value=subprocess.CompletedProcess([],0,raw)) as run:
