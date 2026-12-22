@@ -257,6 +257,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The [identity database space alert](modules/telemetry/README.md#identity-database-space)
+  now uses measured filesystem space. A separate warning reports missing measurements.
+  The dashboard still estimates database and WAL usage. On k3d, check the reader's node
+  policy and confirm that existing volumes report filesystem statistics.
 - The metrics store evaluates the modules' alerting rules, sends alerts to the `alerts` module's
   Alertmanager when it is installed, and reloads its configuration and rules when they change.
 - The `telemetry` module needs the `traces` module: settings that enable `telemetry` must enable
