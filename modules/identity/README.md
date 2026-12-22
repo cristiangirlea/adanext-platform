@@ -54,9 +54,10 @@ The OAuth 2.1 and OpenID Connect server every token comes from: Keycloak with th
   signing keys (`agentgateway-system`), the dashboards module's Grafana, which exchanges its
   sign-in codes and reads keys and user info (`dashboards`), and Keycloak itself (for a company
   whose provider is one of its own realms) reach Keycloak's HTTP port; only the other Keycloak pods
-  reach its cache ports (7800, 57800); only Keycloak, the backup job, the other database instance
+  reach its cache ports (7800, 57800); only Keycloak, the two backup jobs, the other database instance
   and the operator (`cnpg-system`) reach PostgreSQL. Nothing reaches the backup job, which reaches
-  only the cluster's DNS and the database's instances (5432). Only the telemetry module's collector
+  only the cluster's DNS and the database's instances (5432). The job that copies backups out
+  reaches those too and, for its destination, TCP 443 on the same outside addresses as Keycloak. Only the telemetry module's collector
   reaches the metrics ports
   (Keycloak's management port 9000, each database instance's 9187). Keycloak itself reaches only
   the cluster's DNS, its other replicas (8080, 7800, 57800), its database's instances (5432) and,
@@ -68,11 +69,14 @@ The OAuth 2.1 and OpenID Connect server every token comes from: Keycloak with th
   `identity` and `identity-database`. A replica that loses its database, or an instance that is
   stopped or fenced, fails its readiness check and leaves the name, so the alerts count ready
   replicas. Its README lists the alerts on them.
-- A daily verified backup of the database to a volume of its own ("Backups" below).
+- A daily verified backup of the database to a volume of its own ("Backups" below), and a job that
+  copies it outside the cluster, encrypted, once you give it a destination ("Copies outside the
+  cluster" below).
 - `keycloak-db-monitoring`, two monitoring queries the operator runs in each instance:
   `cnpg_pg_wal_receiver_streaming` is 1 while a replica streams from the primary (always 1 on the
   primary) and 0 when its WAL receiver is missing, waiting or restarting;
-  `cnpg_identity_backup_verified_seconds` is when the newest verified backup was taken.
+  `cnpg_identity_backup_verified_seconds` is when the newest verified backup was taken, and
+  `cnpg_identity_backup_copy_data_seconds` the same for the newest copy outside the cluster.
 
 ## Local database storage
 
@@ -417,8 +421,8 @@ Keycloak version the dump came from, or a newer one, which upgrades the tables w
 **What this does not cover.**
 
 - The volume is in the same cluster, and on k3d on the same disk, as the database. It survives a
-  mistake or a damaged database, not the loss of the cluster or disk. Until a cloud profile
-  exists, copying dumps elsewhere is your step.
+  mistake or a damaged database, not the loss of the cluster or disk. For that, set up the copies
+  below.
 - Changes since the last backup, up to a day of them, are lost in a restore.
 - The Secrets `keycloak-admin` and `keycloak-vault` are not in the database: keep them as the
   section on Secrets says.
@@ -435,6 +439,127 @@ remove a file, start it with a writable volume (delete a running reader first):
 sed '/mountPath: \/backups/s/, readOnly: true//' modules/identity/admin/backup-reader.yaml | kubectl apply -f -
 ```
 
+#### Copies outside the cluster
+
+CronJob `keycloak-backup-copy` ([base/backup-copy.yaml](base/backup-copy.yaml),
+[base/backup-copy.sh](base/backup-copy.sh),
+[decision 0028](../../docs/decisions/0028-encrypted-backup-copies-outside-the-cluster.md)) runs every
+day at 03:17 UTC. It encrypts the newest verified dump for a certificate of yours and uploads it to
+object storage. The private key stays with you, so neither the cluster nor the storage can open a
+copy. Until you create its Secret it does nothing.
+
+**1. Make the key, away from the cluster.** Keep `backup-key.pem` and its passphrase where the loss of
+the cluster does not reach them. Without them no copy can be opened. Each key gets a folder of its own, so a
+new one never replaces the key of older copies:
+
+```sh
+(
+  set -e
+  umask 077
+  folder="backup-key-$(date +%Y%m%d-%H%M%S)"
+  mkdir "$folder"
+  openssl req -x509 -newkey rsa:4096 -days 3650 -subj "/CN=identity backups" \
+    -keyout "$folder/backup-key.pem" -out "$folder/recipient.pem"
+  echo "made $folder"
+)
+```
+
+**2. Make a bucket** on another provider, or at least in another account, with versioning or a
+retention lock, and expire old copies with the storage's own lifecycle rule: the job never removes
+one. Give the job credentials that may write, list and read in this bucket and nothing else; it
+needs no right to delete. The endpoint must answer HTTPS on port 443 at an address outside the
+private ranges. For storage inside your network, add an egress rule in your profile.
+
+**3. Describe it** in two files. `rclone.conf` holds one remote in
+[rclone's format](https://rclone.org/s3/), and `destination` names that remote and the bucket or
+folder:
+
+```sh
+(
+  umask 077
+  cat > rclone.conf <<'EOF'
+[offsite]
+type = s3
+provider = Other
+endpoint = https://objects.example.invalid
+region = example
+access_key_id = REPLACE
+secret_access_key = REPLACE
+no_check_bucket = true
+EOF
+  echo 'offsite:identity-backups' > destination
+)
+```
+
+**4. Create the Secret, run the job once and read its log.** Copy `recipient.pem` here from the key's folder,
+never the key itself. The Secret holds these three files and nothing else; the job refuses any other:
+
+```sh
+(
+  set -e
+  kubectl -n keycloak create secret generic keycloak-backup-copy \
+    --from-file=recipient.pem --from-file=rclone.conf --from-file=destination
+  job="keycloak-backup-copy-$(date +%s)"
+  kubectl -n keycloak create job --from=cronjob/keycloak-backup-copy "$job"
+  # The job ends by itself within an hour, complete or failed.
+  while end="$(kubectl -n keycloak get job "$job" -o jsonpath='{.status.conditions[*].type}')"; do
+    case "$end" in
+      *Complete* | *Failed*) break ;;
+    esac
+    sleep 5
+  done
+  kubectl -n keycloak logs --prefix -l "job-name=$job" --all-containers --ignore-errors --tail=-1 || true
+  case "$end" in
+    *Complete*) echo "copy job complete" ;;
+    *) echo "copy job FAILED" >&2; exit 1 ;;
+  esac
+)
+```
+
+The log says `is at the destination`; a complete job without that line copied nothing. Then delete `rclone.conf` from your disk.
+
+From the first run with a Secret, the alert `IdentityBackupCopyOverdue` fires when the data in the newest
+copy is more than 28 hours old, or when none arrived 28 hours after the setup. It goes on if the Secret
+disappears. A Secret with neither `recipient.pem` nor `destination` fails the job but starts no alert,
+and an empty one counts as none, so read the log of that first run. Backups leave this state out, so a
+restore neither stops nor starts the copies; on a new cluster, create the Secret again. To stop copying
+for good, delete the Secret and then the row that asks for copies:
+
+```sh
+primary="$(kubectl -n keycloak get pod -o name -l cnpg.io/cluster=keycloak-db,cnpg.io/instanceRole=primary)"
+kubectl -n keycloak exec "$primary" -c postgres -- psql keycloak -c 'DELETE FROM platform_copy.status'
+```
+
+A copy is named `keycloak-<UTC time>.dump.<certificate>.<copy>.cms`. `<certificate>` is the first 16
+digits of the certificate's SHA-256, so it says which key opens it
+(`openssl x509 -in recipient.pem -outform DER | sha256sum`). For a new key, repeat step 1, replace
+`recipient.pem` in the Secret and keep the old key's folder as long as its copies. `<copy>` differs each time, so no
+run ever writes over an existing copy. If one arrives cut short, the run fails, and the next one sends
+another beside it.
+
+**Open a copy.** Download it with your storage's own tool, then, where the key is:
+
+```sh
+(
+  set -e
+  umask 077
+  opened="$(mktemp -d opened.XXXXXX)"
+  openssl cms -decrypt -binary -inform DER -in "$copy" -inkey backup-key.pem -out "$opened/keycloak.dump"
+  sha256sum "$opened/keycloak.dump"
+)
+```
+
+The dump is readable only by you. Then restore it as above, with the sum: `restore - <sum>`. Practise this
+once, before you need it.
+
+The encryption shows a damaged copy, but anyone with the certificate could make another. While the cluster is
+there, compare the sum with the one in the log of the job that sealed it, or with the dump's checksum on the
+volume. After the cluster is lost, neither is left. A retention lock or versioning keeps what the job wrote,
+but does not say who wrote a copy: anyone who held the job's credentials could have added one, also on the same
+day, and the bucket's own log would show the same name for both. To know a copy for the platform's own even
+then, keep the logged sums in a place the cluster cannot reach. Without them, restoring a copy means trusting
+everyone who could write to the bucket.
+
 #### A dump by hand
 
 This needs no volume and no job, only a running database. Take one from the primary:
@@ -443,7 +568,7 @@ This needs no volume and no job, only a running database. Take one from the prim
 umask 077
 primary="$(kubectl -n keycloak get cluster keycloak-db -o jsonpath='{.status.currentPrimary}')"
 part="$(mktemp keycloak.dump.XXXXXX)"
-if kubectl -n keycloak exec "$primary" -c postgres -- pg_dump -Fc keycloak > "$part" \
+if kubectl -n keycloak exec "$primary" -c postgres -- pg_dump -Fc --exclude-schema=platform_copy keycloak > "$part" \
     && mv "$part" keycloak.dump; then
   echo "dump written to keycloak.dump"
 else
@@ -493,6 +618,16 @@ starts two runs at once, lets a dump expire, and restores with
 
 ```sh
 python -m modules.identity.tests.backup
+```
+
+A third check runs the copy job's own script against a local object store on the same loopback:
+without a Secret, with one, twice, with a new certificate, a copy cut short, refused credentials,
+a private key in the wrong place and a damaged dump. It opens a copy with the private key and
+restores it. No cloud account is involved:
+
+```sh
+docker pull rclone/rclone:1.76.1@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9f25768166134
+python -m modules.identity.tests.backup_copy
 ```
 
 No check runs on a cluster yet. Still to be confirmed there: the schedule, the claim's first

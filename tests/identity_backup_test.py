@@ -117,7 +117,14 @@ class ScriptTest(unittest.TestCase):
             f.write(text)
 
     def files(self):
-        return sorted(f for f in os.listdir(os.path.join(self.root, "volume")) if f != ".lock")
+        return sorted(f for f in os.listdir(os.path.join(self.root, "volume")) if f not in (".lock", "latest"))
+
+    def latest(self):
+        path = os.path.join(self.root, "volume", "latest")
+        if not os.path.exists(path):
+            return None
+        with open(path, encoding="utf-8") as f:
+            return f.read()
 
     def state(self, name):
         path = os.path.join(self.root, "state", name)
@@ -143,6 +150,8 @@ class ScriptTest(unittest.TestCase):
             self.assertEqual(f.read(), hashlib.sha256(b"GOOD\n").hexdigest() + f"  {NAME}\n")
         self.assertRegex(self.state("run"), "^run=[0-9a-f]{32}\n$")
         self.assertIsNotNone(self.state("recorded"))
+        # What the copies outside the cluster send.
+        self.assertEqual(self.latest(), NAME + "\n")
         self.assertClean()
 
     def test_the_throwaway_server_has_no_tcp_port_and_is_stopped(self):
@@ -163,6 +172,34 @@ class ScriptTest(unittest.TestCase):
                 self.assertEqual([f for f in after if f != NAME + ".sha256" or fake != "publish"], before)
                 self.assertIsNone(recorded)
                 self.assertEqual(work, [])
+
+    def test_naming_the_newest_dump_enters_no_folder(self):
+        folder = os.path.join(self.root, "volume", "latest")
+        os.mkdir(folder)
+        code, text = self.backup()
+        self.assertEqual((code, os.listdir(folder)), (1, []))
+        self.assertIn("cannot publish", text)
+
+    def test_naming_the_newest_dump_follows_no_link(self):
+        old = self.put("20260109T021700Z")
+        volume = os.path.join(self.root, "volume")
+        try:
+            os.symlink(old, os.path.join(volume, ".latest.part"))
+        except OSError as error:
+            if getattr(error, "winerror", None) != 1314:    # Windows: this account may not create links
+                raise
+            self.skipTest("this account may not create links")
+        self.assertEqual(self.backup()[0], 0)
+        self.assertEqual(self.latest(), NAME + "\n")
+        with open(os.path.join(volume, old), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "GOOD\n")
+
+    def test_a_failed_run_leaves_the_newest_dump_s_name(self):
+        self.write("latest", "keycloak-20260109T021700Z.dump\n")
+        for fake in FAILURES:
+            with self.subTest(fake=fake):
+                self.assertEqual(self.backup(fake)[0], 1)
+                self.assertEqual(self.latest(), "keycloak-20260109T021700Z.dump\n")
 
     @staticmethod
     def failure(fake):
@@ -286,6 +323,7 @@ class ScriptTest(unittest.TestCase):
         later = [self.put(f"2027010{d}T021700Z") for d in (1, 2)]
         self.assertEqual(self.backup(keep=2)[0], 0)
         self.assertEqual([f for f in self.files() if f.endswith(".dump")], [NAME, later[1]])
+        self.assertEqual(self.latest(), NAME + "\n", "the dump verified last, not the name that sorts last")
         self.assertEqual(self.backup(keep=2)[0], 1, "a name that exists is not overwritten")
 
     def test_a_stored_dump_that_fails_its_checksum_neither_counts_nor_is_deleted(self):
@@ -325,6 +363,9 @@ class ScriptTest(unittest.TestCase):
 # kubectl and flux as the README's blocks call them; each call is logged.
 CONSOLE = {
     "sleep": "exit 0",
+    # A new key asks for a passphrase first; the files are opened before that.
+    "openssl": 'while [ "$#" -gt 1 ]; do case "$1" in -keyout | -out) echo "$FAKE" > "$2" ;; esac; shift; done',
+    "date": 'echo "${NOW:-1}"',
     "flux": 'echo "flux $*" >> "$STATE/calls"',
     "kubectl": r"""
 echo "$*" >> "$STATE/calls"
@@ -338,6 +379,10 @@ case "$*" in
     f="${@: -1}"; f="${f%.sha256}"; [ "$FAKE" = swapped ] && body=other || body=dump
     echo "$(printf %s "$body" | sha256sum | cut -d ' ' -f 1)  $f" ;;
   *"reader -- cat "*) printf dump ;;
+  *--all-containers*)
+    # Like the real one, it stops at the first container that never started, unless told to go on.
+    [ "$FAKE" = failed ] || { echo "copy: is at the destination"; exit 0; }
+    [[ "$*" == *--ignore-errors* ]] && echo "copy: why it failed" || exit 1 ;;
   *exec*) [ "$FAKE" != restore ] ;;
   *"wait --for=delete"*) [ "$FAKE" != stop ] ;;
 esac""",
@@ -365,12 +410,26 @@ class ReadmeTest(unittest.TestCase):
         return r.returncode, r.stdout + r.stderr, calls
 
     def test_a_manual_backup_waits_past_ten_minutes_and_keeps_a_failure(self):
-        code, text, _ = self.block("create job", polls=130)      # 5 seconds each
+        code, text, _ = self.block('cronjob/keycloak-backup "$job"', polls=130)      # 5 seconds each
         self.assertEqual((code, text), (0, "backup complete\n"))
-        code, text, calls = self.block("create job", "failed")
+        code, text, calls = self.block('cronjob/keycloak-backup "$job"', "failed")
         self.assertEqual(code, 1, text)
         self.assertIn("backup FAILED", text)
         self.assertIn("logs --prefix", calls)
+
+    def test_the_first_copy_outside_shows_its_log_also_when_it_fails(self):
+        for fake, expected in (("", (0, "copy: is at the destination\ncopy job complete\n")), ("failed", (1, "copy: why it failed\ncopy job FAILED\n"))):
+            code, text, _ = self.block("cronjob/keycloak-backup-copy", fake, polls=2)
+            self.assertEqual((code, text), expected)
+
+    def test_a_new_key_never_replaces_an_older_one(self):
+        with tempfile.TemporaryDirectory() as here:
+            for now, key, expected in (("1", "old", 0), ("1", "new", 1), ("2", "new", 0)):
+                self.assertEqual(self.block("-newkey", key, cwd=here, NOW=now)[0], expected)
+            for folder, key in (("backup-key-1", "old\n"), ("backup-key-2", "new\n")):
+                for name in ("backup-key.pem", "recipient.pem"):
+                    with open(os.path.join(here, folder, name), encoding="utf-8") as f:
+                        self.assertEqual(f.read(), key)
 
     def test_copying_out_checks_the_copy_and_never_overwrites_one(self):
         with tempfile.TemporaryDirectory() as here:
@@ -481,7 +540,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(claim["metadata"]["annotations"], {"kustomize.toolkit.fluxcd.io/prune": "disabled"})
         users = [d["metadata"]["name"] for d in self.docs if d["kind"] != "PersistentVolumeClaim"
                  and "'claimName': 'keycloak-backup'" in str(d)]
-        self.assertEqual(users, ["keycloak-backup"])
+        self.assertEqual(users, ["keycloak-backup", "keycloak-backup-copy"])
         self.assertIn("mountPath: /backups, readOnly: true", self.reader)
         self.assertIn("{name: BACKUP_WORK, value: /work}", self.reader)
         self.assertIn("{name: work, mountPath: /work}", self.reader)

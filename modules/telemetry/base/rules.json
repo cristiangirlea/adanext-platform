@@ -755,6 +755,18 @@
             "summary": "The identity database has no verified backup from the last day.",
             "description": "For an hour the newest verified backup has been more than 26 hours old or dated in the future, or none is reported: none ever completed, or no database instance reports its time. Look at the jobs of CronJob keycloak-backup in namespace keycloak."
           }
+        },
+        {
+          "alert": "IdentityBackupCopyOverdue",
+          "expr": "time() - max(cnpg_identity_backup_copy_data_seconds{job=\"identity-database\"}) > 100800 or max(cnpg_identity_backup_copy_data_seconds{job=\"identity-database\"}) - time() > 300",
+          "for": "1h",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "No recent copy of the identity backups is outside the cluster.",
+            "description": "For an hour the data in the newest copy of the identity backups outside the cluster has been more than 28 hours old or dated in the future. If no copy ever arrived, the time counts from when copying was set up. Look at the jobs of CronJob keycloak-backup-copy in namespace keycloak."
+          }
         }
       ]
     },

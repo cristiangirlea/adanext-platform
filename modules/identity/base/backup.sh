@@ -115,7 +115,8 @@ facts="SELECT (SELECT count(*) FROM public.client c JOIN public.realm r ON r.id 
      AND (v.name IN ('active', 'enabled') AND lower(v.value) = 'false' OR v.name = 'keyUse' AND lower(v.value) = 'enc')))"
 
 before=$(remote "$BACKUP_SOURCE" -c "$facts") || fail "cannot read the realm at the source"
-pg_dump -w -h "$BACKUP_SOURCE" -Fc -f "$part" "$PGDATABASE" || fail "the dump failed (a full volume, or the database)"
+# platform_copy is about this installation's copies (backup-copy.sh), so a restore must not bring it back.
+pg_dump -w -h "$BACKUP_SOURCE" -Fc --exclude-schema=platform_copy -f "$part" "$PGDATABASE" || fail "the dump failed (a full volume, or the database)"
 after=$(remote "$BACKUP_SOURCE" -c "$facts") || fail "cannot read the realm at the source"
 sync "$part" || fail "the dump did not reach the volume"
 sum=$(digest "$part") || fail "cannot read the dump back"
@@ -163,6 +164,8 @@ IFS='|' read -r _ users_after keys_after <<< "$after"
 # The checksum gets its name first, so a visible dump always has one.
 printf '%s  %s\n' "$sum" "$name" > "$part.sha256" && sync "$part.sha256" \
   && mv "$part.sha256" "$name.sha256" && mv "$part" "$name" && sync . \
+  && rm -f .latest.part && (set -C && printf '%s\n' "$name" > .latest.part) && sync .latest.part \
+  && mv -T .latest.part latest && sync . \
   || fail "cannot publish the dump on the volume"
 echo "backup: $name verified"
 

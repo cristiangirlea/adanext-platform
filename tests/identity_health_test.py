@@ -77,7 +77,7 @@ class IdentityHealthTest(unittest.TestCase):
         self.assertEqual(config["metadata"]["labels"], {"cnpg.io/reload": ""})
         queries = rendered.parse(config["data"]["queries"])
         # The operator names it cnpg_<query>_<column>: the metric the rule and the job use.
-        self.assertEqual(list(queries), ["pg_wal_receiver", "identity_backup"])
+        self.assertEqual(list(queries), ["pg_wal_receiver", "identity_backup", "identity_backup_copy"])
         self.assertEqual(queries["pg_wal_receiver"]["metrics"], [
             {"streaming": {"usage": "GAUGE",
                            "description": "1 while this replica streams from the primary; always 1 on the primary"}}])
@@ -101,6 +101,16 @@ class IdentityHealthTest(unittest.TestCase):
         self.assertEqual(backup["target_databases"], ["keycloak"])
         self.assertIn("to_regclass('platform_backup.status') IS NOT NULL", backup["predicate_query"])
         self.assertIn("WHERE verified_at IS NOT NULL", backup["query"])
+
+    def test_the_database_reports_the_newest_copy_only_once_copies_are_wanted(self):
+        config = rendered.find(self.docs, "ConfigMap", "keycloak-db-monitoring", "keycloak")
+        copy = rendered.parse(config["data"]["queries"])["identity_backup_copy"]
+        self.assertEqual([list(m) for m in copy["metrics"]], [["data_seconds"]])
+        self.assertIn("cnpg_identity_backup_copy_data_seconds", health.FAMILIES["identity-database"])
+        self.assertNotIn("cnpg_identity_backup_copy_data_seconds", health.REQUIRED["identity-database"])
+        self.assertEqual(copy["target_databases"], ["keycloak"])
+        self.assertIn("to_regclass('platform_copy.status') IS NOT NULL", copy["predicate_query"])
+        self.assertIn("COALESCE(copied_data_at, wanted_at)", copy["query"])
 
     def test_the_acceptance_check_expects_one_target_per_replica(self):
         keycloak = rendered.find(self.docs, "Deployment", "keycloak", "keycloak")["spec"]["replicas"]

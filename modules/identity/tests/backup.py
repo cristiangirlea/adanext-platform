@@ -95,8 +95,8 @@ class Pod:
         return self.sh("bash -c " + shlex.quote(RESTORE) + " restore " + name, data=data)
 
     def files(self):
-        """Every name on the volume but the lock, with each file's digest."""
-        code, text = self.sh("find . -type f ! -name .lock -exec sha256sum {} + | sort")
+        """Every name on the volume but the lock and the newest dump's name, with each file's digest."""
+        code, text = self.sh("find . -type f ! -name .lock ! -name latest -exec sha256sum {} + | sort")
         if code:
             raise Failed("could not list the volume")
         return {line.split()[1][2:]: line.split()[0] for line in text.splitlines()}
@@ -154,6 +154,9 @@ def check(db, pod):
     if sorted(re.sub(r"\d{8}T\d{6}", "T", n) for n in good) != ["keycloak-TZ.dump", "keycloak-TZ.dump.sha256"]:
         raise Failed("expected one dump and its checksum")
     name = min(good)
+    newest = pod.sh("cat latest")
+    if newest != (0, name + "\n"):
+        raise Failed("the volume does not name the dump verified last")
     verdict(*pod.sh(f"sha256sum -c {name}.sha256"), 0, "OK")
     first = measured(db)
     if first is None:
