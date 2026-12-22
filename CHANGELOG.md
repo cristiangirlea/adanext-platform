@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Each access replica reports the space of its audit volume and whether it can save records, on a
+  metrics port only the telemetry collector reaches. Alerts fire when a volume is nearly full, when
+  records cannot be saved and when a replica is missing. The `access` module now needs the `metrics`
+  module ([audit records](modules/access/README.md#audit-records)).
+- Encrypted copies of the identity backups outside the cluster, once you create the Secret
+  `keycloak-backup-copy`. Only your private key, which never enters the cluster, opens one, and
+  `IdentityBackupCopyOverdue` fires when none is recent
+  ([copies](modules/identity/README.md#copies-outside-the-cluster)).
+- Encrypted copies of the audit records outside the cluster every 15 minutes, once you create the Secret
+  `access-audit-copy`. `audit_copy.py open` decrypts them and checks them as one trail, and
+  alerts fire when a replica's copies fall behind or never began
+  ([copies](modules/access/README.md#copies-outside-the-cluster)).
 - An `access` module, which decides each request to a protected MCP server from the realm's current
   groups and your rules, for every user, and refuses when it has no current answer. Protect a server
   with `python -m modules.access.admin.policy` ([access](modules/access/README.md)).
