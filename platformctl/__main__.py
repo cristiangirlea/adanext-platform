@@ -15,6 +15,7 @@
   python -m platformctl registry resolve FILE --company NAME --application NAME --environment NAME --alias NAME
   python -m platformctl transport http PROFILE ORIGINAL --out HTTP
   python -m platformctl transport stdio PROFILE ORIGINAL --http HTTP --receipt DIGEST --out RESTORED
+  python -m platformctl diagnose-mcp [--json] [--sources]          # count local MCP processes on Windows
   python -m platformctl workstation FILE                           # preview a loopback MCP route
   python -m platformctl lint [--modules DIR]                       # check every module
   kubectl kustomize DIR | python -m platformctl check-rendered MODULE_DIR
@@ -107,6 +108,11 @@ class TransportParser(argparse.ArgumentParser):
         self.exit(1, "error: check the transport arguments with transport --help\n")
 
 
+class DiagnosticParser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(1, "error: check the options with diagnose-mcp --help\n")
+
+
 class WorkstationParser(argparse.ArgumentParser):
     def error(self, message):
         self.exit(1, "error: workstation requires one profile file\n")
@@ -115,7 +121,9 @@ class WorkstationParser(argparse.ArgumentParser):
 def main(argv=None):
     arguments = sys.argv[1:] if argv is None else list(argv)
     parser = argparse.ArgumentParser
-    if arguments[:1] == ["transport"]:
+    if arguments[:1] == ["diagnose-mcp"]:
+        parser = DiagnosticParser
+    elif arguments[:1] == ["transport"]:
         parser = TransportParser
     elif arguments[:1] == ["workstation"]:
         parser = WorkstationParser
@@ -160,6 +168,9 @@ def main(argv=None):
     mode.add_argument("--list", action="store_true", help="list permitted names for this server")
     mode.add_argument("--tool", help="evaluate one tool (exit 3 if denied)")
     transport.arguments(sub)
+    diag = sub.add_parser("diagnose-mcp", help="measure local MCP processes on Windows", allow_abbrev=False)
+    diag.add_argument("--json", action="store_true", help="print a versioned JSON report")
+    diag.add_argument("--sources", action="store_true", help="read verified instance source labels from stdin")
     ws = sub.add_parser("workstation", help="preview a loopback MCP route", allow_abbrev=False)
     ws.add_argument("profile", help="workstation HTTP profile in TOML")
     reg = sub.add_parser("registry", help="prepare or inspect offline model registrations", allow_abbrev=False)
@@ -182,8 +193,11 @@ def main(argv=None):
             for field in (*registry.SCOPE, "alias"):
                 query.add_argument(f"--{field}", required=True, action="append", metavar=field.upper())
     args = ap.parse_args(arguments)
-    if args.cmd in ("permissions", "registry", "workstation", "transport"):
+    if args.cmd in ("permissions", "registry", "workstation", "transport", "diagnose-mcp"):
         try:
+            if args.cmd == "diagnose-mcp":
+                from . import diagnose
+                return diagnose.command(args)
             if args.cmd == "transport":
                 return transport.command(args, no_links)
             if args.cmd == "workstation":
