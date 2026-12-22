@@ -1,5 +1,6 @@
 """Read local Windows process accounting. Never run a discovered command."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import hashlib
 import json
 import os
 import re
@@ -26,6 +27,9 @@ PACKAGES = {
     "mcp-server-sqlite": "sqlite",
     "github-mcp-server": "github",
     "mcp-proxy": "proxy",
+    "windows-mcp": "windows-mcp",
+    "@modelcontextprotocol/server-pdf": "pdf",
+    "@wonderwhy-er/desktop-commander": "desktop-commander",
 }
 TARGETS = RUNTIMES | {key for key in PACKAGES if "/" not in key}
 VERSION = re.compile(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}")
@@ -45,19 +49,33 @@ class Process:
     http: bool = False
     partial: bool = False
     unclassified: bool = False
+    # Compare launch forms locally. Never serialize arguments or the comparison key.
+    launch: bytes = field(default=b"", repr=False)
+    file_time: int = 0
 
 
 def classify(name, argv):
     """Match only executable names or a supported launcher's positional target."""
     name = name.lower().removesuffix(".exe")
     fields = dict(client=name if name in CLIENTS else "", wrapper=name in WRAPPERS)
-    if name == "docker":
+    if name == "uv" and len(argv) >= 4 and argv[1] == "--directory":
+        # A local project launcher owns the same process family as its native shim.
+        rest = argv[3:]
+        if rest[:1] == ["run"]:
+            rest = rest[1:]
+            while rest and rest[0] in ("--frozen", "--locked", "--offline", "--quiet"):
+                rest = rest[1:]
+            if rest[:1] == ["windows-mcp"]:
+                fields.update(package="windows-mcp", wrapper=True)
+    elif name == "docker":
         if argv[1:4] == ["mcp", "gateway", "run"]:
             fields["package"] = "docker-mcp-gateway"
         elif not argv:
             fields["partial"] = True
     elif name in PACKAGES:
         fields["package"] = PACKAGES[name]
+        if name == "windows-mcp":
+            fields["wrapper"] = True
         if not argv:
             fields["partial"] = True
     elif name in RUNTIMES:
@@ -73,12 +91,24 @@ def classify(name, argv):
                 args = args[1:]
         elif name.startswith("python") and args[0] == "-m":
             args = args[1:]
+        if name.startswith("python"):
+            while args and args[0] in ("-B", "-u", "-I", "-E", "-s"):
+                args = args[1:]
         if not args:
             return dict(fields, unclassified=True)
         target = args[0].lower().replace("\\", "/")
-        if "/node_modules/" in target:
+        if name.startswith("python") and target.endswith("/plugin_server.py"):
+            # A script filename alone is a candidate, not verified registration.
+            fields["package"] = "plugin-server"
+        elif name.startswith("python") and target.endswith("/windows-mcp.exe"):
+            fields.update(package="windows-mcp", wrapper=True)
+        elif "/node_modules/" in target:
             target = target.rsplit("/node_modules/", 1)[1]
-            target = "/".join(target.split("/")[:2]) if target.startswith("@") else target.split("/")[0]
+            if target.startswith(".bin/"):
+                fields["wrapper"] = True
+                target = target[5:].removesuffix(".cmd")
+            else:
+                target = "/".join(target.split("/")[:2]) if target.startswith("@") else target.split("/")[0]
         elif name.startswith("python"):
             target = target.replace("_", "-")
         package, sep, version = target.rpartition("@")
@@ -89,6 +119,8 @@ def classify(name, argv):
             if VERSION.fullmatch(version):
                 fields["version"] = version
     if fields.get("package"):
+        if argv:
+            fields["launch"] = hashlib.sha256(json.dumps(argv).encode()).digest()
         for i, arg in enumerate(argv):
             if arg == "--transport" and i + 1 < len(argv):
                 arg = "--transport=" + argv[i + 1]
@@ -99,8 +131,8 @@ def classify(name, argv):
     return fields
 
 
-# Only the fixed launcher set needs its launch target. Do not fetch client command
-# lines, user configuration, environment, handles or process memory contents.
+# Reduce client role data inside the collector. No client command line crosses
+# the pipe. Only selected runtime commands are parsed for their launch targets.
 QUERY = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -108,6 +140,12 @@ $rows = Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Creati
 $lines = @{}
 Get-CimInstance Win32_Process -Property ProcessId,CreationDate,CommandLine -Filter '__FILTER__' | ForEach-Object {
     if ($_.CreationDate) { $lines[$_.ProcessId] = @($_.CreationDate.Ticks, $_.CommandLine) }
+}
+$roles = @{}
+Get-CimInstance Win32_Process -Property ProcessId,CreationDate,CommandLine -Filter '__CLIENTS__' | ForEach-Object {
+    if ($_.CreationDate -and -not [string]::IsNullOrWhiteSpace($_.CommandLine)) {
+        $roles[$_.ProcessId] = @($_.CreationDate.Ticks, ($_.CommandLine -match '__HELPER__'))
+    }
 }
 $end = @{}
 Get-CimInstance Win32_Process -Property ProcessId,CreationDate | ForEach-Object {
@@ -120,11 +158,18 @@ foreach ($p in $rows) {
     $cmd = if ($line -and $line[0] -eq $t -and $line[1]) {
         if ($line[1] -match '__TARGETS__') { $line[1] } else { '-' }
     }
-    ConvertTo-Json -Compress -InputObject @($id,$p.ParentProcessId,$t,$p.Name,$p.PrivatePageCount,$p.WorkingSetSize,($end[$id] -eq $t),$cmd)
+    $role = $roles[$id]
+    $seen = if ($role) { $role[0] } else { 0 }
+    $helper = if ($role) { $role[1] } else { $false }
+    $fileTime = if ($t) { $p.CreationDate.ToFileTimeUtc() } else { 0 }
+    ConvertTo-Json -Compress -InputObject @($id,$p.ParentProcessId,$t,$p.Name,$p.PrivatePageCount,$p.WorkingSetSize,($end[$id] -eq $t),$cmd,$fileTime,$seen,$helper)
 }
 """
-MARKERS = "|".join(["mcp", *(key.replace("/", r"[\\/]") for key in PACKAGES)])
+HELPER = r'^\s*(?:"[^"]+"|\S+)\s+--type=[\w-]+(?:\s|$)'
+QUERY = QUERY.replace("__HELPER__", HELPER)
+MARKERS = "|".join(["mcp", "plugin_server[.]py", *(key.replace("/", r"[\\/]") for key in PACKAGES)])
 QUERY = QUERY.replace("__TARGETS__", MARKERS)
+QUERY = QUERY.replace("__CLIENTS__", " OR ".join(f"Name=''{name}.exe''" for name in sorted(CLIENTS)))
 QUERY = QUERY.replace("__FILTER__", " OR ".join(f"Name=''{name}.exe''" for name in sorted(TARGETS)))
 
 
@@ -156,15 +201,21 @@ def snapshot():
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30, check=True)
         processes = []
         for line in result.stdout.splitlines():
-            pid, parent, start, name, private, working, stable, command = json.loads(line)
-            if command == "-":
+            (pid, parent, start, name, private, working, stable, command,
+             file_time, seen, helper) = json.loads(line)
+            if name.lower().removesuffix(".exe") in CLIENTS and (not seen or seen != start):
+                # Stop the ancestry walk here rather than guessing through a missing role.
+                fields = dict(client="unknown", partial=True)
+            elif helper and seen == start and name.lower().removesuffix(".exe") in CLIENTS:
+                fields = {}
+            elif command == "-":
                 fields = dict(unclassified=True, wrapper=name.lower().removesuffix(".exe") in WRAPPERS)
             else:
                 fields = classify(name, split_windows(command) if command else [])
             if not stable or not start or private is None or working is None:
                 fields["partial"] = True
             processes.append(Process(pid, parent, start, private if stable else None,
-                                     working if stable else None, **fields))
+                                     working if stable else None, file_time=file_time, **fields))
         if processes:
             return processes
     except (OSError, KeyError, ValueError, TypeError, subprocess.SubprocessError):

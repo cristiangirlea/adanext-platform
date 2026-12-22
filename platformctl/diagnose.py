@@ -5,6 +5,7 @@ import json
 import os
 import sys
 
+from . import mcp_copies, mcp_resident
 from .common import Invalid
 from .mcp_snapshot import snapshot
 
@@ -53,7 +54,7 @@ def measured(items):
     return dict(processes=len(items), private_mib=total("private"), working_mib=total("working"))
 
 
-def report(rows, labels=None, *, observer=None):
+def report(rows, labels=None, *, observer=None, resident=None):
     """Charge each process to at most one instance. Never infer common scope from a name."""
     labels = dict(labels or {})
     by_id = {p.pid: p for p in rows}
@@ -137,6 +138,7 @@ def report(rows, labels=None, *, observer=None):
             assigned[root.pid].append(p)
 
     groups = []
+    families = []
     counted = []
     for pid, marker in roots.items():
         root = by_id[pid]
@@ -152,7 +154,9 @@ def report(rows, labels=None, *, observer=None):
                 owner_id = above.pid
                 owner = sessions[owner_id]
                 break
-            if above.pid in uncertain:
+            # A launcher with other children may be outside the charged family.
+            # Its missing or different launch evidence still matters for comparison.
+            if above.pid in uncertain or (above.wrapper and (above.unclassified or above.partial or above.package)):
                 partial = True
         if shared:
             owner = None
@@ -169,15 +173,23 @@ def report(rows, labels=None, *, observer=None):
                            else "unknown", source=source, client="shared" if shared else owner["client"] if owner
                            else "unknown", session=owner["session"] if owner else None,
                            partial=partial, action=action, **measured(members)))
+        families.append((groups[-1], members))
     if labels:
         raise Invalid("diagnose-mcp source labels must match current instance references")
     for session in sessions.values():
         if session["partial"] and session["instances"] == 0:
             session["instances"] = None
-    return dict(schema=1, sessions=sorted(sessions.values(), key=lambda s: s["session"]),
-                groups=sorted(groups, key=lambda g: g["instance"]), actions=ACTIONS,
-                partial=any(s["partial"] for s in sessions.values()) or any(g["partial"] for g in groups),
-                totals=dict(instances=len(groups), **measured(counted)))
+    result = dict(
+        schema=1, sessions=sorted(sessions.values(), key=lambda s: s["session"]),
+        groups=sorted(groups, key=lambda g: g["instance"]), actions=ACTIONS,
+        partial=any(s["partial"] for s in sessions.values()) or any(g["partial"] for g in groups),
+        totals=dict(instances=len(groups), **measured(counted)),
+    )
+    if resident is not None:
+        result["schema"] = 2
+        result["comparison"] = mcp_copies.compare(families, resident)
+        result["partial"] |= any(row["incomplete"] for row in result["comparison"]["rows"])
+    return result
 
 
 def table(data):
@@ -206,6 +218,16 @@ def table(data):
 
 def command(args):
     labels = annotations(sys.stdin) if args.sources else {}
-    result = report(snapshot(), labels, observer=os.getpid())
-    print(json.dumps(result, sort_keys=True) if args.json else table(result))
+    extended = args.duplicates or not args.json
+    result = report(snapshot(), labels, observer=os.getpid(),
+                    resident=mcp_resident.reader() if extended else None)
+    if args.json:
+        print(json.dumps(result, sort_keys=True))
+    else:
+        print(mcp_copies.summary(result["comparison"]))
+        if args.duplicates:
+            if result["partial"]:
+                print("Partial measurements")
+        else:
+            print(table(result))
     return 0
