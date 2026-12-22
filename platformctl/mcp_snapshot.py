@@ -52,6 +52,21 @@ class Process:
     # Compare launch forms locally. Never serialize arguments or the comparison key.
     launch: bytes = field(default=b"", repr=False)
     file_time: int = 0
+    category: str = "other"
+
+
+def category(name):
+    """Retain only a fixed public process category for memory history."""
+    base = name.lower().removesuffix(".exe")
+    if base in {"vmmem", "vmmemwsl"}:
+        return "vmmem"
+    if base in {"chrome", "msedge", "firefox"}:
+        return "browser"
+    if base in {"java", "javaw"}:
+        return "jvm"
+    if base == "msedgewebview2":
+        return "webview"
+    return base if base in CLIENTS | RUNTIMES | {"dotnet"} else "other"
 
 
 def classify(name, argv):
@@ -215,7 +230,7 @@ def snapshot():
             if not stable or not start or private is None or working is None:
                 fields["partial"] = True
             processes.append(Process(pid, parent, start, private if stable else None,
-                                     working if stable else None, file_time=file_time, **fields))
+                                     working if stable else None, file_time=file_time, category=category(name), **fields))
         if processes:
             return processes
     except (OSError, KeyError, ValueError, TypeError, subprocess.SubprocessError):

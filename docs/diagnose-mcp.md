@@ -64,6 +64,53 @@ and Python launches of `plugin_server.py`. The latter appear as `plugin-server`
 script candidates. Check the client registration before attributing one to a
 plugin. Paths and argument comparison keys remain outside the output.
 
+## Compare memory over time
+
+From the checkout on Windows, collect twelve samples in the foreground. Keep the
+file outside the checkout. Use a fresh name for each run.
+
+```powershell
+$log = Join-Path $env:TEMP ("memory-" + [guid]::NewGuid() + ".jsonl")
+python -m platformctl memory-history --samples 12 --interval 10 |
+    ForEach-Object { Add-Content -LiteralPath $log -Value $_ -Encoding utf8 -ErrorAction Stop }
+Get-Content -LiteralPath $log | ConvertFrom-Json | ForEach-Object {
+    [pscustomobject]@{
+        Time = $_.utc
+        CommitMiB = $_.system.commit_mib
+        AvailableMiB = $_.system.available_mib
+        MCPMiB = $_.mcp.private_mib
+        Partial = $_.mcp.partial
+        VMMiB = $_.categories.vmmem.private_mib
+    }
+} | Format-Table
+```
+
+The command flushes a schema 1 JSON object to stdout per sample. Only the shell
+example saves data. Choose 1–1440 samples. The first starts immediately. The wait
+after each completed read is 5–60 seconds (default 30), with no wait at the end.
+Ctrl+C stops collection. A failed read or write stops with an error. Earlier complete lines
+remain usable. Discard any truncated final line after a write failure. Use the UTC start times for comparisons because reads take time.
+
+- `system` reports physical total and available RAM, current commit, current limit,
+  peak commit since boot, and paged and nonpaged kernel pools in MiB. The
+  [Windows counters](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-performance_information)
+  are read just before the process snapshot. A peak can predate the series.
+- `categories` groups that snapshot by executable name into known clients and
+  runtimes, browser, WebView, JVM, Vmmem (including VmmemWSL) and other.
+  A category counts measured processes and reports the number missing a stable
+  reading separately. Totals cover measured rows only and are null if all are
+  missing. Absent categories had no observed rows. This view includes the sampler.
+- `mcp` shows recognized instances and processes from the same diagnostic as
+  above, excluding the observer. Check `partial` before comparing samples.
+  These processes overlap the categories. Neither view identifies past owners.
+  In both views `private_mib` measures private commit and `working_mib` includes
+  shared resident pages. Do not add these views or equate them with system use.
+
+Compare changes in commit over the same interval. If MCP grows too, run
+`diagnose-mcp --duplicates` while the increase is visible to inspect current owners.
+A correlation alone cannot establish cause. The stream omits raw names, paths,
+arguments and identifiers. Keep the timing and usage data private.
+
 ## Compare sessions
 
 1. Capture the table before changing a project. Find the client and the opaque

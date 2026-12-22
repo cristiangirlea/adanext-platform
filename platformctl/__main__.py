@@ -16,6 +16,7 @@
   python -m platformctl transport http PROFILE ORIGINAL --out HTTP
   python -m platformctl transport stdio PROFILE ORIGINAL --http HTTP --receipt DIGEST --out RESTORED
   python -m platformctl diagnose-mcp [--duplicates] [--json] [--sources]          # count local MCP processes on Windows
+  python -m platformctl memory-history --samples COUNT [--interval SECONDS]    # stream local Windows memory as JSON Lines
   python -m platformctl workstation FILE                           # preview a loopback MCP route
   python -m platformctl lint [--modules DIR]                       # check every module
   kubectl kustomize DIR | python -m platformctl check-rendered MODULE_DIR
@@ -108,6 +109,11 @@ class TransportParser(argparse.ArgumentParser):
         self.exit(1, "error: check the transport arguments with transport --help\n")
 
 
+class HistoryParser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(1, "error: check the options with memory-history --help\n")
+
+
 class DiagnosticParser(argparse.ArgumentParser):
     def error(self, message):
         self.exit(1, "error: check the options with diagnose-mcp --help\n")
@@ -123,6 +129,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser
     if arguments[:1] == ["diagnose-mcp"]:
         parser = DiagnosticParser
+    elif arguments[:1] == ["memory-history"]:
+        parser = HistoryParser
     elif arguments[:1] == ["transport"]:
         parser = TransportParser
     elif arguments[:1] == ["workstation"]:
@@ -172,6 +180,9 @@ def main(argv=None):
     diag.add_argument("--duplicates", action="store_true", help="compare launches and private RAM by owner")
     diag.add_argument("--json", action="store_true", help="print a versioned JSON report")
     diag.add_argument("--sources", action="store_true", help="read verified instance source labels from stdin")
+    history = sub.add_parser("memory-history", help="stream Windows memory as JSON Lines", allow_abbrev=False)
+    history.add_argument("--samples", type=int, required=True, help="number of samples (1 to 1440)")
+    history.add_argument("--interval", type=int, default=30, help="seconds between reads (5 to 60, default 30)")
     ws = sub.add_parser("workstation", help="preview a loopback MCP route", allow_abbrev=False)
     ws.add_argument("profile", help="workstation HTTP profile in TOML")
     reg = sub.add_parser("registry", help="prepare or inspect offline model registrations", allow_abbrev=False)
@@ -194,8 +205,11 @@ def main(argv=None):
             for field in (*registry.SCOPE, "alias"):
                 query.add_argument(f"--{field}", required=True, action="append", metavar=field.upper())
     args = ap.parse_args(arguments)
-    if args.cmd in ("permissions", "registry", "workstation", "transport", "diagnose-mcp"):
+    if args.cmd in ("permissions", "registry", "workstation", "transport", "diagnose-mcp", "memory-history"):
         try:
+            if args.cmd == "memory-history":
+                from . import memory_history
+                return memory_history.command(args)
             if args.cmd == "diagnose-mcp":
                 from . import diagnose
                 return diagnose.command(args)
