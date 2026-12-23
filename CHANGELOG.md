@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- [Measure local MCP launches on Windows](docs/diagnose-mcp.md) with
+  `python -m platformctl diagnose-mcp --duplicates`. Compare owners, private RAM
+  and committed memory. Supply verified source labels to estimate the effect of
+  keeping one copy per matching set. Run [memory history](docs/diagnose-mcp.md#compare-memory-over-time)
+  in the foreground to compare MCP and system memory over time.
 - Each access replica reports the space of its audit volume and whether it can save records, on a
   metrics port only the telemetry collector reaches. Alerts fire when a volume is nearly full, when
   records cannot be saved and when a replica is missing. The `access` module now needs the `metrics`
