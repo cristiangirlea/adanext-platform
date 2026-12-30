@@ -33,6 +33,11 @@ PACKAGES = {
 }
 TARGETS = RUNTIMES | {key for key in PACKAGES if "/" not in key}
 VERSION = re.compile(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}")
+# Windows npm shims start Node via .bin\..\package\entry.js. Only accept
+# that single parent step and an entry below the package, without resolving paths.
+NPM_BIN_MARKER = r"node_modules[\\/]+\.bin[\\/]+"
+NPM_BIN = re.compile(r"(?:^|[\\/])" + NPM_BIN_MARKER, re.I)
+NPM_ENTRY = re.compile(r"\.\./((?:@[\w-]+/)?[\w-]+)/(?:[\w-]+/)*[\w-][\w.-]*\.[cm]?js")
 
 
 @dataclass(frozen=True)
@@ -69,6 +74,20 @@ def category(name):
     return base if base in CLIENTS | RUNTIMES | {"dotnet"} else "other"
 
 
+def npm_args(launcher, args):
+    """Keep the executable and its arguments, never a project script name."""
+    flags = ("--yes", "-y", "--quiet")
+    if launcher == "npm":
+        while args and args[0] in flags:
+            args = args[1:]
+        if args[:1] != ["exec"]:
+            return []
+        args = args[1:]
+    while args and args[0] in flags:
+        args = args[1:]
+    return args[1:] if args[:1] == ["--"] else args
+
+
 def classify(name, argv):
     """Match only executable names or a supported launcher's positional target."""
     name = name.lower().removesuffix(".exe")
@@ -93,15 +112,23 @@ def classify(name, argv):
             fields["wrapper"] = True
         if not argv:
             fields["partial"] = True
+    elif name == "node" and len(argv) > 1 and argv[1].startswith("-"):
+        # Node options may consume arguments. Never guess which one is the script.
+        return dict(fields, wrapper=True, unclassified=True)
     elif name in RUNTIMES:
         if len(argv) < 2:
             return dict(fields, partial=True)
         args = argv[1:]
         first = args[0].lower().replace("\\", "/")
-        if first.rsplit("/", 1)[-1] in ("npx-cli.js", "npm-cli.js"):
+        launcher = name
+        script = first.rsplit("/", 1)[-1]
+        if name == "node" and script in ("npx-cli.js", "npm-cli.js") and not NPM_BIN.search(first):
+            launcher = script.removesuffix("-cli.js")
             fields["wrapper"] = True
             args = args[1:]
-        if fields["wrapper"]:
+        if launcher in ("npm", "npx"):
+            args = npm_args(launcher, args)
+        elif fields["wrapper"]:
             while args and args[0] in ("exec", "run", "--yes", "-y", "--", "--quiet"):
                 args = args[1:]
         elif name.startswith("python") and args[0] == "-m":
@@ -112,18 +139,26 @@ def classify(name, argv):
         if not args:
             return dict(fields, unclassified=True)
         target = args[0].lower().replace("\\", "/")
-        if name.startswith("python") and target.endswith("/plugin_server.py"):
+        if shim := NPM_BIN.search(target):
+            # Validate the entire target, including after npm launcher options.
+            # Only a direct Node invocation can run a shim's JavaScript entry.
+            entry = re.sub(r"/+", "/", target[shim.end():])
+            direct = name == "node" and not fields["wrapper"]
+            match = NPM_ENTRY.fullmatch(entry) if direct else None
+            target = match[1] if match else entry.removesuffix(".cmd")
+            fields["wrapper"] = True
+            if args[0].startswith("-") or target not in PACKAGES or "/node_modules/" in entry:
+                return dict(fields, unclassified=True)
+        elif name.startswith("python") and target.endswith("/plugin_server.py"):
             # A script filename alone is a candidate, not verified registration.
             fields["package"] = "plugin-server"
         elif name.startswith("python") and target.endswith("/windows-mcp.exe"):
             fields.update(package="windows-mcp", wrapper=True)
         elif "/node_modules/" in target:
-            target = target.rsplit("/node_modules/", 1)[1]
-            if target.startswith(".bin/"):
-                fields["wrapper"] = True
-                target = target[5:].removesuffix(".cmd")
-            else:
-                target = "/".join(target.split("/")[:2]) if target.startswith("@") else target.split("/")[0]
+            if args[0].startswith("-"):
+                return dict(fields, wrapper=True, unclassified=True)
+            target = target.rsplit("/node_modules/", 1)[1].lstrip("/")
+            target = "/".join(target.split("/")[:2]) if target.startswith("@") else target.split("/")[0]
         elif name.startswith("python"):
             target = target.replace("_", "-")
         package, sep, version = target.rpartition("@")
@@ -143,6 +178,8 @@ def classify(name, argv):
                 fields["http"] = True
     elif name in RUNTIMES or "mcp" in name:
         fields["unclassified"] = True
+        if name == "node" and any(NPM_BIN.search(arg) for arg in argv[2:]):
+            fields["wrapper"] = True
     return fields
 
 
@@ -182,7 +219,10 @@ foreach ($p in $rows) {
 """
 HELPER = r'^\s*(?:"[^"]+"|\S+)\s+--type=[\w-]+(?:\s|$)'
 QUERY = QUERY.replace("__HELPER__", HELPER)
-MARKERS = "|".join(["mcp", "plugin_server[.]py", *(key.replace("/", r"[\\/]") for key in PACKAGES)])
+# Keep unknown shims visible too. Otherwise the launcher alone could look like
+# sufficient evidence for a comparison even when the actual entry is unknown.
+MARKERS = "|".join(["mcp", "plugin_server[.]py", NPM_BIN_MARKER,
+                    *(key.replace("/", r"[\\/]") for key in PACKAGES)])
 QUERY = QUERY.replace("__TARGETS__", MARKERS)
 QUERY = QUERY.replace("__CLIENTS__", " OR ".join(f"Name=''{name}.exe''" for name in sorted(CLIENTS)))
 QUERY = QUERY.replace("__FILTER__", " OR ".join(f"Name=''{name}.exe''" for name in sorted(TARGETS)))

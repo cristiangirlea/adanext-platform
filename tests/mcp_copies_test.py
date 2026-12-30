@@ -24,6 +24,161 @@ def compare(rows, sizes=None, labels=None):
     return diagnose.report(rows, labels, resident=lambda p: sizes.get(p.pid))["comparison"]
 
 
+def npm_family(pid, package, *, worker=False, extra=(), target=None):
+    base = r"X:\synthetic folder\node_modules"
+    entry = package.replace("/", "\\") + r"\dist\index.js"
+    shim = target or base + r"\.bin\\.." + "\\" + entry
+    rows = [proc(pid, client="claude"),
+            proc(pid+1, pid, **snap.classify("node.exe", ["node", "npx-cli.js", "-y", package])),
+            proc(pid+2, pid+1, wrapper=True),
+            proc(pid+3, pid+2, **snap.classify("node.exe", ["node", shim, *extra]))]
+    if worker:
+        rows.append(proc(pid+4, pid+3, **snap.classify("node.exe", ["node", base + "\\" + entry])))
+    return rows
+
+
+class NpmShimTest(unittest.TestCase):
+    def test_two_matching_shims_with_and_without_a_worker(self):
+        for package, label, worker, count in (("@modelcontextprotocol/server-pdf", "pdf", False, 6),
+                                             ("@wonderwhy-er/desktop-commander", "desktop-commander", True, 8)):
+            with self.subTest(server=label):
+                rows = npm_family(1, package, worker=worker) + npm_family(11, package, worker=worker)
+                result = diagnose.report(rows, resident=lambda p: MIB)
+                self.assertEqual(result["totals"], dict(instances=2, processes=count,
+                                                        private_mib=count*2, working_mib=count))
+                self.assertEqual([s["instances"] for s in result["sessions"]], [1, 1])
+                observed = result["comparison"]
+                self.assertEqual(observed["observed_repeats"], [dict(server=label, client="claude", instances=2)])
+                self.assertFalse(result["partial"])
+                self.assertIsNone(observed["extra_commit_mib"])
+                self.assertEqual(compare(rows)["extra_resident_mib"], count // 2)
+
+    def test_forty_sessions_keep_arguments_separate_and_private(self):
+        package = "@modelcontextprotocol/server-pdf"
+        rows = [p for i in range(40) for p in npm_family(10*i+1, package, extra=("private-input",))]
+        status, out, err = invoke(rows, "--duplicates", "--json")
+        self.assertEqual((status, err), (0, ""))
+        data = json.loads(out)
+        self.assertEqual((data["schema"], data["totals"]["processes"]), (2, 120))
+        self.assertEqual(data["comparison"]["observed_repeats"], [dict(server="pdf", client="claude", instances=40)])
+        text = invoke(rows, "--duplicates")[1]
+        self.assertIn("40 matching launches", text)
+        self.assertNotIn("synthetic folder", text + out)
+        self.assertNotIn("private-input", text + out)
+
+    def test_mixed_launches_do_not_match(self):
+        package = "@modelcontextprotocol/server-pdf"
+        path = "fixture/node_modules//.bin/../" + package + "/dist/index.js"
+        first = npm_family(1, package, target=path)
+        other = npm_family(11, package, target=path)
+        pair = compare(first + other, labels={})
+        self.assertEqual(pair["observed_repeats"], [dict(server="pdf", client="claude", instances=2)])
+        for different in (npm_family(11, package, target=path, extra=("other",)),
+                          npm_family(11, package, target="different/" + path),
+                          [proc(11, client="codex"), *other[1:]], other[1:]):
+            self.assertEqual(compare(first + different, labels={})["observed_repeats"], [])
+            labeled = compare(first + different)
+            self.assertEqual(labeled["repeated_sets"], 0)
+            self.assertEqual(labeled["estimated_sets"], 0)
+
+    def test_unknown_shim_and_option_are_not_launch_evidence(self):
+        path = "fixture/node_modules/.bin/../unknown/dist/index.js"
+        self.assertRegex(path, snap.MARKERS)
+        self.assertRegex('node "node_modules/.bin/../unknown/dist/index.js"', snap.MARKERS)
+        rows = [p for i in (1, 11) for p in npm_family(i, "mcp-server-fetch", target=path)]
+        self.assertEqual(compare(rows, labels={})["observed_repeats"], [])
+        self.assertEqual(compare(rows)["estimated_sets"], 0)
+        for option, script in (("--title=" + path.replace("unknown", "mcp-server-fetch"), "other.js"),
+                               ("--title=X:/node_modules//mcp-server-fetch/dist/index.js", "other.js"),
+                               ("--title=X:/node_modules/.bin/../example/npm-cli.js", "mcp-server-fetch")):
+            fields = snap.classify("node.exe", ["node", option, script])
+            self.assertNotIn("package", fields)
+            rows = [proc(1, client="claude"), proc(2, 1, **fields), proc(3, 1, **fields)]
+            self.assertEqual(compare(rows, labels={})["observed_repeats"], [])
+            self.assertEqual(compare(rows)["estimated_sets"], 0)
+
+    def test_filtered_node_command_blocks_parent_only_comparisons(self):
+        rows = []
+        for pid in (1, 11):
+            rows.extend(npm_family(pid, "mcp-server-fetch")[:-1])
+            raw = json.dumps([pid+3, pid+2, (pid+3)*10, "node.exe", MIB, MIB, True, "-", 0, 0, False]).encode()
+            with patch.object(snap.os, "name", "nt"), patch.dict(snap.os.environ, SystemRoot="synthetic"), \
+                    patch.object(snap.subprocess, "run", return_value=SimpleNamespace(stdout=raw)):
+                rows.extend(snap.snapshot())
+        self.assertEqual(compare(rows, labels={})["observed_repeats"], [])
+        self.assertEqual(compare(rows)["estimated_sets"], 0)
+
+    def test_unknown_node_target_blocks_parent_only_comparisons(self):
+        path = "fixture/node_modules/.bin/../mcp-server-fetch/dist/index.js"
+        for first in ("--title=X:/npm-cli.js", "--title=X:/npx-cli.js", "--title=npm-cli.js",
+                      "--title=npx-cli.js", "--title=example", "--trace-warnings", "--", "-r", "other.js"):
+            rows = []
+            for pid, arg in ((1, "one"), (11, "two")):
+                family = npm_family(pid, "mcp-server-fetch")
+                argv = ["node", first, path, arg]
+                rows.extend(family[:-1])
+                rows.append(proc(pid+3, pid+2, **snap.classify("node.exe", argv)))
+            with self.subTest(first=first, labeled=False):
+                self.assertEqual(compare(rows, labels={})["observed_repeats"], [])
+            with self.subTest(first=first, labeled=True):
+                labeled = compare(rows)
+                self.assertEqual((labeled["repeated_sets"], labeled["estimated_sets"]), (0, 0))
+                self.assertEqual([row["processes"] for row in labeled["rows"]], [3, 3])
+                self.assertTrue(all(row["incomplete"] for row in labeled["rows"]))
+
+    def test_shim_requires_an_unambiguous_supported_entry(self):
+        prefix = "example/node_modules/.bin/"
+        for suffix in ("../mcp-server-fetch/bin/run.cjs", "//..//mcp-server-fetch/index.mjs"):
+            fields = snap.classify("node.exe", ["node", prefix + suffix])
+            self.assertEqual((fields.get("package"), fields["wrapper"]), ("fetch", True))
+        for suffix in ("../../mcp-server-fetch/index.js", "../mcp-server-fetch/../unknown/index.js",
+                       "../unknown/mcp-server-fetch/index.js", "../mcp-server-fetch", "../mcp-server-fetch@1.2.3/x.js"):
+            fields = snap.classify("node.exe", ["node", prefix + suffix])
+            self.assertTrue(fields["unclassified"] and fields["wrapper"])
+        self.assertEqual(snap.classify("node.exe", ["node", prefix + "mcp-server-fetch.cmd"])["package"], "fetch")
+        entry = prefix + "../mcp-server-fetch/dist/index.js"
+        for argv in (["python", entry], ["node", "npx-cli.js", entry], ["node", "other.js", entry]):
+            self.assertNotIn("package", snap.classify(argv[0], argv))
+
+    def test_ambiguous_shim_cannot_select_another_package(self):
+        for suffix in ("../unknown/npm-cli.js", "../unknown/npx-cli.js",
+                       "../unknown/node_modules/mcp-server-fetch/index.js",
+                       "../mcp-server-fetch/node_modules/unknown/index.js"):
+            with self.subTest(suffix=suffix):
+                path = "fixture/node_modules//.bin//" + suffix
+                fields = snap.classify("node.exe", ["node", path, "mcp-server-fetch"])
+                self.assertNotIn("package", fields)
+                self.assertTrue(fields["unclassified"] and fields["wrapper"])
+
+    def test_npm_launchers_cannot_skip_an_unsupported_shim(self):
+        path = "fixture/node_modules/.bin/../unknown/node_modules//mcp-server-fetch/index.js"
+        for launcher, flag in (("npx-cli.js", "-y"), ("npm-cli.js", "exec")):
+            with self.subTest(launcher=launcher):
+                fields = snap.classify("node.exe", ["node", launcher, flag, path])
+                rows = [proc(1, client="claude"), proc(2, 1, **fields), proc(3, 1, **fields)]
+                labeled = compare(rows)
+                self.assertEqual((fields.get("package"), compare(rows, labels={})["observed_repeats"],
+                                  labeled["repeated_sets"], labeled["estimated_sets"]), (None, [], 0, 0))
+
+    def test_npm_script_names_are_not_executable_targets(self):
+        shim = "node_modules/.bin/mcp-server-fetch.cmd"
+        for prefix in (["node", "npm-cli.js"], ["npm"]):
+            for args in (["run", shim], ["--quiet", "run", shim], ["run", "mcp-server-fetch"],
+                         ["run-script", shim], ["exec", "--", "run", shim]):
+                with self.subTest(prefix=prefix, args=args):
+                    fields = snap.classify(prefix[0], prefix + args)
+                    rows = [proc(1, client="claude"), proc(2, 1, **fields), proc(3, 1, **fields)]
+                    labeled = compare(rows)
+                    self.assertNotIn("package", fields)
+                    self.assertEqual(compare(rows, labels={})["observed_repeats"], [])
+                    self.assertEqual((labeled["repeated_sets"], labeled["estimated_sets"]), (0, 0))
+            for args in (["exec", "--", shim], ["--quiet", "exec", "-y", "mcp-server-fetch"]):
+                self.assertEqual(snap.classify(prefix[0], prefix + args)["package"], "fetch")
+        for prefix in (["node", "npx-cli.js"], ["npx"]):
+            self.assertEqual(snap.classify(prefix[0], prefix + ["-y", shim])["package"], "fetch")
+            self.assertNotIn("package", snap.classify(prefix[0], prefix + ["run", shim]))
+
+
 class RepeatedLaunchTest(unittest.TestCase):
     def setUp(self):
         self.rows = [proc(1, client="claude"), plugin(2, 1),
