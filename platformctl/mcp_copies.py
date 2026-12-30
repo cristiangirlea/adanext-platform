@@ -19,8 +19,9 @@ def compare(families, resident):
     for group, members in families:
         launches = tuple(sorted(p.launch for p in members if p.package))
         signature = tuple(group[k] for k in ("server", "version", "client", "source"))
+        # A filtered Node command can hide a different child of the same npm launcher.
         incomplete = (group["partial"] or not all(launches)
-                      or any(p.wrapper and p.unclassified for p in members))
+                      or any(p.unclassified and (p.wrapper or p.category == "node") for p in members))
         if group["session"] and not incomplete:
             observed[signature, launches] += 1
         eligible = group["session"] and not incomplete and group["source"] != "unknown"

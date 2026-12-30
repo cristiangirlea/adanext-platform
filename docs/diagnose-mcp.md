@@ -60,7 +60,16 @@ to savings. The `observed_repeats` counts are separate from the labeled sets.
   operator-approved change.
 
 The collector recognizes Windows MCP shims, selected Node package entry points
-and Python launches of `plugin_server.py`. The latter appear as `plugin-server`
+and Python launches of `plugin_server.py`. A Windows npm shim can start Node
+through `node_modules/.bin//../<package>/dist/index.js`. For supported packages
+the shim and its matching worker count as one launch. The comparison still
+uses the original arguments, including the path, to distinguish launches.
+If a Node option precedes the script or the script is unrecognized, the
+launcher alone cannot establish a repeat or a savings estimate.
+The collector checks executable targets for `npx` and `npm exec`. A project
+script name passed to `npm run` does not identify the executable it runs.
+
+Python launches of `plugin_server.py` appear as `plugin-server`
 script candidates. Check the client registration before attributing one to a
 plugin. Paths and argument comparison keys remain outside the output.
 
