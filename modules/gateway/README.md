@@ -927,6 +927,155 @@ You can also use `.json` for all three client files with this input.
   the command warns on stderr and still returns success. Keep the receipt and
   check for a leftover `.transport-` directory beside the new file.
 
+## Run a supervised workstation gateway
+
+The optional [workstation service](admin/workstation_service/) runs one IPv4 loopback gateway
+and one local HTTP backend per route. It needs Python 3.11 or later and the matching amd64
+[agentgateway v1.8.1 release binary](https://github.com/agentgateway/agentgateway/releases/tag/v1.8.1)
+for Linux or Windows. Download the standalone binary separately. The installer checks the
+platform-specific SHA-256 in [config.py](admin/workstation_service/config.py), checks the
+installed copy and repeats the check before every gateway start. It never downloads an update.
+The single-route preview and client transport commands above remain separate.
+
+### Pick a state directory
+
+Use a new private directory under an existing, trusted parent. Keep the service code,
+Python interpreter and backend executables under operator control. **Never use a checkout or
+a directory writable by agents for state.** An agent sandbox can have write access to its
+workspace. Per-user application data can also fail the parent check when a packaged app has
+a capability there. Use a separate location that passes the check. Do not loosen permissions
+or move existing credentials into a failing directory.
+
+- Windows requires local paths without reparse points. Only the user, SYSTEM and Administrators
+  may own or access the state directory and its files. TrustedInstaller may also own directories
+  above the state directory, including the drive root. This ownership exception grants no
+  additional access rights. Ancestors must not allow another account
+  to delete the directory or its children, change permissions or take ownership. An inherited
+  grant that only applies to children is checked on the actual children. The directory creator
+  uses a protected ACL. A drive owned by another principal can be refused even if the final
+  directory is private.
+- Linux requires ownership by the user or root, no symbolic links and no access by group
+  or others on state and files. A writable ancestor must protect entries with the sticky
+  bit. Use a private 0700 directory on a local filesystem. Both platforms refuse hard-linked
+  files and nested directories. Keep the folder exclusively for this service.
+
+All backends run as the same user. Run only trusted backend programs. Separate backend
+tokens distinguish services on the wire. They cannot isolate mutually untrusted programs
+running as that user.
+
+### Install and operate
+
+Create a separate UTF-8 TOML profile of at most 16 KiB. Replace the illustrative commands
+with absolute executables and arguments, using TOML literal strings for Windows paths.
+Use 1 to 32 services. Each name follows the preview rules. Windows also rejects reserved
+device names such as `con` and `com1`. Every port must be distinct.
+Commands are argument arrays with no shell. Keep credentials out of the profile and arguments.
+
+```toml
+gateway = 28400
+admin = 28402
+metrics = 28403
+readiness = 28404
+
+[[service]]
+name = "inventory"
+backend = 28401
+command = ["/path/to/inventory-http"]
+
+[[service]]
+name = "catalog"
+backend = 28405
+command = ["/path/to/catalog-http"]
+```
+
+Each command must keep its own process listening on `WORKSTATION_HOST` (127.0.0.1) and
+`WORKSTATION_PORT`, serve Streamable HTTP at `/mcp`, and require the bearer token read
+from `WORKSTATION_TOKEN_FILE`. The process starts in the state directory with a small
+environment. A launcher that delegates listening to another process fails the ownership
+check. Return response headers promptly for quiet streams. Once the stream begins, the
+gateway sends SSE comments every five seconds. Backend comments do not reach the client.
+
+Run these commands from a trusted copy of the repository. Substitute absolute paths for
+`STATE`, `PROFILE`, `BINARY` and `DESTINATION`. Run the supervisor in its own terminal.
+
+```sh
+python -m modules.gateway.admin.workstation_service install STATE PROFILE BINARY
+python -m modules.gateway.admin.workstation_service serve STATE
+```
+
+Use another terminal to inspect or control the running instance.
+
+```sh
+python -m modules.gateway.admin.workstation_service status STATE
+python -m modules.gateway.admin.workstation_service restart STATE inventory
+python -m modules.gateway.admin.workstation_service stop STATE
+```
+
+Configure clients to read the bearer key from `STATE/client.key` through their private
+credential mechanism. The example endpoints are `http://127.0.0.1:28400/inventory/mcp`
+and `http://127.0.0.1:28400/catalog/mcp`. The generated gateway file holds a digest of
+the client key and references to separate backend token files. Keep the entire folder
+private, including the copied profile, executable, lifecycle log and process status.
+Never paste key contents into a command or log.
+
+The supervisor checks listener ownership every quarter second. A conflicting or missing
+backend listener stops the gateway while the other backend processes stay up. Existing
+sessions may disconnect. The check is periodic, so there is a detection interval. A backend
+that has been seen listening and exits with code 0 after running for at least 10 seconds
+restarts on the next check without counting a failure. Windows uses the process creation
+and exit times. Linux counts only time confirmed alive by the process group leader,
+so an exit near the threshold can still incur a delay. Other exits back off from one second
+to a minute. A healthy listener resets the delay after 30 seconds.
+Windows puts the foreground supervisor and its children in a kill-on-close job. Linux
+uses one process group per worker with a pipe tied to the supervisor. Control commands
+check state permissions before reading status. They ask the running supervisor to stop
+or restart its own children. They never signal process IDs taken from disk. Only one stop
+or restart request can run at a time. If another is pending, check status and try again
+after it finishes. Status remains available during recovery. Wait for the stop command
+to complete before migrating the installation.
+
+Use the controller from the same installation as the supervisor. A new controller
+refuses a restart before sending it if the supervisor cannot acknowledge individual
+requests. A newer supervisor still accepts older restart requests without an ID.
+
+### Start at logon and migrate
+
+Run `python -m modules.gateway.admin.workstation_service logon STATE` to render the
+startup entry. Registration is an explicit operator action. Keep the trusted copy of
+the service at its current path after registration.
+
+- Linux with a user systemd instance: save the output as
+  `~/.config/systemd/user/workstation-gateway.service`. After a successful foreground
+  trial, stop it, run `systemctl --user daemon-reload` and then
+  `systemctl --user enable --now workstation-gateway.service`. Use
+  `systemctl --user disable --now workstation-gateway.service` before moving the state.
+- Windows: in Task Scheduler create a task for the current user at that user's logon.
+  Run only while that user is logged on, without elevation. Set the program and arguments
+  to the two values in the JSON output, decoding JSON escaping first. Disable the task
+  before moving state.
+
+At the next sign-in, check `status` and make a read-only call to each service. To move
+a stopped installation, disable the old startup entry, run `stop` and then run
+`python -m modules.gateway.admin.workstation_service migrate STATE DESTINATION`.
+Migration requires a separate empty destination. It copies and validates the installation
+with the same client and backend keys before removing the old state. If the command reports
+that the verified destination is ready but cleanup is incomplete, use the new installation.
+Keep the old startup entry disabled and inspect the old directory for remaining private
+files before removing it. Regenerate the logon
+entry, update the client's key-file location and check both routes again.
+
+### Exercise the service with synthetic data
+
+Run `python -IB modules/gateway/tests/workstation_service.py BINARY PRIVATE_PARENT`
+on each operating system. Supply a dedicated private parent outside the checkout.
+Use a new directory or an empty private directory with inheritable permissions on Windows.
+The trial leaves this parent in place after removing its temporary files. The
+trial creates temporary state and two synthetic HTTP services on ephemeral loopback
+ports. It checks refusal without credentials, foreign Host and Origin handling, two
+sessions per service, read-only calls, idle streams, occupied ports, clean exits, crash recovery,
+targeted restart, stop, migration and shutdown after supervisor exit. It renders a
+logon command without registering it. Real sign-in remains a separate operator check.
+
 ## Check a workstation gateway in isolation
 
 Run this check from the checkout root with Python 3.11 or later and a **local** Docker
