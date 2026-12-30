@@ -194,21 +194,32 @@ class DispatchTest(stores.StoreFixture):
         self.assertEqual(self.post(self.gateway), (200, None))
 
     def test_expiry_during_store_io_preserves_the_queue_deadline(self):
-        def slow(action, ticket, wait_ms, timeout):
+        def exchange(action, ticket, wait_ms, timeout):
             if action == "leave":
                 return slots.GONE
-            Event().wait(timeout)
+            clock.monotonic.return_value = finish
             raise TimeoutError
 
-        self.gateway.admission = slots.Admission(self.store, 100)
-        with patch.object(self.store, "change", slow):
-            self.assertEqual(self.post(self.gateway), (503, "admission_timeout"))
-            self.assertNotIn("reserved", self.event("admission_timeout"))
-        self.gateway.admission = self.admission
-        with patch.object(self.store, "change", side_effect=[TimeoutError(), slots.GONE]):
-            self.assertEqual(self.post(self.gateway), (503, "admission_unavailable"))
-            self.assertNotIn("reserved", self.event("admission_unavailable"))
-        self.assertFalse(self.provider.calls)
+        # Advance only the admission clock. HTTP and thread timeouts stay real.
+        for budget, finish, outcome in (
+            (100, 0.099, "admission_unavailable"),
+            (100, 0.100, "admission_timeout"),
+            (100, 0.101, "admission_timeout"),
+            (3000, 0.0, "admission_unavailable"),
+        ):
+            with self.subTest(wait_ms=budget, finish=finish), patch.object(slots, "time") as clock, \
+                    patch.object(self.store, "change", side_effect=exchange) as change:
+                clock.monotonic.return_value = 0.0
+                self.gateway.admission = slots.Admission(self.store, budget)
+                response = self.post(self.gateway)
+                self.assertNotIn("reserved", self.event(outcome))
+                self.assertEqual(response, (503, outcome))
+                self.assertFalse(self.provider.calls)
+                self.assertEqual(change.call_count, 2)
+                join, leave = change.call_args_list
+                ticket = join.args[1]
+                self.assertEqual(join.args, ("join", ticket, budget, budget / 1000))
+                self.assertEqual(leave.args, ("leave", ticket, budget, slots.CLEANUP_SECONDS))
 
     def test_denial_before_join_and_no_uncoordinated_fallback(self):
         with patch.object(self.store, "change", side_effect=OSError) as change:
